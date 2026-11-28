@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import copy
 from dataclasses import asdict, dataclass
 
+import cv2
 import numpy as np
 
 from autonomy.decision_cycle.action.publication import control_applications_over
@@ -40,6 +42,7 @@ from implementations.decision_cycle.perception.shared.serialization.history impo
     history_float,
     history_int,
 )
+from implementations.decision_cycle.shared.vehicle_profile import VehicleProfile
 
 
 @dataclass(frozen=True)
@@ -92,7 +95,13 @@ class VehicleDynamicsPlugin:
         min_tracks: int = 15,
         min_inlier_ratio: float = 0.50,
         max_step_yaw_radians: float = 0.90,
+        contrast_normalize: bool = False,
+        vehicle_profile: Mapping[str, object] | None = None,
     ) -> None:
+        if vehicle_profile is not None:
+            profile = VehicleProfile.from_mapping(vehicle_profile)
+            vertical_fov_degrees = profile.camera_vertical_fov_deg
+            barrel_distortion = profile.camera_barrel_distortion
         self.working_width = max(80, int(working_width))
         self.vertical_fov_degrees = float(vertical_fov_degrees)
         self.barrel_distortion = float(barrel_distortion)
@@ -104,6 +113,7 @@ class VehicleDynamicsPlugin:
         self.min_tracks = max(8, int(min_tracks))
         self.min_inlier_ratio = max(0.1, min(0.95, float(min_inlier_ratio)))
         self.max_step_yaw_radians = max(0.05, float(max_step_yaw_radians))
+        self.contrast_normalize = bool(contrast_normalize)
 
     @property
     def _memory_key(self) -> str:
@@ -166,6 +176,8 @@ class VehicleDynamicsPlugin:
     def _perceive_frame(self, inputs: PerceptionPluginInputs) -> PerceptionEvidenceBatch:
         frame = inputs.require("frame", CameraFrame)
         current_gray = rgb_to_working_gray(frame.rgb, working_width=self.working_width)
+        if self.contrast_normalize and float(np.mean(current_gray)) < 90.0:
+            current_gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(current_gray)
         previous_gray = self._previous_gray
         previous_ms = self._previous_captured_at_ms
         self._previous_gray = current_gray

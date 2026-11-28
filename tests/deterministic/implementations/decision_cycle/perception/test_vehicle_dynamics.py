@@ -10,13 +10,14 @@ import numpy as np
 
 from autonomy.decision_cycle.action.publication import write_host_inputs
 from autonomy.decision_cycle.perception.inputs import build_perception_request
+from autonomy.fields import FieldError
 from autonomy.decision_cycle.perception.plugin import PerceptionPluginWarmingUp
 from autonomy.decision_cycle.perception.runner import PerceptionRunner
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
 from autonomy.shared_memory import shared_memory_from_document, shared_memory_document
 from autonomy.vehicle import FRONT_CAMERA_SENSOR_ID, SensorFrame, SensorReading
-from implementations.decision_cycle.catalog import selection_activation
+from implementations.decision_cycle.catalog import packaged_activation, selection_activation
 from implementations.decision_cycle.perception.plugins.vehicle_dynamics.plugin import (
     VehicleDynamicsPlugin,
 )
@@ -620,6 +621,48 @@ class VehicleDynamicsPluginTests(unittest.TestCase):
             batch = plugin.perceive(self._inputs(warped, "f2", 2000, memory))
         self.assertFalse(batch.measurements["control_recorded"])
         self.assertEqual(batch.measurements["visual_yaw"]["mode"], "abstain_dt_out_of_range")
+
+    def test_vehicle_profile_sets_camera_intrinsics_through_the_catalog(self) -> None:
+        profile = {
+            "camera_height_m": 0.09,
+            "camera_vertical_fov_deg": 82.0,
+            "camera_barrel_distortion": 0.3,
+            "camera_pitch_rad": 0.18102,
+        }
+        plugin = VehicleDynamicsPlugin(vertical_fov_degrees=70.0, barrel_distortion=0.12, vehicle_profile=profile)
+        self.assertEqual((plugin.vertical_fov_degrees, plugin.barrel_distortion), (82.0, 0.3))
+        self.assertEqual(
+            (VehicleDynamicsPlugin().vertical_fov_degrees, VehicleDynamicsPlugin().barrel_distortion), (70.0, 0.12)
+        )
+        with self.assertRaisesRegex(FieldError, "camera_vertical_fov_deg"):
+            VehicleDynamicsPlugin(vehicle_profile={"camera_vertical_fov_deg": "wide"})
+
+        activation = packaged_activation(
+            "perception", ["vehicle_dynamics"], config_overrides={"vehicle_dynamics": {"vehicle_profile": profile}}
+        )
+        runner = PerceptionRunner.from_activation(activation)
+        memory: dict[str, object] = {}
+        text = runner.perceive(
+            build_perception_request(_sensor_frame(_textured_scene(), read_id="f0", captured_at_ms=1000), shared_memory=memory)
+        )
+        self.assertEqual(text.status, "warming_up")
+
+    def test_contrast_normalize_only_equalizes_dark_frames(self) -> None:
+        bright = _textured_scene()
+        dark = (bright // 4).astype(np.uint8)
+        for rgb, expect_equalized in ((dark, True), (bright, False)):
+            with self.subTest(dark=expect_equalized):
+                stored = []
+                for enabled in (False, True):
+                    memory: dict[str, object] = {}
+                    with self.assertRaises(PerceptionPluginWarmingUp):
+                        VehicleDynamicsPlugin(contrast_normalize=enabled).perceive(
+                            self._inputs(rgb, "f0", 1000, memory)
+                        )
+                    stored.append(memory["perception.vehicle_dynamics.history"]["previous_gray"].pixels)
+                self.assertEqual(not np.array_equal(stored[0], stored[1]), expect_equalized)
+                if expect_equalized:
+                    self.assertGreater(float(np.std(stored[1])), float(np.std(stored[0])))
 
     @staticmethod
     def _inputs(rgb: np.ndarray, frame_id: str, captured_at_ms: int, memory: dict[str, object]):

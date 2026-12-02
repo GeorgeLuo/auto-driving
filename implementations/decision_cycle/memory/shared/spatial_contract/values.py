@@ -137,7 +137,10 @@ class Kinematics:
     """The body's live control-to-motion response, for prediction and steering inversion.
 
     Yaw rates are magnitudes at full lock. Commands use the harness's signs:
-    steering -1 is full left (counterclockwise) and +1 full right.
+    steering -1 is full left (counterclockwise) and +1 full right. Yaw rate
+    need not be linear in steering: an Ackermann linkage turns as the tangent of
+    the wheel angle, so half steering turns less than half as tightly as full
+    lock. ``steering_curve`` samples the response so strategy can invert it.
     """
 
     forward_gain: Ratio  # 1 at nominal full throttle on good traction: the gauge of an action-second
@@ -148,6 +151,9 @@ class Kinematics:
     lag: ActionSeconds
     slip_health: Probability
     turn_radius: ActionSeconds  # the inverse of the larger yaw rate; the body cannot turn in place
+    # Signed yaw rate, counterclockwise positive, at steering values evenly spaced from -1 to +1.
+    # Empty means linear between the full-lock rates.
+    steering_curve: tuple[RadiansPerActionSecond, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -8,8 +8,8 @@ kinematics, contacts and epistemic flags, is for choosing how to move.
 
 Positions and headings are in the frame of place 0: x along its heading, z to
 its left, headings counterclockwise. A bearing in the envelope is relative to
-the body's heading and a portal's or frontier's bearing to its anchor place's
-heading; both are counterclockwise, so positive is to the left.
+the body's heading and a portal's bearing to its first place's heading; both
+are counterclockwise, so positive is to the left.
 """
 
 from __future__ import annotations
@@ -79,13 +79,18 @@ class Portal:
 
 @dataclass(frozen=True)
 class Frontier:
-    """An unvisited continuation of free space from a place, ranked by gain and reach."""
+    """Unseen space next to free space, ranked by gain and reach.
+
+    A forward-facing camera sees a frontier only when it faces it, so a
+    frontier says where to stand and which way to look. Its reach cost includes
+    the turn a car-like body needs to face that way.
+    """
 
     frontier_id: str
     anchor: str  # the place it extends, which a route reaches it through
     x: ActionSeconds  # where to drive to: its reachable point nearest the body
     z: ActionSeconds
-    bearing: Radians  # of that point from the anchor
+    facing: Radians  # the heading to face at that point to see past it
     kind: FrontierKind
     expected_gain: Nats
     reach_cost: ActionSeconds

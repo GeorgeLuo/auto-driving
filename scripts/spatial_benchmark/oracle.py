@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -62,7 +62,7 @@ NATS_PER_CELL = math.log(2.0)  # an unseen cell is an even bet between free and 
 SURVEY_RADIUS = 1.0  # action-seconds around a place its survey covers
 SURVEY_SECTORS = 8
 UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
-THIN = 0.12  # metres: obstacles thinner than this are thin hazards
+MAP_WINDOW = 16.0  # metres of SLAM storage, independent of the simulator's bounds
 STANDOFFS = (0.0, 0.15, 0.3)  # candidate distances from the edge, in action-seconds
 PROGRESS_WINDOW = 25  # ticks
 STUCK_COMMANDED = 0.5  # action-seconds commanded over the window before progress is judged
@@ -73,7 +73,7 @@ VIEW_CACHE_SIZE = 512
 @dataclass
 class SlamState:
     observed: np.ndarray
-    inferred_clear: np.ndarray
+    footprint_clear: np.ndarray
     next_footprint_frame: int = 0
     places: list[tuple[str, float, float, float]] = field(default_factory=list)  # id, world x, z, heading
     surveys: dict[str, tuple[float, ...]] = field(default_factory=dict)
@@ -95,14 +95,12 @@ class OracleSlam:
     def __init__(self, trajectory: Trajectory) -> None:
         scene = trajectory.scene
         self.trajectory = trajectory
-        self.grid = g.floor_grid(scene)
-        self.occluders = g.rasterize(scene, self.grid, colliding_only=False)
-        self.edges = g.inside_edges(self.grid, scene.radius)
+        self.grid = g.FloorGrid(MAP_WINDOW, MAP_WINDOW)
+        self.camera = g.OracleCamera.from_scene(scene, self.grid)
         # Use the same obstacle clearance for viewpoint reachability and motion.
         # Native boxes grow along both local axes, including at rotated corners.
         self.obstacle_radius = math.sqrt(2) * scene.radius + self.grid.resolution * math.sqrt(0.5)
         self.unknown_radius = scene.radius
-        self.thin = self._thin_cells()
         self.centres = self.grid.centres()
 
     def update(self, state, inputs: UnderstandingInputs, *, calibration, contacts, clearance):
@@ -111,7 +109,7 @@ class OracleSlam:
             state = SlamState(np.full(self.grid.shape, g.UNKNOWN, np.int8), np.zeros(self.grid.shape, bool))
         self._observe(state, pose)
         self._count_failed_approaches(state, inputs)
-        supported = np.where((state.observed == g.UNKNOWN) & state.inferred_clear, g.FREE, state.observed)
+        supported = np.where((state.observed == g.UNKNOWN) & state.footprint_clear, g.FREE, state.observed)
         standable, maybe = self._footprint(supported)
         self._anchor_places(state, pose, standable)
         distance = g.wavefront(standable, self._seed(standable, pose))
@@ -134,8 +132,7 @@ class OracleSlam:
 
     def _observe(self, state: SlamState, pose: SimPose) -> None:
         scene = self.trajectory.scene
-        floor, walls = g.visible(scene, self.grid, self.occluders, pose, VIEW_RANGE * scene.full_speed,
-                                 clear_prefix=state.inferred_clear)
+        floor, walls = self.camera.observe(pose, VIEW_RANGE * scene.full_speed)
         # A cell is supported by a collision-free footprint only if the
         # whole square was inside it at an actual simulator frame.
         frames = self.trajectory.frames
@@ -143,7 +140,7 @@ class OracleSlam:
         half = self.grid.resolution / 2
         for frame in frames[state.next_footprint_frame:]:
             if not frame.contact:
-                state.inferred_clear |= (np.hypot(abs(xs - frame.pose.x) + half,
+                state.footprint_clear |= (np.hypot(abs(xs - frame.pose.x) + half,
                                                   abs(zs - frame.pose.z) + half) <= scene.radius)
         state.next_footprint_frame = len(frames)
         observed = state.observed
@@ -154,7 +151,7 @@ class OracleSlam:
 
     def _footprint(self, observed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Cells where the disk is known to fit, and cells where it might once more is seen."""
-        blocked = g.within_radius(observed == g.OCCUPIED, self.obstacle_radius) | ~self.edges
+        blocked = g.within_radius(observed == g.OCCUPIED, self.obstacle_radius)
         unknown = g.within_radius(observed == g.UNKNOWN, self.unknown_radius)
         return ~blocked & ~unknown, ~blocked & unknown
 
@@ -384,20 +381,17 @@ class OracleSlam:
         # The occupied pose rules out obstacle points inside its actual disk,
         # even where the grid square straddles the footprint and is unknown.
         boundary &= ~self._near(pose, scene.radius)
-        to_obstacle, nearest = self._travel(np.argwhere(occupied & nearby), pose, directions, normals,
-                                            self.obstacle_radius, reach)
-        to_unknown, _ = self._travel(np.argwhere(boundary & nearby), pose, directions, normals,
-                                     self.unknown_radius, reach)
-        edge = self._to_edge(pose, directions, scene.radius, reach)
-        to_unknown = np.minimum(to_unknown, edge)
+        to_obstacle = self._travel(np.argwhere(occupied & nearby), pose, directions, normals,
+                                   self.obstacle_radius, reach)
+        to_unknown = self._travel(np.argwhere(boundary & nearby), pose, directions, normals,
+                                  self.unknown_radius, reach)
         tau = np.minimum(to_obstacle, to_unknown)
         provenance = tuple("parallax_verified" if obstacle <= unknown else "abstain"
                            for obstacle, unknown in zip(to_obstacle, to_unknown, strict=True))
-        thin = tuple(bool(cell is not None and self.thin[cell]) for cell in nearest)
         envelope = ClearanceEnvelope(
             bearings=tuple(float(value) for value in bearings),
             tau=tuple(scene.action_seconds(float(value)) for value in tau),
-            sigma=(SIGMA,) * ENVELOPE_BEARINGS, provenance=provenance, thin_hazard=thin,
+            sigma=(SIGMA,) * ENVELOPE_BEARINGS, provenance=provenance, thin_hazard=(False,) * ENVELOPE_BEARINGS,
             zero_parallax=(False,) * ENVELOPE_BEARINGS,
         )
         # Request a small heading change where the near field interrupts a
@@ -407,7 +401,7 @@ class OracleSlam:
         needs = []
         for bearing in (0.0, math.pi):
             sector = np.cos(bearings - bearing) >= math.cos(math.pi / 12)
-            room = np.minimum(to_obstacle, edge)[sector].min()
+            room = to_obstacle[sector].min()
             gap = (to_unknown < to_obstacle) & (tau < 0.12 * scene.full_speed)
             if not (gap & sector).any() or room < 0.08 * scene.full_speed:
                 continue
@@ -422,43 +416,20 @@ class OracleSlam:
         return envelope, tuple(needs)
 
     def _travel(self, cells: np.ndarray, pose: SimPose, directions: np.ndarray, normals: np.ndarray,
-                radius: float, reach: float) -> tuple[np.ndarray, list[tuple[int, int] | None]]:
-        bearings = len(directions)
+                radius: float, reach: float) -> np.ndarray:
         if not len(cells):
-            return np.full(bearings, reach), [None] * bearings
+            return np.full(len(directions), reach)
         xs, zs = self.centres
         offsets = np.stack((xs[cells[:, 0], cells[:, 1]] - pose.x, zs[cells[:, 0], cells[:, 1]] - pose.z), axis=1)
         along = offsets @ directions.T
         across = offsets @ normals.T
         touching = (np.abs(across) < radius) & (along > 0)
         travel = np.where(touching, along - np.sqrt(np.maximum(radius ** 2 - across ** 2, 0.0)), np.inf)
-        first = travel.argmin(axis=0)
-        distance = np.clip(travel[first, np.arange(bearings)], 0.0, reach)
-        nearest = [(int(cells[index, 0]), int(cells[index, 1])) if np.isfinite(travel[index, k]) else None
-                   for k, index in enumerate(first)]
-        return distance, nearest
-
-    def _to_edge(self, pose: SimPose, directions: np.ndarray, radius: float, reach: float) -> np.ndarray:
-        """Travel before the disk would leave the mapped rectangle, beyond which nothing is known."""
-        half = np.array([self.grid.columns / 2 - radius, self.grid.rows / 2 - radius])
-        position = np.array([pose.x, pose.z])
-        with np.errstate(divide="ignore", invalid="ignore"):
-            limits = np.where(directions > 0, (half - position) / directions,
-                              np.where(directions < 0, (-half - position) / directions, np.inf))
-        return np.clip(limits.min(axis=1), 0.0, reach)
+        return np.clip(travel.min(axis=0), 0.0, reach)
 
     def _near(self, pose: SimPose, radius: float) -> np.ndarray:
         xs, zs = self.centres
         return np.hypot(xs - pose.x, zs - pose.z) <= radius
-
-    def _thin_cells(self) -> np.ndarray:
-        scene = self.trajectory.scene
-        thin = np.zeros(self.grid.shape, bool)
-        for box in scene.boxes:
-            if box.collides and min(box.width, box.depth) < THIN:
-                thin |= g.rasterize(replace(scene, boxes=(box,)), self.grid, colliding_only=True)
-        return thin
-
 
 class OracleCalibration:
     """The true kinematics and optics, known from the first tick."""

@@ -44,7 +44,8 @@ reportExplicitAny = "error"
 reportAny = "none"
 
 [tool.importlinter]
-root_packages = ["autonomy", "implementations", "cli"]
+root_packages = ["autonomy", "implementations", "cli", "scripts"]
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 id = "harness"
@@ -73,6 +74,20 @@ id = "plugin-cycles"
 name = "Plugin packages have no dependency cycles"
 type = "acyclic_siblings"
 ancestors = ["implementations.decision_cycle.*.plugins"]
+
+[[tool.importlinter.contracts]]
+id = "strategy-firewall"
+name = "Strategy consumes the spatial contract and stays independent of perception and truth"
+type = "forbidden"
+source_modules = ["implementations.decision_cycle.proposal", "implementations.decision_cycle.plan"]
+# The wildcards let the same configuration check revisions that predate these packages.
+forbidden_modules = [
+    "implementations.decision_cycle.memory.plugins",
+    "implementations.decision_cycle.memory.*.spatial_understanding",
+    "implementations.decision_cycle.perception",
+    "*.spatial_benchmark",
+    "cv2", "PIL",
+]
 
 [tool.validation]
 lifecycle_paths = ["autonomy/decision_cycle/runner.py", "autonomy/decision_cycle/restage.py",

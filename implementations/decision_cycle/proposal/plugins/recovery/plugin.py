@@ -31,6 +31,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     lower_bound,
     moving_direction,
     steering_for_curvature,
+    sweep_command,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
@@ -95,7 +96,7 @@ class Recovery:
         verdict = FILTER.read(shared_memory)
         blocked = (verdict is not None and verdict.frame_index == tick - 1 and tick > episode.rung_started
                    and verdict.status in ("rejected", "no_candidate"))
-        episode = self._advance(episode, contract, tick, blocked=blocked)
+        episode = self._advance(episode, contract, tick, eps=mission.eps, blocked=blocked)
         shared_memory[EPISODE_KEY] = episode
         RECOVERY.write(shared_memory, self._outcome(episode, contract, mission, tick))
         if episode.status != "running":
@@ -109,37 +110,50 @@ class Recovery:
         fix = contract.origin_fix
         assert fix is not None
         bearings = [event.bearing for event in contract.contact_events if event.bearing is not None]
-        sector = int((fix.heading % math.tau) / math.tau * self.n_sectors) % self.n_sectors
+        sector = self._sector(fix.heading)
         bearing = bearings[-1] if bearings else None
         retreat = (-1 if math.cos(bearing) >= 0 else 1) if bearing is not None else -(moving or 1)
         return Episode(f"episode-{tick}", tick, 0, tick, (fix.x, fix.z), sector, frozenset({(0, sector)}), 1,
                        bearing, retreat)
 
-    def _advance(self, episode: Episode, contract: SpatialContract, tick: int, *, blocked: bool) -> Episode:
+    def _sector(self, heading: float) -> int:
+        return int((heading % math.tau) / math.tau * self.n_sectors) % self.n_sectors
+
+    def _advance(self, episode: Episode, contract: SpatialContract, tick: int, *, eps: float, blocked: bool) -> Episode:
         fix = contract.origin_fix
         assert fix is not None
-        if episode.attempts > self.n_max or tick - episode.started > self.t_rec_max_ticks:
+        if tick - episode.started > self.t_rec_max_ticks:
             return replace(episode, status="escalated")
-        travelled = math.hypot(fix.x - episode.rung_from[0], fix.z - episode.rung_from[1])
+        completed = self._rung_completed(episode, contract, (fix.x, fix.z), tick)
         timed_out = tick - episode.rung_started > self.rung_ticks
-        finished = travelled >= self.back_off_tau or timed_out or blocked
-        if not finished:
+        if not (completed or timed_out or blocked):
             return episode
         touched = any(event.tick > episode.rung_started for event in contract.contact_events)
-        clear = max(lower_bound(contract.envelope, bearing, 0.0) for bearing in (0.0, math.pi))
-        if not timed_out and not blocked and not touched and clear >= CLEAR_AHEAD:
+        z_score = NormalDist().inv_cdf(1.0 - eps)
+        clear = max(lower_bound(contract.envelope, bearing, z_score) for bearing in (0.0, math.pi))
+        if completed and not timed_out and not blocked and not touched and clear >= CLEAR_AHEAD:
             return replace(episode, status="recovered")
-        following = next(((rung, episode.sector) for rung in range(len(RUNGS))
-                          if (rung, episode.sector) not in episode.tried), None)
-        if following is None:
+        sector = self._sector(fix.heading)
+        following = next(((rung, sector) for rung in range(len(RUNGS)) if (rung, sector) not in episode.tried), None)
+        if following is None or episode.attempts >= self.n_max:
             return replace(episode, status="escalated")
         return replace(episode, rung=following[0], rung_started=tick, rung_from=(fix.x, fix.z),
-                       tried=episode.tried | {following}, attempts=episode.attempts + 1)
+                       sector=sector, tried=episode.tried | {following}, attempts=episode.attempts + 1)
+
+    def _rung_completed(self, episode: Episode, contract: SpatialContract, point: tuple[float, float], tick: int) -> bool:
+        rung = RUNGS[episode.rung]
+        if rung == "back_off_turn":
+            return tick - episode.rung_started >= self.rung_ticks
+        if rung == "retrace":
+            safe = next((place for place in contract.graph.places
+                         if place.place_id == contract.graph.last_safe_place), None)
+            return safe is not None and math.dist(point, (safe.x, safe.z)) <= self.driving.position_tolerance
+        return math.dist(point, episode.rung_from) >= self.back_off_tau
 
     def _rung_command(self, episode: Episode, contract: SpatialContract, mission: Mission,
                       tick: int) -> ProposedVehicleCommand | None:
         rung = RUNGS[episode.rung]
-        away = 1.0 if (episode.contact_bearing or 0.0) >= 0 else -1.0  # steer toward the contact to swing the nose away
+        away = 1.0 if (episode.contact_bearing or 0.0) >= 0 else -1.0  # forward steering away from the contact
         if rung == "back_off":
             steering = 0.0 if contract.kinematics is None else steering_for_curvature(0.0, contract.kinematics)
             return ProposedVehicleCommand(steering=steering, throttle=episode.retreat * self.creep)
@@ -152,17 +166,18 @@ class Recovery:
             phase = ((tick - episode.rung_started) // WIGGLE_TICKS) % 2
             return ProposedVehicleCommand(steering=1.0 if phase else -1.0, throttle=self.creep if phase else -self.creep)
         goal = self._last_safe_point(contract)
-        return drive_toward(contract, goal, self.driving, eps=mission.eps)
+        return None if goal is None else drive_toward(contract, goal, self.driving, eps=mission.eps)
 
-    def _last_safe_point(self, contract: SpatialContract) -> tuple[float, float]:
+    def _last_safe_point(self, contract: SpatialContract) -> tuple[float, float] | None:
         graph = contract.graph
         places = {place.place_id: place for place in graph.places}
-        if graph.current_place and graph.last_safe_place:
-            path = route(graph, graph.current_place, graph.last_safe_place) or [graph.last_safe_place]
+        if graph.last_safe_place:
+            path = route(graph, graph.current_place, graph.last_safe_place) if graph.current_place else []
+            path = path or [graph.last_safe_place]
             target = places.get(path[1] if len(path) > 1 else path[0])
             if target is not None:
                 return target.x, target.z
-        return 0.0, 0.0
+        return None
 
     def _outcome(self, episode: Episode, contract: SpatialContract, mission: Mission, tick: int) -> RecoveryOutcome:
         blamed = mission.target if episode.status == "escalated" else None
@@ -179,12 +194,15 @@ class Recovery:
         kinematics = contract.kinematics
         if kinematics is None:
             return ProposedVehicleCommand(steering=0.0, throttle=0.0)
+        if mission.serving is not None:
+            return sweep_command(contract, mission.serving, goal=None, creep=mission.creep_speed)
+        z_score = NormalDist().inv_cdf(1.0 - mission.eps)
         candidates = arcs(kinematics, contract.envelope, horizon=0.3, count=5,
-                          z_score=NormalDist().inv_cdf(1.0 - mission.eps), reverse=True, margin=MARGIN)
+                          z_score=z_score, reverse=True, margin=MARGIN)
         # If a sweep must reverse, keep turning the camera toward the side
         # with room. Maximizing unsigned yaw can undo the last step exactly.
-        left = lower_bound(contract.envelope, math.pi / 2, 0.0)
-        right = lower_bound(contract.envelope, -math.pi / 2, 0.0)
+        left = lower_bound(contract.envelope, math.pi / 2, z_score)
+        right = lower_bound(contract.envelope, -math.pi / 2, z_score)
         side = 1 if left >= right else -1
         sweep = max(candidates, key=lambda arc: (side * arc.end[2], arc.travel))
         return command(sweep, kinematics, mission.creep_speed if sweep.travel > 0.0 else 0.0)

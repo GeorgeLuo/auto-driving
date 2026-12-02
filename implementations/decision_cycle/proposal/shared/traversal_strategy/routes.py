@@ -14,12 +14,20 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import (
-    ClearanceEnvelope, PlaceGraph, Portal, SpatialContract,
+    ClearanceEnvelope, OriginFix, PlaceGraph, Portal, SpatialContract,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import MARGIN, body_point, lower_bound
 
 WAYPOINT_REACHED = 0.15  # action-seconds
 JAMB_DROP = 0.22  # clearance gained when the bearing moves from a jamb into the opening
+FIX_MAX_AGE = 2  # decision ticks before docking requires a new origin registration
+
+
+def dock_fix(fix: OriginFix | None, max_age: int) -> OriginFix | None:
+    """Docking needs a recent registration against the stored origin rays."""
+    if fix is not None and fix.valid and fix.source == "ray_registration" and fix.age <= max_age:
+        return fix
+    return None
 
 
 @dataclass(frozen=True)

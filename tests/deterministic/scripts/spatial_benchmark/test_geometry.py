@@ -31,11 +31,10 @@ class GeometryTests(unittest.TestCase):
         scene, pose = trajectory.scene, trajectory.origin
         grid = g.floor_grid(scene)
         obstacles = g.rasterize(scene, grid, colliding_only=False)
-        inferred = np.zeros(grid.shape, bool)
-        floor, walls = g.visible(scene, grid, obstacles, pose, 3, clear_prefix=inferred)
+        floor, walls = g.visible(scene, grid, obstacles, pose, 3)
         blind = grid.cell(0.10, 0)
         self.assertFalse(floor[blind])
-        self.assertTrue(inferred[blind])
+        self.assertFalse(walls[blind])
         self.assertTrue(floor[grid.cell(0.8, 0)])
         self.assertTrue(walls[grid.cell(1.42, 0)])
         self.assertFalse(floor[grid.cell(2.0, 0)])

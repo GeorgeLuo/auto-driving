@@ -34,6 +34,8 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.routes im
 GAP_DEPTH = 0.35  # action-seconds of clearance a bearing needs to count as a way through
 EDGE = 0.1  # action-seconds: an obstacle this close beyond a frontier's point does not hide it
 GAP_MARGIN = 0.15  # action-seconds kept short of the far side of a way through
+ALIGN_WITHIN = 0.4  # action-seconds from a viewpoint to start its final alignment
+RETRY_ALIGN_WITHIN = 0.25  # close in farther before repeating an unsuccessful approach
 APPROACH_KEY = "proposal.frontier_explorer.opening"
 
 
@@ -130,7 +132,8 @@ def goal_for(contract: SpatialContract, frontier: Frontier,
     distance = math.hypot(*ahead)
     if not occluded(contract.envelope, ahead, z_score, slack=EDGE):
         aim = math.atan2(ahead[1], ahead[0]) + fix.heading
-        if distance > 0.4 and abs(math.remainder(frontier.facing - aim, math.tau)) > 0.75:
+        align_within = RETRY_ALIGN_WITHIN if frontier.failed_attempts else ALIGN_WITHIN
+        if distance > align_within and abs(math.remainder(frontier.facing - aim, math.tau)) > 0.75:
             return view[0], None, "approach"
         return view
     # A short clear ray can end on the near side of a wall. Look for a

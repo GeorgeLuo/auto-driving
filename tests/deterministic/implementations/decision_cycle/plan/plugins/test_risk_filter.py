@@ -45,3 +45,14 @@ class RiskFilterTests(unittest.TestCase):
             with self.subTest(case=index):
                 _, verdict = self.plan(contract_input, mission_input, speed)
                 self.assertEqual(verdict.status, expected)
+
+    def test_only_zero_throttle_passes_without_kinematics(self):
+        for speed in (-0.15, 0.15, 1e-10, 0.0):
+            with self.subTest(speed=speed):
+                plan, verdict = self.plan(contract(kinematics=None), mission(), speed)
+                if speed:
+                    self.assertEqual((plan.status, plan.command, verdict.status, verdict.barrier),
+                                     ("idle", None, "rejected", None))
+                else:
+                    self.assertEqual((plan.status, plan.command.throttle, verdict.status),
+                                     ("selected", 0.0, "feasible"))

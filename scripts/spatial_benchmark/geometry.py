@@ -142,8 +142,8 @@ def _first_stop(stops: np.ndarray, cells: tuple[np.ndarray, np.ndarray, np.ndarr
 
 
 def visible(scene: Scene, grid: FloorGrid, occluders: np.ndarray, pose: SimPose,
-            max_range: float, *, clear_prefix: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Floor and obstacle cells in view, optionally recording empty space along their sightlines."""
+            max_range: float) -> tuple[np.ndarray, np.ndarray]:
+    """Floor and obstacle cells in view. Wall hits do not certify floor below the frustum."""
     half = scene.horizontal_fov / 2
     bearings = np.linspace(-half, half, max(2, math.ceil(math.degrees(scene.horizontal_fov) * 2)))
     samples, cells = _ray_cells(grid, pose.x, pose.z, pose.heading - bearings, max_range)
@@ -160,12 +160,23 @@ def visible(scene: Scene, grid: FloorGrid, occluders: np.ndarray, pose: SimPose,
     hits = occluders[hit_i, hit_j] & inside[rows, hit_index]
     walls = np.zeros(grid.shape, bool)
     walls[hit_i[hits], hit_j[hits]] = True
-    if clear_prefix is not None:
-        # A sightline to a visible surface also certifies the space between
-        # the camera and that surface, even where it does not image the floor.
-        prefix = before & (seen.any(axis=1) | hits)[:, None] & (samples[None, :] < near)
-        clear_prefix[i[prefix], j[prefix]] = True
     return floor, walls
+
+
+@dataclass(frozen=True)
+class OracleCamera:
+    """Ray cast against scene truth and hand SLAM only the floor and walls in view."""
+
+    scene: Scene
+    grid: FloorGrid
+    occluders: np.ndarray
+
+    @classmethod
+    def from_scene(cls, scene: Scene, grid: FloorGrid) -> OracleCamera:
+        return cls(scene, grid, rasterize(scene, grid, colliding_only=False))
+
+    def observe(self, pose: SimPose, max_range: float) -> tuple[np.ndarray, np.ndarray]:
+        return visible(self.scene, self.grid, self.occluders, pose, max_range)
 
 
 def clusters(mask: np.ndarray, *, min_cells: int) -> list[np.ndarray]:

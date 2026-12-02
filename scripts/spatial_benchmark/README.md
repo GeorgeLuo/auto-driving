@@ -36,11 +36,16 @@ visible only in the debug rendering until the camera observes them.
   signed steering curve. Contacts use swept travel shortfall in the native
   zero-slip model. Clearance calibration uses a fixed quantile of one.
 - SLAM knows the exact location of visible cells. Camera rays stop at the first
-  occluder, and the blind band contributes no imaged floor. A ray to a visible
-  surface can certify its clear prefix for clearance. Away from those rays,
-  clearance inference is limited to grid cells fully covered by the actual,
-  contact-free footprint. Inferred cells do not count toward survey coverage.
+  occluder. Floor in the blind band is supported for clearance only where a
+  contact-free footprint fully covered a grid cell. Those cells do not count
+  toward survey coverage until imaged.
   Viewpoint and route estimates use the resulting local knowledge.
+- Every suite map, including O1 and O2, has visible perimeter walls marked
+  `boundary`. The simulator excludes them from box collisions. Their inner
+  faces sit inside the map rectangle, so the footprint clearance around
+  observed walls bounds motion before the simulator's collision edge. SLAM
+  uses its own grid and leaves thin-hazard flags false because a visible face
+  gives no box thickness.
 - The native contact model inflates boxes by the body radius on both box-local
   axes. The oracle reserves a conservative corner allowance of √2 times the
   body radius plus half a grid-cell diagonal around a seen obstacle. The

@@ -1,13 +1,14 @@
 from dataclasses import replace
 import unittest
 
-from implementations.decision_cycle.memory.shared.spatial_contract.values import ContactEvent, Progress
+from implementations.decision_cycle.memory.shared.spatial_contract.values import ContactEvent, EpistemicNeed, Progress, RiskBudget
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
-from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import MissionFsm
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import RecoveryOutcome
-from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, fix, frontier
+from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, frontier
 
 
 class MissionTests(unittest.TestCase):
@@ -15,7 +16,9 @@ class MissionTests(unittest.TestCase):
         self.shared = {}
         self.plugin = MissionFsm(approach_ticks=1, approach_per_reach=0, empty_ticks=1, stall_after=1)
 
-    def decide(self, tick, seam):
+    def decide(self, tick, seam, *, feasible=True):
+        if feasible:
+            FILTER.write(self.shared, FilterOutcome(tick - 1, "feasible", None, None, "test plan"))
         self.plugin.propose(context(self.shared, tick, seam))
         return MISSION.read(self.shared)
 
@@ -71,7 +74,58 @@ class MissionTests(unittest.TestCase):
         seam = contract()
         self.decide(1, seam)
         FILTER.write(self.shared, FilterOutcome(1, "rejected", -0.1, None, "blocked"))
-        self.assertEqual(self.decide(2, seam).phase, "safe_hold")
+        self.assertEqual(self.decide(2, seam, feasible=False).phase, "safe_hold")
+
+    def test_missing_or_wrong_tick_verdict_goes_to_safe_hold_in_moving_phases(self):
+        for phase in ("explore", "epistemic_probe", "loop_close", "home", "dock"):
+            for frame_index in (None, 1, 3):
+                with self.subTest(phase=phase, frame_index=frame_index):
+                    self.shared = {STATE_KEY: PhaseState(phase=phase)}
+                    if frame_index is not None:
+                        FILTER.write(self.shared, FilterOutcome(frame_index, "feasible", None, None, "wrong tick"))
+                    self.assertEqual(self.decide(3, contract(), feasible=False).phase, "safe_hold")
+                    self.assertEqual(self.shared[STATE_KEY].resume, phase)
+
+    def test_safe_hold_waits_until_the_lower_bound_is_clear(self):
+        self.shared[STATE_KEY] = PhaseState(phase="safe_hold")
+        uncertain = contract(envelope=envelope(0.24, sigma=0.05))
+        for tick in range(1, 5):
+            self.assertEqual(self.decide(tick, uncertain).phase, "safe_hold")
+        certain = replace(uncertain, envelope=envelope(0.24))
+        for tick in (5, 6):
+            self.assertEqual(self.decide(tick, certain).phase, "safe_hold")
+        self.assertEqual(self.decide(7, certain).phase, "explore")
+
+    def test_home_and_dock_wait_for_a_valid_recent_ray_registration(self):
+        self.plugin = MissionFsm(fix_max_age=2)
+        for bad_fix in (None, replace(fix(), valid=False), replace(fix(), age=3), replace(fix(), source="graph")):
+            for phase, next_phase in (("home", "dock"), ("dock", "stop")):
+                with self.subTest(phase=phase, fix=bad_fix):
+                    self.shared[STATE_KEY] = PhaseState(phase=phase)
+                    self.assertEqual(self.decide(1, contract(origin_fix=bad_fix)).phase, phase)
+                    fresh = replace(fix(), age=2)
+                    self.assertEqual(self.decide(2, contract(origin_fix=fresh)).phase, next_phase)
+
+    def test_dock_does_not_escalate_deliberate_idling_while_the_fix_is_stale(self):
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        seam = contract(origin_fix=replace(fix(), age=3))
+        for tick in range(1, 7):
+            FILTER.write(self.shared, FilterOutcome(tick - 1, "no_candidate", None, None, "waiting for registration"))
+            self.assertEqual(self.decide(tick, seam, feasible=False).phase, "dock")
+
+    def test_dock_resumes_homing_if_it_loses_registration_far_from_the_origin(self):
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        graph_fix = replace(fix(1.1), source="graph")
+        self.assertEqual(self.decide(1, contract(origin_fix=graph_fix)).phase, "home")
+        self.assertEqual(self.decide(2, contract(origin_fix=fix(0.5))).phase, "dock")
+
+    def test_stalled_exploration_serves_an_available_near_field_sweep(self):
+        self.shared[STATE_KEY] = PhaseState(phase="explore", target="edge")
+        need = EpistemicNeed("parallax_at", "rotational_sweep", 0.0, 1, "moderate_speed", 2, 0.15)
+        seam = contract(frame_index=2, needs=(need,), risk=RiskBudget(0, 0, 0, 0.02, 0.02, 0.25),
+                        progress=Progress(25, 0.7, 0.01, True))
+        decision = self.decide(2, seam)
+        self.assertEqual((decision.phase, decision.serving), ("epistemic_probe", need))
 
     def test_fresh_contact_goes_to_recovery(self):
         seam = contract()

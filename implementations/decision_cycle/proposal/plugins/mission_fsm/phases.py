@@ -13,10 +13,11 @@ from dataclasses import dataclass, replace
 from statistics import NormalDist
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import EpistemicNeed, Frontier, SpatialContract
-from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
+from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome, FilterStatus
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     body_point, lower_bound, occluded, sweep_needs,
 )
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import FIX_MAX_AGE, dock_fix
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Phase, RecoveryOutcome
 
 EXPLORING = frozenset({"explore", "epistemic_probe", "loop_close"})
@@ -40,6 +41,7 @@ class MissionConfig:
     idle_ticks: int = 4  # ticks without an active candidate before recovery
     stall_after: int = 30  # ticks in a phase before a stall counts against it
     dock_radius: float = 0.6  # action-seconds from place 0 where homing turns into docking
+    fix_max_age: int = FIX_MAX_AGE
     dock_position: float = 0.15  # action-seconds
     dock_heading: float = 0.35  # radians
     clear_tau: float = 0.18  # room to resume normal planning after a safe-hold sweep
@@ -81,28 +83,46 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
     latest_contact = max((event.tick for event in contract.contact_events), default=state.handled_contact)
     fresh_contact = latest_contact > state.handled_contact
     state = replace(state, handled_contact=max(state.handled_contact, latest_contact), abandoned=None)
-    moving = state.phase in MOVING
-    stalled = (moving and contract.progress is not None and contract.progress.stuck_suspected
+    if fresh_contact and (state.phase in MOVING or state.phase == "cold_start"):
+        return _enter(state, "recover", tick, resume=state.phase)
+    if state.phase == "recover":
+        return _after_recovery(state, contract, outcome, config, tick)
+    if state.phase == "safe_hold":
+        return _holding(state, contract, outcome, config, tick)
+    if state.phase in MOVING:
+        return _moving(state, contract, _filter_status(verdict, tick), config, tick)
+    return _progress(state, contract, config, tick)
+
+
+def _moving(state: PhaseState, contract: SpatialContract, status: FilterStatus,
+            config: MissionConfig, tick: int) -> PhaseState:
+    if status == "rejected":
+        return _enter(state, "safe_hold", tick, resume=state.phase)
+    if state.phase == "dock" and dock_fix(contract.origin_fix, config.fix_max_age) is None:
+        # Homing deliberately idles while registration is unavailable.
+        return _progress(state, contract, config, tick)
+    stalled = (contract.progress is not None and contract.progress.stuck_suspected
                and tick - state.since >= config.stall_after)
-    contact_interrupts = fresh_contact and (moving or state.phase == "cold_start")
-    if stalled or contact_interrupts:
-        if stalled and not fresh_contact and state.phase in EXPLORING:
+    need = survey_need(state, contract)
+    if stalled:
+        if need is not None:
+            # A budgeted survey can open an arc before an escape is needed.
+            phase = "epistemic_probe" if state.phase in EXPLORING else "safe_hold"
+            return _enter(state, phase, tick, resume=state.phase)
+        if state.phase in EXPLORING:
             # The allowed window without progress has expired. Attribute the
             # failure after recovery, whose escalation has its own signal.
             state = replace(state, target_budget=min(state.target_budget, tick - 1))
         return _enter(state, "recover", tick, resume=state.phase)
-    if state.phase == "recover":
-        return _after_recovery(state, contract, outcome, config, tick)
-    if moving and verdict is not None and verdict.frame_index == tick - 1:
-        if verdict.status == "rejected":
-            return _enter(state, "safe_hold", tick, resume=state.phase)
-        idle = state.idle + 1 if verdict.status == "no_candidate" else 0
-        if idle >= config.idle_ticks and survey_need(state, contract) is None:
-            return _enter(state, "recover", tick, resume=state.phase)
-        state = replace(state, idle=idle)
-    if state.phase == "safe_hold":
-        return _holding(state, contract, outcome, config, tick)
-    return _progress(state, contract, config, tick)
+    idle = state.idle + 1 if status == "no_candidate" else 0
+    if idle >= config.idle_ticks and need is None:
+        return _enter(state, "recover", tick, resume=state.phase)
+    return _progress(replace(state, idle=idle), contract, config, tick)
+
+
+def _filter_status(verdict: FilterOutcome | None, tick: int) -> FilterStatus:
+    """Only a verdict from the immediately preceding decision can authorize continued motion."""
+    return "rejected" if verdict is None or verdict.frame_index != tick - 1 else verdict.status
 
 
 def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
@@ -123,8 +143,14 @@ def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfi
 
 
 def _dock_or_stop(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
-    fix = contract.origin_fix
+    estimate = contract.origin_fix
+    fix = dock_fix(estimate, config.fix_max_age)
     if fix is None:
+        # A docking manoeuvre can leave camera registration range. A valid graph
+        # fix can guide the return to that range, where docking can start again.
+        if state.phase == "dock" and estimate is not None and estimate.valid and estimate.source == "graph":
+            if math.hypot(estimate.x, estimate.z) > config.dock_radius:
+                return _enter(state, "home", tick)
         return state
     distance = math.hypot(fix.x, fix.z)
     if state.phase == "home" and distance <= config.dock_radius:
@@ -233,7 +259,8 @@ def _holding(state: PhaseState, contract: SpatialContract, outcome: RecoveryOutc
              config: MissionConfig, tick: int) -> PhaseState:
     if outcome is not None and outcome.status == "stuck" and outcome.episode_id != state.handled_episode:
         return _enter(replace(state, handled_episode=outcome.episode_id), "stuck_reported", tick)
-    room = max(lower_bound(contract.envelope, bearing, 0.0) for bearing in (0.0, math.pi))
+    z_score = NormalDist().inv_cdf(1.0 - config.eps_explore)
+    room = max(lower_bound(contract.envelope, bearing, z_score) for bearing in (0.0, math.pi))
     clear = state.clear + 1 if room >= config.clear_tau else 0
     if clear >= config.clear_ticks:
         return _enter(state, state.resume, tick)

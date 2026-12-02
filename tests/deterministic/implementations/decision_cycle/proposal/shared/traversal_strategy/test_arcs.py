@@ -3,9 +3,10 @@ import unittest
 from dataclasses import replace
 from itertools import product
 
+from implementations.decision_cycle.memory.shared.spatial_contract.values import EpistemicNeed
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
-    Driving, clear_travel, drive_toward, dubins, path_to_point, path_to_pose,
-    steering_curvature, steering_for_curvature, to_go,
+    Driving, clear_travel, drive_toward, dubins, path_to_point, path_to_pose, pose_on_arc,
+    steering_curvature, steering_for_curvature, sweep_command, to_go,
 )
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, envelope
 
@@ -25,6 +26,22 @@ def integrate(start, word, segments, radius):
 
 
 class ArcTests(unittest.TestCase):
+    def test_both_sweep_directions_turn_camera_toward_the_goal_or_observed_flank(self):
+        for direction, side in product((1, -1), (1, -1)):
+            bearing = 0.0 if direction == 1 else math.pi
+            need = EpistemicNeed("parallax_at", "rotational_sweep", bearing, 1, "moderate_speed", 1, 0.15)
+            clearance = envelope(0.0)
+            tau = tuple(0.2 if math.isclose(angle, side * math.pi / 36) else 0.0
+                        for angle in clearance.bearings)
+            seam = contract(envelope=replace(clearance, tau=tau))
+            for goal in ((direction * 0.3, side * 0.2), (0.0, 0.0)):
+                with self.subTest(bearing=bearing, side=side, goal=goal):
+                    command = sweep_command(seam, need, goal=goal, creep=0.15)
+                    curvature = steering_curvature(command.steering, seam.kinematics)
+                    _, _, heading = pose_on_arc(curvature, command.throttle * 0.1)
+                    self.assertGreater(direction * command.throttle, 0)
+                    self.assertGreater(side * heading, 0)
+
     def test_dubins_segments_reach_the_requested_pose_including_tight_turns(self):
         start = (0.25, -0.5, 0.23)
         radius = 0.6

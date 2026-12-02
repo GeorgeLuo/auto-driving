@@ -26,13 +26,14 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
-from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import route_waypoint
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import FIX_MAX_AGE, dock_fix, route_waypoint
 
 
 class Homing:
     plugin_id = "homing"
 
-    def __init__(self, *, dock_cruise: float = 0.4, **driving: float) -> None:
+    def __init__(self, *, dock_cruise: float = 0.4, fix_max_age: int = FIX_MAX_AGE, **driving: float) -> None:
+        self.fix_max_age = fix_max_age
         self.driving = Driving(**driving)  # pyright: ignore[reportArgumentType]
         self.docking = Driving(  # pyright: ignore[reportArgumentType]
             **{"position_tolerance": 0.14, "min_throttle": 0.15, **driving,
@@ -47,6 +48,8 @@ class Homing:
             return drive(self.plugin_id, context, ProposedVehicleCommand(steering=0.0, throttle=0.0), "stop",
                          confidence=0.9)
         if mission.phase == "dock":
+            if dock_fix(contract.origin_fix, self.fix_max_age) is None:
+                return inactive(self.plugin_id, context, "waiting for origin registration")
             goal, heading, reason = (0.0, 0.0), 0.0, "origin"
         else:
             (goal, reason), heading = home_goal(contract, mission.eps), None

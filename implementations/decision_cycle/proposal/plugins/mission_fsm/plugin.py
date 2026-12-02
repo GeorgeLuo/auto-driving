@@ -57,7 +57,7 @@ class MissionFsm:
         MISSION.write(shared_memory, Mission(
             frame_index=context.frame_index, phase=state.phase, active_plugin=None if handoff else IN_CHARGE[state.phase],
             target=state.target if exploring else None,
-            serving=survey_need(state, contract) if state.phase in ("cold_start", "epistemic_probe")
+            serving=survey_need(state, contract) if state.phase in ("cold_start", "epistemic_probe", "safe_hold")
             or (homing and state.idle) else None,
             eps=self.config.eps_home if homing else self.config.eps_explore, creep_speed=self.config.creep_speed,
             abandoned=state.abandoned,

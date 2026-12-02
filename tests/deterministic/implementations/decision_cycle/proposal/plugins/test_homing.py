@@ -1,3 +1,4 @@
+from dataclasses import replace
 import unittest
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import PlaceGraph
@@ -6,6 +7,16 @@ from tests.deterministic.implementations.decision_cycle.spatial_fixtures import 
 
 
 class HomingTests(unittest.TestCase):
+    def test_dock_is_inactive_without_a_valid_recent_ray_registration(self):
+        plugin = Homing(fix_max_age=2)
+        active = mission("dock", "homing", target=None)
+        good = fix(0.3)
+        for bad in (None, replace(good, age=3), replace(good, valid=False), replace(good, source="graph")):
+            with self.subTest(fix=bad):
+                candidate = plugin.propose(context({}, 1, contract(origin_fix=bad), active=active))
+                self.assertEqual(candidate.lifecycle, "inactive")
+                self.assertIsNone(candidate.command)
+
     def test_dock_goes_to_origin_fix_in_reverse_and_slows_as_it_approaches(self):
         plugin = Homing()
         active = mission("dock", "homing", target=None)

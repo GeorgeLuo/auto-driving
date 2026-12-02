@@ -210,7 +210,7 @@ def _render(path: Path, slam: OracleSlam, shared: dict[str, object], samples: li
     contract = SEAM.read(shared)
     held = shared.get("memory.topometric_slam.state")
     if contract is not None and isinstance(held, HostedState) and isinstance(held.provider_state, SlamState):
-        render(path, grid=slam.grid, observed=held.provider_state.observed, obstacles=slam.occluders,
+        render(path, grid=slam.grid, observed=held.provider_state.observed, obstacles=slam.camera.occluders,
                trajectory=slam.trajectory, samples=samples, graph=contract.graph)
 
 

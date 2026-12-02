@@ -82,7 +82,11 @@ class RiskFilter:
 
     def govern(self, command: ProposedVehicleCommand, contract: SpatialContract, mission: Mission) -> Verdict:
         kinematics = contract.kinematics
-        if abs(command.throttle) < 1e-9 or kinematics is None:
+        if command.throttle == 0.0:
+            return Verdict("feasible", command.throttle, None, "no motion")
+        if kinematics is None:
+            return Verdict("rejected", 0.0, None, "motion requires kinematics")
+        if abs(command.throttle) < 1e-9:
             return Verdict("feasible", command.throttle, None, "no motion")
         direction = 1 if command.throttle > 0 else -1
         curvature = steering_curvature(command.steering, kinematics)

@@ -7,6 +7,7 @@ from implementations.decision_cycle.memory.shared.spatial_contract.publication i
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.publication import CLEARANCE_SCALE
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission, RecoveryOutcome
+from scripts.spatial_benchmark import geometry as g
 from scripts.spatial_benchmark.oracle import OracleContacts, OracleSlam
 from scripts.spatial_benchmark.run import build_cycle
 from scripts.spatial_benchmark.simulator import SimPose
@@ -34,27 +35,45 @@ class OracleTests(unittest.TestCase):
             trajectory.record(SimPose(frame, frame * 0.1, 0, 0), 1, 0)
         _, mapped = slam_update(slam, state, tick=2)
         self.assertEqual(mapped.envelope.provenance[forward], "parallax_verified")
-        self.assertTrue(mapped.envelope.thin_hazard[forward])
+        self.assertFalse(any(mapped.envelope.thin_hazard))
         self.assertEqual(mapped.envelope.provenance[rear], "abstain")
         self.assertLess(mapped.envelope.tau[forward], (1.45 - 0.6 - trajectory.scene.radius) / 2)
         self.assertAlmostEqual(mapped.origin_fix.x, 0.3)
 
+    def test_distant_returns_do_not_support_floor_outside_the_occupied_footprint(self):
+        slam = OracleSlam(trajectory_with_box())
+        state, estimate = slam_update(slam)
+        blind = slam.grid.cell(0.17, 0)
+        self.assertEqual(state.observed[blind], g.UNKNOWN)
+        self.assertFalse(state.footprint_clear[blind])
+        self.assertTrue(state.footprint_clear[slam.grid.cell(0, 0)])
+        self.assertTrue(estimate.needs)
+
+    def test_unseen_obstacles_and_map_rectangle_do_not_change_the_estimate(self):
+        trajectory = trajectory_with_box()
+        scene = trajectory.scene
+        unseen = replace(scene.boxes[0], x=-0.7)
+        different = replace(trajectory, scene=replace(scene, columns=7, rows=5, boxes=(*scene.boxes, unseen)))
+        _, expected = slam_update(OracleSlam(trajectory))
+        _, actual = slam_update(OracleSlam(different))
+        self.assertEqual(expected, actual)
+
     def test_frontier_counts_explicit_abandonments_once_and_retires_on_three(self):
         slam = OracleSlam(trajectory_with_box())
         state, estimate = slam_update(slam)
-        first, second, *_ = (f for f in estimate.graph.frontiers if f.status == "open")
+        first = next(f for f in estimate.graph.frontiers if f.status == "open")
         mission = Mission(1, "explore", "frontier_explorer", first.frontier_id, None, 0.02, 0.15)
         state, _ = slam_update(slam, state, tick=2, mission=mission)
         mission = replace(mission, frame_index=2, target=None)
         state, estimate = slam_update(slam, state, tick=3, mission=mission)
         self.assertEqual({f.failed_attempts for f in estimate.graph.frontiers}, {0})
         for failures, frame in enumerate((3, 5, 7), start=1):
-            mission = replace(mission, frame_index=frame, target=second.frontier_id, abandoned=first.frontier_id)
+            mission = replace(mission, frame_index=frame, target="next-frontier", abandoned=first.frontier_id)
             state, _ = slam_update(slam, state, tick=frame + 1, mission=mission)
             state, estimate = slam_update(slam, state, tick=frame + 2, mission=mission)
             by_id = {f.frontier_id: f for f in estimate.graph.frontiers}
             self.assertEqual(by_id[first.frontier_id].failed_attempts, failures)
-            self.assertEqual(by_id[second.frontier_id].failed_attempts, 0)
+            self.assertNotIn("next-frontier", state.failed)
             self.assertEqual(by_id[first.frontier_id].status, "unresolved" if failures == 3 else "open")
 
     def test_recovery_escalation_counts_once_and_carries_its_blacklist(self):

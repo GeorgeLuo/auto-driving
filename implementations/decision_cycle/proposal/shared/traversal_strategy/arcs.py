@@ -388,11 +388,11 @@ def sweep_command(contract: SpatialContract, need: EpistemicNeed, *, goal: tuple
         flank = max(((tau, bearing) for bearing, tau in zip(contract.envelope.bearings, contract.envelope.tau,
                                                            strict=True) if 0.0 < abs(bearing) < math.pi / 12),
                     default=(0.0, 0.0))
-        steering = -math.copysign(1.0, flank[1]) if flank[0] >= 0.1 else 0.0
+        turn = math.copysign(1.0, flank[1]) if flank[0] >= 0.1 else 0.0
     else:
-        error = math.remainder(math.atan2(aim[1], aim[0]) - need.bearing, math.tau)
-        steering = -direction * max(-1.0, min(1.0, error / 0.5))
-    return ProposedVehicleCommand(steering=steering, throttle=direction * min(creep, need.max_closing_speed))
+        error = math.atan2(aim[1], direction * aim[0])
+        turn = max(-1.0, min(1.0, error / 0.5))
+    return ProposedVehicleCommand(steering=-direction * turn, throttle=direction * min(creep, need.max_closing_speed))
 
 
 def drive_toward(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,

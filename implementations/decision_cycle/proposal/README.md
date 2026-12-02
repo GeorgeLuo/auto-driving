@@ -11,6 +11,7 @@ them lives in `autonomy/decision_cycle/proposal/`.
 | `catalog.json` | `plugins`: one entry per plugin, with its `spec`, description and default config. `presets`: named, ordered selections of those plugins. `default`: the preset `hosts update` stages. |
 | `plugins/` | One folder per plugin, named for its `plugin_id`. See `plugins/README.md`. |
 | `shared/` | Code more than one proposal plugin imports, by topic. `traversal_strategy/` holds the mission and recovery values the strategy plugins publish. |
+| `shared/traversal_strategy/{arcs,routes,proposals}.py` | Ackermann rollout and scoring, portal routes and local opening estimates, and constructors for traversal candidates. |
 
 ## Catalog and presets
 

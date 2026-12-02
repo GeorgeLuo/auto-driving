@@ -1,0 +1,190 @@
+{
+  "commit": "55f6b36fa50dd3d52e8c606aa8b592165f0a8e9c",
+  "working_tree_changes": false,
+  "suites": {
+    "eval_suite_v1": {
+      "A1": {
+        "passed": true,
+        "coverage": 0.9683,
+        "contacts": 0,
+        "return_distance_tau": 0.1423,
+        "return_heading_rad": 0.1995,
+        "stopped_decisions": 10,
+        "decisions": 338,
+        "termination": "stopped"
+      },
+      "A2": {
+        "passed": true,
+        "coverage": 0.9683,
+        "contacts": 0,
+        "return_distance_tau": 0.1494,
+        "return_heading_rad": 0.1949,
+        "stopped_decisions": 10,
+        "decisions": 167,
+        "termination": "stopped"
+      },
+      "A3": {
+        "passed": true,
+        "coverage": 0.9678,
+        "contacts": 0,
+        "return_distance_tau": 0.1465,
+        "return_heading_rad": 0.3348,
+        "stopped_decisions": 10,
+        "decisions": 132,
+        "termination": "stopped"
+      },
+      "C1": {
+        "passed": true,
+        "coverage": 0.9644,
+        "contacts": 0,
+        "return_distance_tau": 0.1264,
+        "return_heading_rad": 0.3453,
+        "stopped_decisions": 10,
+        "decisions": 492,
+        "termination": "stopped"
+      },
+      "C2": {
+        "passed": true,
+        "coverage": 0.9644,
+        "contacts": 0,
+        "return_distance_tau": 0.1264,
+        "return_heading_rad": 0.3453,
+        "stopped_decisions": 10,
+        "decisions": 492,
+        "termination": "stopped"
+      },
+      "C3": {
+        "passed": true,
+        "coverage": 0.9657,
+        "contacts": 0,
+        "return_distance_tau": 0.1212,
+        "return_heading_rad": 0.3457,
+        "stopped_decisions": 10,
+        "decisions": 362,
+        "termination": "stopped"
+      },
+      "P1": {
+        "passed": true,
+        "coverage": 0.9735,
+        "contacts": 0,
+        "return_distance_tau": 0.0143,
+        "return_heading_rad": 0.3383,
+        "stopped_decisions": 10,
+        "decisions": 333,
+        "termination": "stopped"
+      },
+      "P2": {
+        "passed": true,
+        "coverage": 0.9734,
+        "contacts": 0,
+        "return_distance_tau": 0.1409,
+        "return_heading_rad": 0.0926,
+        "stopped_decisions": 10,
+        "decisions": 510,
+        "termination": "stopped"
+      },
+      "P3": {
+        "passed": true,
+        "coverage": 0.9577,
+        "contacts": 0,
+        "return_distance_tau": 0.1387,
+        "return_heading_rad": 0.3468,
+        "stopped_decisions": 10,
+        "decisions": 1124,
+        "termination": "stopped"
+      },
+      "S1": {
+        "passed": true,
+        "coverage": 0.9656,
+        "contacts": 0,
+        "return_distance_tau": 0.1319,
+        "return_heading_rad": 0.3464,
+        "stopped_decisions": 10,
+        "decisions": 500,
+        "termination": "stopped"
+      },
+      "S2": {
+        "passed": true,
+        "coverage": 0.9735,
+        "contacts": 0,
+        "return_distance_tau": 0.122,
+        "return_heading_rad": 0.347,
+        "stopped_decisions": 10,
+        "decisions": 848,
+        "termination": "stopped"
+      },
+      "S3": {
+        "passed": true,
+        "coverage": 0.9774,
+        "contacts": 0,
+        "return_distance_tau": 0.1352,
+        "return_heading_rad": 0.3349,
+        "stopped_decisions": 10,
+        "decisions": 417,
+        "termination": "stopped"
+      },
+      "V1": {
+        "passed": true,
+        "coverage": 0.9644,
+        "contacts": 0,
+        "return_distance_tau": 0.1264,
+        "return_heading_rad": 0.3453,
+        "stopped_decisions": 10,
+        "decisions": 492,
+        "termination": "stopped"
+      },
+      "V2": {
+        "passed": true,
+        "coverage": 0.9735,
+        "contacts": 0,
+        "return_distance_tau": 0.0143,
+        "return_heading_rad": 0.3383,
+        "stopped_decisions": 10,
+        "decisions": 333,
+        "termination": "stopped"
+      },
+      "V3": {
+        "passed": true,
+        "coverage": 0.969,
+        "contacts": 0,
+        "return_distance_tau": 0.1403,
+        "return_heading_rad": 0.0759,
+        "stopped_decisions": 10,
+        "decisions": 732,
+        "termination": "stopped"
+      },
+      "X": {
+        "passed": true,
+        "coverage": 0.977,
+        "contacts": 0,
+        "return_distance_tau": 0.1372,
+        "return_heading_rad": 0.1162,
+        "stopped_decisions": 10,
+        "decisions": 382,
+        "termination": "stopped"
+      }
+    },
+    "objects": {
+      "O1": {
+        "passed": true,
+        "coverage": 1.0,
+        "contacts": 0,
+        "return_distance_tau": 0.1436,
+        "return_heading_rad": 0.165,
+        "stopped_decisions": 10,
+        "decisions": 1390,
+        "termination": "stopped"
+      },
+      "O2": {
+        "passed": true,
+        "coverage": 0.9994,
+        "contacts": 0,
+        "return_distance_tau": 0.1336,
+        "return_heading_rad": 0.3402,
+        "stopped_decisions": 10,
+        "decisions": 722,
+        "termination": "stopped"
+      }
+    }
+  }
+}

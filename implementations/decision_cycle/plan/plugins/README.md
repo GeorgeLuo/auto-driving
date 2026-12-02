@@ -3,6 +3,10 @@
 One folder per plugin, named for its `plugin_id`. The `highest_confidence`
 plugin lives in `plugins/highest_confidence/`.
 
+| Plugin | Role |
+|---|---|
+| [`risk_filter/`](risk_filter/) | Governs the active traversal proposal using the clearance bound and publishes the verdict. The spatial benchmark installs it in `build_cycle`. |
+
 Arm `plan/follow_policy` when a collection supplies a policy cycler and
 executors. It follows the published `proposal.policy` executor order, stops on
 an exit, and preserves the selected candidate unchanged, including its reason.

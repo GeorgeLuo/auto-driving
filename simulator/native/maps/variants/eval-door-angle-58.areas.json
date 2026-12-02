@@ -1,0 +1,41 @@
+{
+  "start_area": "hall",
+  "start_pose": {
+    "x": 0.00092,
+    "z": 2.098156,
+    "headingRadians": -1.5707963267948966
+  },
+  "budget_decisions": 800,
+  "areas": {
+    "hall": [
+      -4.2,
+      0.2,
+      4.2,
+      3.1
+    ],
+    "left": [
+      -4.2,
+      -3.1,
+      -1.8,
+      0.2
+    ]
+  },
+  "doorways": {
+    "left": {
+      "areas": [
+        "hall",
+        "left"
+      ],
+      "segment": [
+        [
+          -3.4,
+          0.2
+        ],
+        [
+          -2.65,
+          0.2
+        ]
+      ]
+    }
+  }
+}

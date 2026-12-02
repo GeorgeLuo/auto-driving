@@ -1,0 +1,553 @@
+{
+  "suite_id": "eval_suite_v1",
+  "nominal": {
+    "camera": {
+      "height": 0.09,
+      "pitchDownRadians": 0.18102,
+      "verticalFovDegrees": 82,
+      "barrelDistortion": 0.3,
+      "vignette": 0.14
+    },
+    "vehicle": {
+      "speedUnitsPerFrame": 0.037,
+      "wheelbase": 0.46,
+      "maxSteeringAngleRadians": 0.6457718232379019
+    }
+  },
+  "waves": {
+    "1": [
+      "V1",
+      "C1",
+      "S1",
+      "P1",
+      "P2",
+      "P3"
+    ],
+    "2": [
+      "X",
+      "V2",
+      "V3",
+      "C2",
+      "C3",
+      "S2",
+      "S3",
+      "A1",
+      "A2",
+      "A3"
+    ]
+  },
+  "fail_fast": [
+    "V1",
+    "C1",
+    "S1"
+  ],
+  "budget_evidence": {
+    "source_root": "/Users/gluo/automa-open-space/fork-rooms",
+    "runs": [
+      "neon4-e1-ml-suite",
+      "neon4-e1-ml-extra",
+      "neon4-e1-ml-holdout",
+      "neon4-e1-armP",
+      "neon4-e2-r2-ml-suite",
+      "neon4-e2-r2-ml-extra",
+      "neon4-e2-r2-ml-holdout",
+      "neon4-e2-r2-armP",
+      "neon3-step3-ml-r1-local",
+      "measure-x1-estimate",
+      "measure-x1-fallback",
+      "measure-x1-frozen",
+      "min-final-v3-nominal-forks"
+    ],
+    "rule": "passing runs (exploration_success) only; events are decision 0 and the first truth_crossings entry into each graded room; gap = difference of successive events; completion = exploration_complete_decision, else decisions; stall >= ceil(1.5 * max gap) and budget >= ceil(1.3 * max completion) over the row's families, never below the table",
+    "overall": {
+      "summaries": 430,
+      "passing": 338,
+      "max_gap": 724,
+      "max_gap_family": "variants/fork-three-rooms-maxsteer-085",
+      "max_completion": 1673,
+      "max_completion_family": "variants/fork-three-rooms-fov-plus"
+    },
+    "families": {
+      "fork-three-rooms": {
+        "summaries": 38,
+        "passing": 30,
+        "max_gap": 266,
+        "max_completion": 623
+      },
+      "fork-two-rooms": {
+        "summaries": 20,
+        "passing": 16,
+        "max_gap": 147,
+        "max_completion": 325
+      },
+      "variants/fork-three-rooms-barrel-02": {
+        "summaries": 18,
+        "passing": 16,
+        "max_gap": 222,
+        "max_completion": 601
+      },
+      "variants/fork-three-rooms-barrel-04": {
+        "summaries": 36,
+        "passing": 30,
+        "max_gap": 554,
+        "max_completion": 971
+      },
+      "variants/fork-three-rooms-extreme-cam": {
+        "summaries": 18,
+        "passing": 5,
+        "max_gap": 300,
+        "max_completion": 850
+      },
+      "variants/fork-three-rooms-fov-minus": {
+        "summaries": 18,
+        "passing": 17,
+        "max_gap": 223,
+        "max_completion": 574
+      },
+      "variants/fork-three-rooms-fov-plus": {
+        "summaries": 36,
+        "passing": 34,
+        "max_gap": 581,
+        "max_completion": 1673
+      },
+      "variants/fork-three-rooms-mat-wood-bluewall": {
+        "summaries": 24,
+        "passing": 23,
+        "max_gap": 226,
+        "max_completion": 631
+      },
+      "variants/fork-three-rooms-mat-wood-warm": {
+        "summaries": 24,
+        "passing": 22,
+        "max_gap": 188,
+        "max_completion": 540
+      },
+      "variants/fork-three-rooms-maxsteer-085": {
+        "summaries": 18,
+        "passing": 17,
+        "max_gap": 724,
+        "max_completion": 1162
+      },
+      "variants/fork-three-rooms-pitch-minus": {
+        "summaries": 18,
+        "passing": 17,
+        "max_gap": 272,
+        "max_completion": 632
+      },
+      "variants/fork-three-rooms-pitch-plus": {
+        "summaries": 36,
+        "passing": 27,
+        "max_gap": 199,
+        "max_completion": 551
+      },
+      "variants/fork-three-rooms-speed-08": {
+        "summaries": 18,
+        "passing": 17,
+        "max_gap": 259,
+        "max_completion": 700
+      },
+      "variants/fork-three-rooms-variant": {
+        "summaries": 42,
+        "passing": 17,
+        "max_gap": 402,
+        "max_completion": 929
+      },
+      "variants/fork-three-rooms-wheelbase-115": {
+        "summaries": 18,
+        "passing": 15,
+        "max_gap": 260,
+        "max_completion": 647
+      },
+      "variants/reviewer-holdout-1": {
+        "summaries": 48,
+        "passing": 35,
+        "max_gap": 216,
+        "max_completion": 562
+      }
+    },
+    "rows": {
+      "V1": {
+        "families": [
+          "fork-two-rooms"
+        ],
+        "summaries": 20,
+        "passing": 16,
+        "max_gap": 147,
+        "max_completion": 325,
+        "stall_floor": 221,
+        "budget_floor": 423,
+        "table_budget": 650,
+        "table_stall": 260
+      },
+      "V2": {
+        "families": [
+          "fork-three-rooms"
+        ],
+        "summaries": 38,
+        "passing": 30,
+        "max_gap": 266,
+        "max_completion": 623,
+        "stall_floor": 399,
+        "budget_floor": 810,
+        "table_budget": 800,
+        "table_stall": 300
+      },
+      "V3": {
+        "families": [
+          "variants/fork-three-rooms-variant"
+        ],
+        "summaries": 42,
+        "passing": 17,
+        "max_gap": 402,
+        "max_completion": 929,
+        "stall_floor": 603,
+        "budget_floor": 1208,
+        "table_budget": 1100,
+        "table_stall": 450
+      },
+      "C1": {
+        "families": [
+          "fork-two-rooms",
+          "variants/fork-three-rooms-pitch-plus"
+        ],
+        "summaries": 56,
+        "passing": 43,
+        "max_gap": 199,
+        "max_completion": 551,
+        "stall_floor": 299,
+        "budget_floor": 717,
+        "table_budget": 650,
+        "table_stall": 260
+      },
+      "C2": {
+        "families": [
+          "fork-two-rooms",
+          "variants/fork-three-rooms-barrel-04"
+        ],
+        "summaries": 56,
+        "passing": 46,
+        "max_gap": 554,
+        "max_completion": 971,
+        "stall_floor": 831,
+        "budget_floor": 1263,
+        "table_budget": 750,
+        "table_stall": 300
+      },
+      "C3": {
+        "families": [
+          "fork-two-rooms",
+          "variants/fork-three-rooms-extreme-cam"
+        ],
+        "summaries": 38,
+        "passing": 21,
+        "max_gap": 300,
+        "max_completion": 850,
+        "stall_floor": 450,
+        "budget_floor": 1105,
+        "table_budget": 900,
+        "table_stall": 450
+      },
+      "S1": {
+        "families": [
+          "fork-two-rooms"
+        ],
+        "summaries": 20,
+        "passing": 16,
+        "max_gap": 147,
+        "max_completion": 325,
+        "stall_floor": 221,
+        "budget_floor": 423,
+        "table_budget": 650,
+        "table_stall": 260
+      },
+      "S2": {
+        "families": [
+          "fork-three-rooms"
+        ],
+        "summaries": 38,
+        "passing": 30,
+        "max_gap": 266,
+        "max_completion": 623,
+        "stall_floor": 399,
+        "budget_floor": 810,
+        "table_budget": 900,
+        "table_stall": 300
+      },
+      "S3": {
+        "families": [
+          "fork-two-rooms",
+          "fork-three-rooms"
+        ],
+        "summaries": 58,
+        "passing": 46,
+        "max_gap": 266,
+        "max_completion": 623,
+        "stall_floor": 399,
+        "budget_floor": 810,
+        "table_budget": 1100,
+        "table_stall": 450
+      },
+      "P1": {
+        "families": [
+          "fork-three-rooms",
+          "variants/fork-three-rooms-mat-wood-warm",
+          "variants/fork-three-rooms-mat-wood-bluewall"
+        ],
+        "summaries": 86,
+        "passing": 75,
+        "max_gap": 266,
+        "max_completion": 631,
+        "stall_floor": 399,
+        "budget_floor": 821,
+        "table_budget": 800,
+        "table_stall": 300
+      },
+      "P2": {
+        "families": [
+          "fork-three-rooms",
+          "variants/fork-three-rooms-speed-08"
+        ],
+        "summaries": 56,
+        "passing": 47,
+        "max_gap": 266,
+        "max_completion": 700,
+        "stall_floor": 399,
+        "budget_floor": 910,
+        "table_budget": 800,
+        "table_stall": 300
+      },
+      "P3": {
+        "families": [
+          "variants/fork-three-rooms-maxsteer-085"
+        ],
+        "summaries": 18,
+        "passing": 17,
+        "max_gap": 724,
+        "max_completion": 1162,
+        "stall_floor": 1086,
+        "budget_floor": 1511,
+        "table_budget": 900,
+        "table_stall": 300
+      },
+      "A1": {
+        "families": [
+          "fork-two-rooms"
+        ],
+        "summaries": 20,
+        "passing": 16,
+        "max_gap": 147,
+        "max_completion": 325,
+        "stall_floor": 221,
+        "budget_floor": 423,
+        "table_budget": 650,
+        "table_stall": 260
+      },
+      "A2": {
+        "families": [
+          "fork-two-rooms"
+        ],
+        "summaries": 20,
+        "passing": 16,
+        "max_gap": 147,
+        "max_completion": 325,
+        "stall_floor": 221,
+        "budget_floor": 423,
+        "table_budget": 800,
+        "table_stall": 300
+      },
+      "A3": {
+        "families": [
+          "fork-two-rooms"
+        ],
+        "summaries": 20,
+        "passing": 16,
+        "max_gap": 147,
+        "max_completion": 325,
+        "stall_floor": 221,
+        "budget_floor": 423,
+        "table_budget": 1100,
+        "table_stall": 450
+      },
+      "X": {
+        "families": [
+          "variants/fork-three-rooms-extreme-cam",
+          "variants/fork-three-rooms-maxsteer-085",
+          "variants/fork-three-rooms-mat-wood-warm",
+          "variants/fork-three-rooms-mat-wood-bluewall",
+          "variants/fork-three-rooms-variant",
+          "fork-three-rooms"
+        ],
+        "summaries": 164,
+        "passing": 114,
+        "max_gap": 724,
+        "max_completion": 1162,
+        "stall_floor": 1086,
+        "budget_floor": 1511,
+        "table_budget": 2000,
+        "table_stall": 600
+      }
+    }
+  },
+  "trials": [
+    {
+      "id": "V1",
+      "factor": "doorway visibility",
+      "rung": "easy",
+      "map": "fork-two-rooms",
+      "seed": 500,
+      "budget_decisions": 650,
+      "no_reposition": false,
+      "stall_no_new_room": 260
+    },
+    {
+      "id": "V2",
+      "factor": "doorway visibility",
+      "rung": "mid",
+      "map": "fork-three-rooms",
+      "seed": 500,
+      "budget_decisions": 810,
+      "no_reposition": false,
+      "stall_no_new_room": 399
+    },
+    {
+      "id": "V3",
+      "factor": "doorway visibility",
+      "rung": "hard",
+      "map": "variants/fork-three-rooms-variant",
+      "seed": 500,
+      "budget_decisions": 1208,
+      "no_reposition": false,
+      "stall_no_new_room": 603
+    },
+    {
+      "id": "C1",
+      "factor": "camera departure",
+      "rung": "easy",
+      "map": "variants/fork-two-rooms-pitch-plus",
+      "seed": 500,
+      "budget_decisions": 717,
+      "no_reposition": false,
+      "stall_no_new_room": 299
+    },
+    {
+      "id": "C2",
+      "factor": "camera departure",
+      "rung": "mid",
+      "map": "variants/fork-two-rooms-barrel-04",
+      "seed": 500,
+      "budget_decisions": 1263,
+      "no_reposition": false,
+      "stall_no_new_room": 831
+    },
+    {
+      "id": "C3",
+      "factor": "camera departure",
+      "rung": "hard",
+      "map": "variants/eval-two-rooms-wide-cam",
+      "seed": 500,
+      "budget_decisions": 1105,
+      "no_reposition": false,
+      "stall_no_new_room": 450
+    },
+    {
+      "id": "S1",
+      "factor": "start position",
+      "rung": "easy",
+      "map": "fork-two-rooms",
+      "seed": 504,
+      "budget_decisions": 650,
+      "no_reposition": true,
+      "stall_no_new_room": 260
+    },
+    {
+      "id": "S2",
+      "factor": "start position",
+      "rung": "mid",
+      "map": "fork-three-rooms",
+      "seed": 505,
+      "budget_decisions": 900,
+      "no_reposition": true,
+      "stall_no_new_room": 399
+    },
+    {
+      "id": "S3",
+      "factor": "start position",
+      "rung": "hard",
+      "map": "variants/eval-start-sideroom",
+      "seed": 500,
+      "budget_decisions": 1100,
+      "no_reposition": true,
+      "stall_no_new_room": 450
+    },
+    {
+      "id": "P1",
+      "factor": "probe: appearance",
+      "rung": "single",
+      "map": "variants/fork-three-rooms-mat-carpet-terracotta",
+      "seed": 500,
+      "budget_decisions": 821,
+      "no_reposition": false,
+      "stall_no_new_room": 399
+    },
+    {
+      "id": "P2",
+      "factor": "probe: speed",
+      "rung": "single",
+      "map": "variants/fork-three-rooms-speed-12",
+      "seed": 500,
+      "budget_decisions": 910,
+      "no_reposition": false,
+      "stall_no_new_room": 399
+    },
+    {
+      "id": "P3",
+      "factor": "probe: turning",
+      "rung": "single",
+      "map": "variants/fork-three-rooms-maxsteer-085",
+      "seed": 500,
+      "budget_decisions": 1511,
+      "no_reposition": false,
+      "stall_no_new_room": 1086
+    },
+    {
+      "id": "A1",
+      "factor": "doorway angle",
+      "rung": "easy",
+      "map": "variants/eval-door-angle-45",
+      "seed": 502,
+      "budget_decisions": 650,
+      "no_reposition": false,
+      "stall_no_new_room": 260
+    },
+    {
+      "id": "A2",
+      "factor": "doorway angle",
+      "rung": "mid",
+      "map": "variants/eval-door-angle-58",
+      "seed": 500,
+      "budget_decisions": 800,
+      "no_reposition": false,
+      "stall_no_new_room": 300
+    },
+    {
+      "id": "A3",
+      "factor": "doorway angle",
+      "rung": "hard",
+      "map": "variants/eval-door-angle-70",
+      "seed": 501,
+      "budget_decisions": 1100,
+      "no_reposition": false,
+      "stall_no_new_room": 450
+    },
+    {
+      "id": "X",
+      "factor": "synthesis (stretch)",
+      "rung": "all",
+      "map": "variants/eval-synthesis",
+      "seed": 500,
+      "budget_decisions": 2000,
+      "no_reposition": true,
+      "stall_no_new_room": 1086
+    }
+  ]
+}

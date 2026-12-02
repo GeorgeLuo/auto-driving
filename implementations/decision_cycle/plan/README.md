@@ -11,6 +11,7 @@ composing several. The framework that runs them lives in
 |---|---|
 | `catalog.json` | `plugins`: one entry per plugin, with its `spec`, description and default config. `presets`: named, ordered selections of those plugins. `default`: the preset `hosts update` stages. |
 | `plugins/` | One folder per plugin, named for its `plugin_id`. See `plugins/README.md`. |
+| `shared/` | Code plan plugins share with the plugins that read their publications. `traversal_strategy/` holds the safety filter's verdict. |
 
 ## Catalog and presets
 

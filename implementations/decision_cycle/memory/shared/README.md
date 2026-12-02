@@ -8,6 +8,8 @@ when more than one memory plugin imports it.
 | Topic | Holds |
 |---|---|
 | `evidence_ledger/` | The bounded evidence ledger value (`ledger.py`) and the reduction of an observation into it (`reduction.py`). Each memory plugin keeps a ledger at its own key and publishes its records. |
+| `spatial_contract/` | The spatial contract (`values.py`): the camera-free world state the last memory plugin publishes at `memory.seam` (`publication.py`). Proposal and plan plugins import this topic and nothing else from memory. |
+| `spatial_understanding/` | The estimators behind the contract, as providers memory plugins host (`providers.py`): the values they publish (`values.py`, `publication.py`), what each reads on a tick (`inputs.py`), and how the last memory plugin composes the contract from them (`seam.py`). |
 
 ## Rules
 

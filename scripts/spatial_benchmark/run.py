@@ -21,7 +21,7 @@ from autonomy.decision_cycle.action.publication import write_host_inputs
 from autonomy.decision_cycle.action.runner import ActionRunner
 from autonomy.decision_cycle.action.selected import SelectedAction
 from autonomy.decision_cycle.context import DecisionFrameContext
-from autonomy.decision_cycle.cycle import DecisionCycle, DecisionSteps
+from autonomy.decision_cycle.cycle import DecisionCycle, DecisionCycleResult, DecisionSteps
 from autonomy.decision_cycle.memory.runner import MemoryRunner
 from autonomy.decision_cycle.observation.perception_summary import PerceptionSummary
 from autonomy.decision_cycle.observation.runner import ObservationRunner
@@ -99,6 +99,33 @@ def build_cycle(trajectory: Trajectory) -> DecisionCycle:
     ))
 
 
+class PluginError(RuntimeError):
+    """A plugin raised. The steps isolate plugin errors; a benchmark must not."""
+
+
+def require_no_plugin_error(cycle: DecisionCycle, result: DecisionCycleResult,
+                            context: DecisionFrameContext) -> None:
+    """Raise on any plugin error the steps isolated, with the plugin's own exception when it can be had."""
+    steps = cycle.steps
+    for name in ("observation", "memory", "plan", "action"):
+        runner = getattr(steps, name)
+        if runner is not None and runner.last_error:
+            raise PluginError(f"{name}: {runner.last_error}")
+    proposal = result.proposal
+    if proposal is None:
+        return
+    if proposal.status == "error":
+        raise PluginError(f"proposal: {proposal.reason}")
+    for candidate in proposal.candidates:
+        if candidate.reason in ("plugin_exception", "plugin_invalid_return"):
+            plugin = steps.proposal.plugins[candidate.plugin_id]  # pyright: ignore[reportOptionalMemberAccess]
+            try:
+                plugin.propose(context)
+            except Exception as exc:
+                raise PluginError(f"proposal/{candidate.plugin_id} raised") from exc
+            raise PluginError(f"proposal/{candidate.plugin_id}: {candidate.reason}")
+
+
 def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path) -> dict[str, Any]:
     document = json.loads((MAPS_DIR / f"{trial.map_name}.json").read_text(encoding="utf-8"))
     sidecar = MAPS_DIR / f"{trial.map_name}.areas.json"
@@ -125,6 +152,7 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path) -> dict[str, 
             context = DecisionFrameContext(frame_id=f"decision-{decision}", frame_index=decision, timestamp_ms=stamp,
                                            shared_memory=shared)
             result = cycle.run(context)
+            require_no_plugin_error(cycle, result, context)
             control = result.action.control if result.action and result.action.control else AutonomyControl()
             sim.apply(control.throttle, control.steering)
             applications.append(ControlApplication(context.frame_id, "autonomy", True, "applied", control,

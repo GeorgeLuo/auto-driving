@@ -1,12 +1,14 @@
 """Risk filter: bounds the speed of the candidate the mission put in charge.
 
 The bound is the spec's closed form. The body must be able to stop inside the
-lower clearance bound of every bearing it sweeps while stopping, so
-v_max = (tau_lb - margin) / (lag + horizon) when braking is immediate. The
-lower bound uses the mission's per-decision contact budget, and the creep
-speed is an always-admissible floor. A command within the cap passes as a
-selected plan and a faster one is slowed in a composed plan. When even the
-mean clearance is gone the plan idles and the verdict is a rejection, which
+lower clearance bound along the arc it is commanded to drive, so
+v_max = (travel_lb - margin) / (lag + horizon) when braking is immediate, with
+travel_lb the clear travel along that arc (``clear_travel``, as planning
+measures it). A ±sector around the heading would reject an arc that turns
+away from a doorway's jamb. The lower bound uses the mission's per-decision
+contact budget, and the creep speed is the floor while any travel is clear. A command within the cap passes as a
+selected plan and a faster one is slowed in a composed plan. When no travel
+along the arc is clear the plan idles and the verdict is a rejection, which
 the mission reads next tick. The full CBF-QP of the spec is not implemented.
 """
 
@@ -23,7 +25,7 @@ from implementations.decision_cycle.memory.shared.spatial_contract.publication i
 from implementations.decision_cycle.memory.shared.spatial_contract.values import SpatialContract
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome, FilterStatus
-from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import lower_bound
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import STEP, clear_travel
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
 
@@ -80,22 +82,17 @@ class RiskFilter:
         kinematics = contract.kinematics
         if abs(command.throttle) < 1e-9 or kinematics is None:
             return Verdict("feasible", command.throttle, None, "no motion")
-        direction = 1.0 if command.throttle > 0 else -1.0
+        direction = 1 if command.throttle > 0 else -1
         offset = command.steering - kinematics.trim
         curvature = -offset * (kinematics.yaw_rate_left if offset <= 0 else kinematics.yaw_rate_right)
         reaction = kinematics.lag + self.horizon_s
         stopping = abs(command.throttle) * reaction
-        base = 0.0 if direction > 0 else math.pi
-        turn = curvature * stopping * direction
-        low, high = base + min(0.0, turn) - self.sector, base + max(0.0, turn) + self.sector
-        bearings = [low + (high - low) * index / 8 for index in range(9)]
-        z_score = NormalDist().inv_cdf(1.0 - mission.eps)
-        bound = min(lower_bound(contract.envelope, bearing, z_score) for bearing in bearings)
-        mean = min(lower_bound(contract.envelope, bearing, 0.0) for bearing in bearings)
-        barrier = bound - stopping - self.margin
-        if mean - self.margin <= 0.0:
-            return Verdict("rejected", 0.0, barrier, "no clearance to move")
-        cap = max(mission.creep_speed, min(1.0, (bound - self.margin) / reaction))
+        bound, _ = clear_travel(contract.envelope, curvature, direction, length=max(stopping + STEP, 2 * STEP),
+                                z_score=NormalDist().inv_cdf(1.0 - mission.eps), margin=self.margin)
+        barrier = bound - stopping
+        if bound <= 0.0:
+            return Verdict("rejected", 0.0, barrier, "no clear travel along the arc")
+        cap = max(mission.creep_speed, min(1.0, bound / reaction))
         if abs(command.throttle) <= cap:
             return Verdict("feasible", command.throttle, barrier, "within the speed cap")
         return Verdict("filtered", direction * cap, barrier, f"capped at {cap:.2f}")

@@ -62,16 +62,24 @@ def floor_grid(scene: Scene) -> FloorGrid:
 
 
 def rasterize(scene: Scene, grid: FloorGrid, *, colliding_only: bool) -> np.ndarray:
-    """Cells whose centre lies inside a box: collision boxes only, or every box for occlusion."""
+    """Cells any part of a box covers: collision boxes only, or every box for occlusion.
+
+    Counting a cell only when its centre is inside would thin a 0.14 m wall
+    to two 0.05 m cells, and clearance measured from those cells would let
+    the footprint graze the wall's true face. A cell counts when its square,
+    projected on the box's axes, overlaps the box, which errs toward covered.
+    """
     xs, zs = grid.centres()
     covered = np.zeros(grid.shape, bool)
+    half = grid.resolution / 2
     for box in scene.boxes:
         if colliding_only and not box.collides:
             continue
         dx, dz = xs - box.x, zs - box.z
         cos, sin = math.cos(box.rotation), math.sin(box.rotation)
         local_x, local_z = dx * cos - dz * sin, dx * sin + dz * cos
-        covered |= (np.abs(local_x) <= box.width / 2) & (np.abs(local_z) <= box.depth / 2)
+        reach = half * (abs(cos) + abs(sin))
+        covered |= (np.abs(local_x) <= box.width / 2 + reach) & (np.abs(local_z) <= box.depth / 2 + reach)
     return covered
 
 

@@ -48,18 +48,23 @@ from scripts.spatial_benchmark.truth import (
 )
 
 VIEW_RANGE = 3.0  # action-seconds the oracle camera maps
-PLACE_SPACING = 0.5  # action-seconds between breadcrumb places
+PLACE_SPACING = 0.3  # action-seconds between breadcrumb places
 CAPTURE_RADIUS = 1.0  # action-seconds around place 0 where the origin fix is a registration
 ENVELOPE_BEARINGS = 72
 SIGMA = 0.01  # action-seconds of clearance uncertainty
 MIN_FRONTIER_CELLS = 6
 FRONTIER_MATCH = 0.75  # metres: a frontier keeps its identity while its target moves less
-GAIN_RADIUS = 1.0  # action-seconds around a frontier counted as unknown area to gain
+FACING_RADIUS = 0.5  # metres around a frontier's edge whose unseen cells set its facing
+NATS_PER_CELL = math.log(2.0)  # an unseen cell is an even bet between free and occupied
 SURVEY_RADIUS = 1.0  # action-seconds around a place its survey covers
 SURVEY_SECTORS = 8
 UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
 THIN = 0.12  # metres: obstacles thinner than this are thin hazards
-PROGRESS_WINDOW = 30  # ticks
+ANCHOR_MARGIN = 0.08  # metres a place's straight drive to a frontier keeps clear of anything not standable
+STANDOFFS = (0.25, 0.15, 0.08, 0.0)  # action-seconds a frontier's point may stand back from its edge, tried in order
+PROGRESS_WINDOW = 60  # ticks
+STUCK_COMMANDED = 0.5  # action-seconds commanded over the window before progress is judged
+STUCK_RATIO = 0.15  # net displacement below this share of the commanded travel suggests being stuck
 
 
 @dataclass
@@ -103,7 +108,7 @@ class OracleSlam:
         graph = PlaceGraph(
             places=tuple(self._place(state, entry) for entry in state.places),
             portals=tuple(self._portal(state, space, pair, count) for pair, count in state.portals.items()),
-            frontiers=self._frontiers(state, standable, maybe, distance),
+            frontiers=self._frontiers(state, standable, maybe, distance, pose),
             current_place=state.current, last_safe_place=state.current, accepted_closures=state.closures,
         )
         x, z, heading = self.trajectory.relative(pose)
@@ -122,7 +127,7 @@ class OracleSlam:
         observed = state.observed
         observed[floor & (observed != g.OCCUPIED)] = g.FREE
         observed[walls] = g.OCCUPIED  # boundary walls do not collide but still bound the floor
-        body =self._near(pose, scene.radius + 2 * self.grid.resolution)
+        body = self._near(pose, scene.radius + 2 * self.grid.resolution)
         observed[body & ~self.colliders] = g.FREE
 
     def _footprint(self, observed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -193,7 +198,7 @@ class OracleSlam:
         """A traversed link; its width is twice the narrowest gap to a seen obstacle along it."""
         scene = self.trajectory.scene
         a, b = (next(entry for entry in state.places if entry[0] == name) for name in pair)
-        steps =np.linspace(0.0, 1.0, 16)
+        steps = np.linspace(0.0, 1.0, 16)
         i, j, _ = self.grid.cells(a[1] + (b[1] - a[1]) * steps, a[2] + (b[2] - a[2]) * steps)
         width = 2.0 * float(space[i, j].min()) * self.grid.resolution
         bearing = wrap(a[3] - math.atan2(b[2] - a[2], b[1] - a[1]))
@@ -202,19 +207,33 @@ class OracleSlam:
             blocked_belief=1.0 / (2.0 + traversals), blacklist_until=0,
         )
 
-    def _frontiers(self, state: SlamState, standable: np.ndarray, maybe: np.ndarray,
-                   distance: np.ndarray) -> tuple[Frontier, ...]:
-        """Standable cells bordering ones the disk might reach once seen, grouped and tracked by identity."""
+    def _frontiers(self, state: SlamState, standable: np.ndarray, maybe: np.ndarray, distance: np.ndarray,
+                   pose: SimPose) -> tuple[Frontier, ...]:
+        """Standable cells bordering ones the disk might reach once seen, grouped and tracked by identity.
+
+        A frontier's edge cell is its reachable cell nearest the middle of its
+        edge, so it stays put while the body moves, and it faces the unseen cells
+        around that cell. Along a shadow cast by a doorway's jamb, the middle of
+        the edge lies inside the room, where the camera can see behind the wall.
+        Its point stands back from the edge where a place can drive to it
+        straight (``_viewpoint``). Its reach is the path to the point plus the
+        turn at minimum radius that facing takes. Its gain is the entropy of the
+        unseen regions it opens onto.
+        """
         scene = self.trajectory.scene
         edge = standable & g.within_radius(maybe, 1.5 * self.grid.resolution)
-        unknown_counts = cv2.integral((state.observed == g.UNKNOWN).astype(np.uint8))
+        unknown = state.observed == g.UNKNOWN
+        regions = self._unknown_regions(unknown)
+        roomy = standable & ~g.within_radius(~standable, ANCHOR_MARGIN)
         found: list[tuple[str, float, float]] = []
         frontiers = []
         unmatched = list(state.frontiers)
         for cells in g.clusters(edge, min_cells=MIN_FRONTIER_CELLS):
             reach = distance[cells[:, 0], cells[:, 1]]
             reachable = np.isfinite(reach)
-            index = int(np.argmin(np.where(reachable, reach, np.inf))) if reachable.any() else len(cells) // 2
+            centre = cells.mean(axis=0)
+            offset = np.hypot(cells[:, 0] - centre[0], cells[:, 1] - centre[1])
+            index = int(np.argmin(np.where(reachable, offset, np.inf) if reachable.any() else offset))
             cell = (int(cells[index, 0]), int(cells[index, 1]))
             wx, wz = self.grid.centre(*cell)
             frontier_id = self._identity(state, unmatched, wx, wz)
@@ -222,16 +241,49 @@ class OracleSlam:
             failures = state.failed.get(frontier_id, 0)
             status = ("unreachable" if not reachable.any() else
                       "unresolved" if failures >= UNRESOLVED_AFTER else "open")
-            anchor = self._anchor(state, standable, wx, wz)
-            x, z, _ = relative_pose(self.trajectory.origin, SimPose(0, wx, wz, 0.0), scene.full_speed)
+            facing = self._facing(unknown, cell, pose)
+            point, anchor = self._viewpoint(state, roomy, distance, cell, facing)
+            px, pz = self.grid.centre(*point)
+            path = float(distance[point]) if np.isfinite(distance[point]) else float(reach[index])
+            approach = pose.heading if path <= scene.turn_radius else math.atan2(pz - pose.z, px - pose.x)
+            turn = scene.turn_radius * abs(wrap(facing - approach))
+            x, z, _ = relative_pose(self.trajectory.origin, SimPose(0, px, pz, 0.0), scene.full_speed)
             frontiers.append(Frontier(
-                frontier_id, anchor[0], x, z, wrap(anchor[3] - math.atan2(wz - anchor[2], wx - anchor[1])),
-                "open_sector", self._gain(unknown_counts, cell),
-                scene.action_seconds(float(reach[index])) if reachable.any() else math.inf, 0.0, status,
-                failures, state.blacklist.get(frontier_id, 0),
+                frontier_id, anchor, x, z,
+                wrap(self.trajectory.origin.heading - facing), "open_sector", self._gain(regions, cells),
+                scene.action_seconds(path + turn) if reachable.any() else math.inf, 0.0, status, failures,
+                state.blacklist.get(frontier_id, 0),
             ))
         state.frontiers = found
         return tuple(frontiers)
+
+    def _unknown_regions(self, unknown: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Each cell's nearby unseen region, by label, and every region's size in cells."""
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(unknown.astype(np.uint8), connectivity=8)
+        cells = math.ceil((self.trajectory.scene.radius + 2 * self.grid.resolution) / self.grid.resolution)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * cells + 1, 2 * cells + 1))
+        nearby = cv2.dilate(labels.astype(np.uint16), kernel)
+        sizes = stats[:, cv2.CC_STAT_AREA].copy()
+        sizes[0] = 0  # label 0 is everything already seen
+        return nearby, sizes
+
+    @staticmethod
+    def _gain(regions: tuple[np.ndarray, np.ndarray], cells: np.ndarray) -> float:
+        nearby, sizes = regions
+        labels = np.unique(nearby[cells[:, 0], cells[:, 1]])
+        return NATS_PER_CELL * float(sizes[labels].sum())
+
+    def _facing(self, unknown: np.ndarray, cell: tuple[int, int], pose: SimPose) -> float:
+        """The world heading from ``cell`` toward the unseen cells around it."""
+        half = int(FACING_RADIUS / self.grid.resolution)
+        nx, nz = self.grid.shape
+        i0, j0 = max(cell[0] - half, 0), max(cell[1] - half, 0)
+        window = np.argwhere(unknown[i0:min(cell[0] + half + 1, nx), j0:min(cell[1] + half + 1, nz)])
+        wx, wz = self.grid.centre(*cell)
+        if not len(window):
+            return math.atan2(wz - pose.z, wx - pose.x)
+        ux, uz = self.grid.centre(int(window[:, 0].mean()) + i0, int(window[:, 1].mean()) + j0)
+        return math.atan2(uz - wz, ux - wx)
 
     def _identity(self, state: SlamState, unmatched: list[tuple[str, float, float]], wx: float, wz: float) -> str:
         best = min(unmatched, key=lambda entry: math.hypot(entry[1] - wx, entry[2] - wz), default=None)
@@ -241,19 +293,33 @@ class OracleSlam:
         state.next_frontier += 1
         return f"frontier-{state.next_frontier - 1}"
 
-    def _anchor(self, state: SlamState, standable: np.ndarray, wx: float, wz: float) -> tuple[str, float, float, float]:
-        """The nearest place with a clear straight drive to the target, else the nearest place."""
-        ordered = sorted(state.places, key=lambda entry: math.hypot(entry[1] - wx, entry[2] - wz))
-        return next((entry for entry in ordered if g.segment_clear(standable, self.grid, (entry[1], entry[2]), (wx, wz))),
-                    ordered[0])
+    def _viewpoint(self, state: SlamState, roomy: np.ndarray, distance: np.ndarray, cell: tuple[int, int],
+                   facing: float) -> tuple[tuple[int, int], str]:
+        """Where to stand for a frontier, and the place a straight drive there starts from.
 
-    def _gain(self, counts: np.ndarray, cell: tuple[int, int]) -> float:
-        half = int(GAIN_RADIUS * self.trajectory.scene.full_speed / self.grid.resolution)
-        nx, nz = self.grid.shape
-        i0, i1 = max(cell[0] - half, 0), min(cell[0] + half + 1, nx)
-        j0, j1 = max(cell[1] - half, 0), min(cell[1] + half + 1, nz)
-        unknown = counts[i1, j1] - counts[i0, j1] - counts[i1, j0] + counts[i0, j0]
-        return math.log1p(float(unknown))
+        A frontier's edge lies on the shadow of whatever hid the space beyond,
+        so the straight line that saw it grazes that obstacle. Standing back from
+        the edge against the facing moves the point into the seen side, where a
+        place's straight drive to it clears the obstacle. The largest standoff a
+        place can reach straight wins; with none, the edge itself and the current
+        place.
+        """
+        scene = self.trajectory.scene
+        wx, wz = self.grid.centre(*cell)
+        ordered = sorted(state.places, key=lambda entry: math.hypot(entry[1] - wx, entry[2] - wz))
+        for standoff in STANDOFFS:
+            back = standoff * scene.full_speed
+            i, j, inside = self.grid.cells(np.array([wx - back * math.cos(facing)]),
+                                           np.array([wz - back * math.sin(facing)]))
+            point = (int(i[0]), int(j[0]))
+            if not inside[0] or not roomy[point] or not np.isfinite(distance[point]):
+                continue
+            px, pz = self.grid.centre(*point)
+            anchor = next((entry[0] for entry in ordered
+                           if g.segment_clear(roomy, self.grid, (entry[1], entry[2]), (px, pz))), None)
+            if anchor is not None:
+                return point, anchor
+        return cell, state.current
 
     def _apply_recovery(self, state: SlamState, inputs: UnderstandingInputs) -> None:
         """A failed approach strategy reported on the previous tick counts against its target."""
@@ -284,6 +350,7 @@ class OracleSlam:
         boundary = (observed == g.UNKNOWN) & g.within_radius(observed == g.FREE, 1.5 * self.grid.resolution)
         to_obstacle, nearest = self._travel(np.argwhere(occupied & nearby), pose, directions, normals, radius, reach)
         to_unknown, _ = self._travel(np.argwhere(boundary & nearby), pose, directions, normals, radius, reach)
+        to_unknown = np.minimum(to_unknown, self._to_edge(pose, directions, scene.radius, reach))
         tau = np.minimum(to_obstacle, to_unknown)
         provenance = tuple("parallax_verified" if obstacle <= unknown else "abstain"
                            for obstacle, unknown in zip(to_obstacle, to_unknown, strict=True))
@@ -311,6 +378,15 @@ class OracleSlam:
         nearest = [(int(cells[index, 0]), int(cells[index, 1])) if np.isfinite(travel[index, k]) else None
                    for k, index in enumerate(first)]
         return distance, nearest
+
+    def _to_edge(self, pose: SimPose, directions: np.ndarray, radius: float, reach: float) -> np.ndarray:
+        """Travel before the disk would leave the mapped rectangle, beyond which nothing is known."""
+        half = np.array([self.grid.columns / 2 - radius, self.grid.rows / 2 - radius])
+        position = np.array([pose.x, pose.z])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            limits = np.where(directions > 0, (half - position) / directions,
+                              np.where(directions < 0, (-half - position) / directions, np.inf))
+        return np.clip(limits.min(axis=1), 0.0, reach)
 
     def _near(self, pose: SimPose, radius: float) -> np.ndarray:
         xs, zs = self.centres
@@ -349,7 +425,7 @@ class ContactState:
     events: int = 0
     contacts: int = 0
     travelled: float = 0.0  # action-seconds
-    window: deque = field(default_factory=lambda: deque(maxlen=PROGRESS_WINDOW))  # (commanded, achieved)
+    window: deque = field(default_factory=lambda: deque(maxlen=PROGRESS_WINDOW))  # (commanded, pose after)
 
 
 class OracleContacts:
@@ -363,10 +439,9 @@ class OracleContacts:
         state = state or ContactState()
         fresh = frames[state.next_frame:]
         commanded = sum(abs(frame.throttle) for frame in fresh) / scene.fps
-        achieved = sum(scene.action_seconds(math.hypot(b.pose.x - a.pose.x, b.pose.z - a.pose.z))
-                       for a, b in zip(frames[state.next_frame - 1:], fresh, strict=False))
-        state.window.append((commanded, achieved))
-        state.travelled += achieved
+        state.travelled += sum(scene.action_seconds(math.hypot(b.pose.x - a.pose.x, b.pose.z - a.pose.z))
+                               for a, b in zip(frames[state.next_frame - 1:], fresh, strict=False))
+        state.window.append((commanded, frames[-1].pose))
         events = []
         for index, frame in enumerate(fresh, start=state.next_frame):
             if frame.contact and not frames[index - 1].contact:
@@ -375,9 +450,11 @@ class OracleContacts:
                 events.append(self._event(state.events, frame, inputs))
         state.next_frame = len(frames)
         window_commanded = sum(item[0] for item in state.window)
-        window_achieved = sum(item[1] for item in state.window)
-        progress = Progress(PROGRESS_WINDOW, window_commanded, window_achieved,
-                            stuck_suspected=window_commanded >= 0.1 and window_achieved < 0.2 * window_commanded)
+        start = state.window[0][1] if len(state.window) == state.window.maxlen else self.trajectory.origin
+        end = frames[-1].pose
+        achieved = scene.action_seconds(math.hypot(end.x - start.x, end.z - start.z))
+        progress = Progress(PROGRESS_WINDOW, window_commanded, achieved,
+                            stuck_suspected=window_commanded >= STUCK_COMMANDED and achieved < STUCK_RATIO * window_commanded)
         rate = state.contacts / max(state.travelled, 1e-6)
         risk = RiskBudget(rate, 0.0, rate, rate_budget=0.02, eps_explore=0.02, probe_allowance=0.25)
         return state, Contacts(tuple(events), progress, risk, freeze_until=inputs.frame_index)

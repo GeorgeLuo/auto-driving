@@ -42,6 +42,12 @@ class MissionConfig:
     clear_tau: float = 0.3  # action-seconds of clearance ahead that ends a safe hold
     clear_ticks: int = 3
     creep_speed: float = 0.15
+    arrived: float = 0.1  # action-seconds from a frontier's point that count as having reached it
+    arrived_heading: float = 0.6  # radians from its facing, inside the camera's half field of view
+    approach_ticks: int = 40  # ticks allowed for an approach, plus approach_per_reach per action-second of reach
+    approach_per_reach: float = 60.0
+    revisit_ticks: int = 60  # ticks a reached frontier that is still open waits before it is chosen again
+    max_arrivals: int = 3  # reaches after which an open frontier is left for good
 
     @property
     def eps_home(self) -> float:
@@ -60,6 +66,9 @@ class PhaseState:
     idle: int = 0
     empty: int = 0
     clear: int = 0
+    reached: tuple[tuple[str, int, int], ...] = ()  # frontier, times reached while still open, tick it waits until
+    target_since: int = 0  # the tick the current target was chosen
+    target_budget: int = 0  # the tick by which it should have been reached
 
 
 def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome | None,
@@ -92,9 +101,15 @@ def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfi
     if state.phase == "cold_start":
         return _enter(state, "explore", tick) if contract.kinematics is not None and fix is not None else state
     if state.phase in EXPLORING:
-        target = choose_target(contract, state.target, config, tick)
+        state = _note_arrival(state, contract, config, tick)
+        resting, given_up = _waiting(state, config, tick)
+        target = choose_target(contract, state.target, config, tick, resting=resting, given_up=given_up)
+        if target is not None and target != state.target:
+            chosen = next(item for item in contract.graph.frontiers if item.frontier_id == target)
+            budget = tick + config.approach_ticks + round(config.approach_per_reach * chosen.reach_cost)
+            return replace(state, target=target, target_since=tick, target_budget=budget, empty=0)
         if target is not None:
-            return replace(state, target=target, empty=0)
+            return replace(state, empty=0)
         empty = state.empty + 1
         return _enter(state, "home", tick) if empty >= config.empty_ticks else replace(state, empty=empty)
     if state.phase == "home" and fix is not None and math.hypot(fix.x, fix.z) <= config.dock_radius:
@@ -103,6 +118,34 @@ def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfi
             and abs(fix.heading) <= config.dock_heading):
         return _enter(state, "stop", tick)
     return state
+
+
+def _note_arrival(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
+    """Set aside a frontier still open once reached, or not reached within its approach budget.
+
+    Reached means standing at its point within the camera's half field of view
+    of its facing. A set-aside frontier waits, doubling each time, before it can
+    be chosen again.
+    """
+    fix = contract.origin_fix
+    frontier = next((item for item in contract.graph.frontiers if item.frontier_id == state.target), None)
+    if fix is None or frontier is None:
+        return state
+    reached = (math.hypot(frontier.x - fix.x, frontier.z - fix.z) <= config.arrived
+               and abs(math.remainder(frontier.facing - fix.heading, math.tau)) <= config.arrived_heading)
+    if not reached and tick <= state.target_budget:
+        return state
+    times = next((count for frontier_id, count, _ in state.reached if frontier_id == state.target), 0) + 1
+    others = tuple(entry for entry in state.reached if entry[0] != state.target)
+    return replace(state, target=None, reached=(*others, (frontier.frontier_id, times,
+                                                          tick + config.revisit_ticks * 2 ** (times - 1))))
+
+
+def _waiting(state: PhaseState, config: MissionConfig, tick: int) -> tuple[frozenset[str], frozenset[str]]:
+    """Frontiers set aside for now, and those given up on after ``max_arrivals`` reaches."""
+    resting = frozenset(frontier_id for frontier_id, _, until in state.reached if until > tick)
+    given_up = frozenset(frontier_id for frontier_id, times, _ in state.reached if times >= config.max_arrivals)
+    return resting, given_up
 
 
 def _after_recovery(state: PhaseState, outcome: RecoveryOutcome | None, tick: int) -> PhaseState:
@@ -136,12 +179,21 @@ def utility(frontier: Frontier, current_place: str | None, config: MissionConfig
     return frontier.expected_gain / (frontier.reach_cost + config.beta * frontier.reach_sigma + switch + 0.05)
 
 
-def choose_target(contract: SpatialContract, current: str | None, config: MissionConfig, tick: int) -> str | None:
-    """The open frontier of highest utility, keeping the current one while it stays close."""
+def choose_target(contract: SpatialContract, current: str | None, config: MissionConfig, tick: int, *,
+                  resting: frozenset[str] = frozenset(), given_up: frozenset[str] = frozenset()) -> str | None:
+    """The open frontier of highest utility, keeping the current one while it stays close.
+
+    Frontiers set aside for now, by the mission or by a recovery blacklist, are
+    chosen only when no other open frontier is left: a frontier leaves the open
+    set only through memory, and the mission goes home only once it has.
+    """
     place = contract.graph.current_place
-    eligible = [frontier for frontier in contract.graph.frontiers
-                if frontier.status == "open" and frontier.blacklist_until <= tick
-                and math.isfinite(frontier.reach_cost)]
+    open_frontiers = [frontier for frontier in contract.graph.frontiers
+                      if frontier.status == "open" and math.isfinite(frontier.reach_cost)
+                      and frontier.frontier_id not in given_up]
+    ready = [frontier for frontier in open_frontiers
+             if frontier.blacklist_until <= tick and frontier.frontier_id not in resting]
+    eligible = ready or open_frontiers
     if not eligible:
         return None
     best = max(eligible, key=lambda frontier: utility(frontier, place, config))

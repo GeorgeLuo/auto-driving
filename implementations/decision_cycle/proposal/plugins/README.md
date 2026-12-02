@@ -3,6 +3,17 @@
 One folder per plugin, named for its `plugin_id`. For example, the
 `avoid_recent_obstruction` plugin lives in `plugins/avoid_recent_obstruction/`.
 
+## Traversal strategy
+
+The spatial benchmark installs these plugins in order in `build_cycle`.
+
+| Plugin | Role |
+|---|---|
+| [`mission_fsm/`](mission_fsm/) | Chooses the phase, target and active proposer. `phases.py` implements the transitions. |
+| [`frontier_explorer/`](frontier_explorer/) | Chooses a clear arc toward a frontier or its next waypoint. |
+| [`homing/`](homing/) | Routes to the origin, docks and proposes zero throttle at stop. |
+| [`recovery/`](recovery/) | Proposes the escape manoeuvre or safe-hold sweep and publishes the episode outcome. |
+
 ## Rules
 
 - `plugin.py` holds the plugin class, which declares `plugin_id` and

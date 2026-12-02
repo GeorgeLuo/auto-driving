@@ -3,6 +3,18 @@
 One folder per plugin, named for its `plugin_id`. For example, the
 `bounded_evidence` plugin lives in `plugins/bounded_evidence/`.
 
+## Spatial understanding
+
+The spatial benchmark installs these plugins in order in `build_cycle`.
+
+| Plugin | Role |
+|---|---|
+| [`contact_monitor/`](contact_monitor/) | Hosts contact detection and publishes progress and contact risk. |
+| [`embodiment_calibration/`](embodiment_calibration/) | Hosts calibration of optics and kinematics. |
+| [`topometric_slam/`](topometric_slam/) | Hosts the place graph, origin fix and local clearance estimate. |
+| [`clearance_conformal/`](clearance_conformal/) | Hosts conformal clearance calibration. |
+| [`seam_contract/`](seam_contract/) | Publishes the camera-free `SpatialContract` for strategy. |
+
 ## Rules
 
 - `plugin.py` holds the plugin class, which declares `plugin_id`. Ids are

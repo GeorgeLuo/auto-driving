@@ -31,6 +31,8 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
 
+SWEEP_SECTOR = math.pi / 12
+
 
 @dataclass(frozen=True)
 class Verdict:
@@ -43,23 +45,21 @@ class Verdict:
 class RiskFilter:
     plugin_id = "risk_filter"
 
-    def __init__(self, *, margin: float = 0.02, horizon_s: float = 0.1, sector_deg: float = 10.0) -> None:
+    def __init__(self, *, margin: float = 0.02, horizon_s: float = 0.1) -> None:
         self.margin = margin  # action-seconds kept between the stopped body and a boundary
         self.horizon_s = horizon_s  # seconds until the next decision can change the command
-        self.sector = math.radians(sector_deg)  # bearings checked either side of the swept heading
 
     def plan(self, context: DecisionFrameContext, candidates: tuple[ActionProposal, ...]) -> ActionPlan:
         shared_memory = context.shared_memory
         contract, mission = SEAM.read(shared_memory), MISSION.read(shared_memory)
-        active = next((candidate for candidate in candidates if mission is not None
-                       and candidate.plugin_id == mission.active_plugin and candidate.is_active(context.frame_id)),
-                      None)
         if shared_memory is None:
             return self._idle(context, candidates)
-        if contract is None or mission is None or active is None or active.command is None:
-            FILTER.write(shared_memory, FilterOutcome(context.frame_index, "no_candidate", None, None,
-                                                      "no active candidate"))
-            return self._idle(context, candidates)
+        if mission is None or contract is None:
+            return self._without_candidate(context, candidates)
+        active = next((candidate for candidate in candidates if candidate.plugin_id == mission.active_plugin
+                       and candidate.is_active(context.frame_id)), None)
+        if active is None or active.command is None:
+            return self._without_candidate(context, candidates)
         verdict = self.govern(active.command, contract, mission)
         FILTER.write(shared_memory, FilterOutcome(context.frame_index, verdict.status, verdict.barrier, 0.0,
                                                   verdict.reason))
@@ -112,17 +112,23 @@ class RiskFilter:
             return False
         end = 0.0 if throttle > 0.0 else math.pi
         chord = end + math.copysign(stopping, throttle) * curvature / 2
-        if abs(math.remainder(chord - need.bearing, math.tau)) >= math.pi / 12:
+        if abs(math.remainder(chord - need.bearing, math.tau)) >= SWEEP_SECTOR:
             return False
         envelope = contract.envelope
         z_score = NormalDist().inv_cdf(1.0 - mission.eps)
         nearby = [(tau, sigma, source) for bearing, tau, sigma, source in zip(
             envelope.bearings, envelope.tau, envelope.sigma, envelope.provenance, strict=True,
-        ) if abs(math.remainder(bearing - chord, math.tau)) <= math.pi / 12]
+        ) if abs(math.remainder(bearing - chord, math.tau)) <= SWEEP_SECTOR]
         return any(source == "abstain" for _, _, source in nearby) and all(
             source == "abstain" or tau - z_score * sigma >= stopping + self.margin
             for tau, sigma, source in nearby
         )
+
+    def _without_candidate(self, context: DecisionFrameContext, candidates: tuple[ActionProposal, ...]) -> ActionPlan:
+        assert context.shared_memory is not None
+        FILTER.write(context.shared_memory, FilterOutcome(context.frame_index, "no_candidate", None, None,
+                                                          "no active candidate"))
+        return self._idle(context, candidates)
 
     def _idle(self, context: DecisionFrameContext, candidates: tuple[ActionProposal, ...]) -> ActionPlan:
         return ActionPlan(frame_id=context.frame_id, timestamp_ms=context.timestamp_ms, status="idle",

@@ -85,7 +85,7 @@ class SlamState:
     failed: dict[str, int] = field(default_factory=dict)
     blacklist: dict[str, int] = field(default_factory=dict)
     handled_episodes: set[str] = field(default_factory=set)
-    previous_target: str | None = None
+    last_abandonment: int = -1
     view_rays: dict[tuple[tuple[int, int], float], np.ndarray] = field(default_factory=dict)
 
 
@@ -110,7 +110,7 @@ class OracleSlam:
         if state is None:
             state = SlamState(np.full(self.grid.shape, g.UNKNOWN, np.int8), np.zeros(self.grid.shape, bool))
         self._observe(state, pose)
-        self._apply_recovery(state, inputs)
+        self._count_failed_approaches(state, inputs)
         supported = np.where((state.observed == g.UNKNOWN) & state.inferred_clear, g.FREE, state.observed)
         standable, maybe = self._footprint(supported)
         self._anchor_places(state, pose, standable)
@@ -350,15 +350,12 @@ class OracleSlam:
             state.view_rays[key] = rays
         return NATS_PER_CELL * int(unknown.ravel()[rays].sum())
 
-    def _apply_recovery(self, state: SlamState, inputs: UnderstandingInputs) -> None:
-        """Count a released approach or an escalated recovery once against its frontier."""
+    def _count_failed_approaches(self, state: SlamState, inputs: UnderstandingInputs) -> None:
+        """Count each mission abandonment and recovery escalation once against its frontier."""
         mission = inputs.mission
-        if mission is not None:
-            previous, state.previous_target = state.previous_target, mission.target
-            if previous is not None and mission.target is None and mission.phase in (
-                "explore", "epistemic_probe", "loop_close",
-            ):
-                state.failed[previous] = state.failed.get(previous, 0) + 1
+        if mission is not None and mission.abandoned is not None and mission.frame_index > state.last_abandonment:
+            state.last_abandonment = mission.frame_index
+            state.failed[mission.abandoned] = state.failed.get(mission.abandoned, 0) + 1
         outcome = inputs.recovery
         if outcome is None or outcome.blamed is None or outcome.status not in ("escalated", "stuck"):
             return

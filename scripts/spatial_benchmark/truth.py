@@ -148,11 +148,6 @@ def body_bearing(pose: SimPose, x: float, z: float) -> float:
     return math.atan2(left, forward)
 
 
-def world_heading(pose: SimPose, bearing: float) -> float:
-    """The world heading of a body-relative counterclockwise bearing."""
-    return pose.heading - bearing
-
-
 def wrap(angle: float) -> float:
     return math.remainder(angle, math.tau)
 

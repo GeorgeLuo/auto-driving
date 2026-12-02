@@ -70,8 +70,8 @@ class PhaseState:
     empty: int = 0
     clear: int = 0
     reached: tuple[tuple[str, int, int], ...] = ()  # frontier, times reached while still open, tick it waits until
-    target_since: int = 0  # the tick the current target was chosen
     target_budget: int = 0  # the tick by which it should have been reached
+    abandoned: str | None = None  # this tick's failed approach
 
 
 def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome | None,
@@ -80,14 +80,20 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
         return state
     latest_contact = max((event.tick for event in contract.contact_events), default=state.handled_contact)
     fresh_contact = latest_contact > state.handled_contact
-    state = replace(state, handled_contact=max(state.handled_contact, latest_contact))
-    stalled = (contract.progress is not None and contract.progress.stuck_suspected
+    state = replace(state, handled_contact=max(state.handled_contact, latest_contact), abandoned=None)
+    moving = state.phase in MOVING
+    stalled = (moving and contract.progress is not None and contract.progress.stuck_suspected
                and tick - state.since >= config.stall_after)
-    if (state.phase in MOVING and (fresh_contact or stalled)) or (state.phase == "cold_start" and fresh_contact):
+    contact_interrupts = fresh_contact and (moving or state.phase == "cold_start")
+    if stalled or contact_interrupts:
+        if stalled and not fresh_contact and state.phase in EXPLORING:
+            # The allowed window without progress has expired. Attribute the
+            # failure after recovery, whose escalation has its own signal.
+            state = replace(state, target_budget=min(state.target_budget, tick - 1))
         return _enter(state, "recover", tick, resume=state.phase)
     if state.phase == "recover":
-        return _after_recovery(state, outcome, config, tick)
-    if state.phase in MOVING and verdict is not None and verdict.frame_index == tick - 1:
+        return _after_recovery(state, contract, outcome, config, tick)
+    if moving and verdict is not None and verdict.frame_index == tick - 1:
         if verdict.status == "rejected":
             return _enter(state, "safe_hold", tick, resume=state.phase)
         idle = state.idle + 1 if verdict.status == "no_candidate" else 0
@@ -107,16 +113,25 @@ def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfi
         return _enter(state, "explore", tick) if contract.kinematics is not None and fix is not None else state
     if state.phase in EXPLORING:
         return _explore(state, contract, config, tick)
-    if state.phase in ("home", "dock") and choose_target(contract, None, config, tick) is not None:
+    if state.phase in ("home", "dock"):
         # A new view on the return leg can open a previously unreachable
         # frontier. Finish exploring before committing to a stop.
-        return _explore(_enter(state, "explore", tick), contract, config, tick)
-    if (state.phase == "home" and fix is not None and math.hypot(fix.x, fix.z) <= config.dock_radius
-            and not occluded(contract.envelope, body_point(fix, 0.0, 0.0),
-                             NormalDist().inv_cdf(1.0 - config.eps_home), slack=0.03)):
-        return _enter(state, "dock", tick)
-    if (state.phase == "dock" and fix is not None and math.hypot(fix.x, fix.z) <= config.dock_position
-            and abs(fix.heading) <= config.dock_heading):
+        if choose_target(contract, None, config, tick) is not None:
+            return _explore(_enter(state, "explore", tick), contract, config, tick)
+        return _dock_or_stop(state, contract, config, tick)
+    return state
+
+
+def _dock_or_stop(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
+    fix = contract.origin_fix
+    if fix is None:
+        return state
+    distance = math.hypot(fix.x, fix.z)
+    if state.phase == "home" and distance <= config.dock_radius:
+        z_score = NormalDist().inv_cdf(1.0 - config.eps_home)
+        if not occluded(contract.envelope, body_point(fix, 0.0, 0.0), z_score, slack=0.03):
+            return _enter(state, "dock", tick)
+    if state.phase == "dock" and distance <= config.dock_position and abs(fix.heading) <= config.dock_heading:
         return _enter(state, "stop", tick)
     return state
 
@@ -126,21 +141,17 @@ def _explore(state: PhaseState, contract: SpatialContract, config: MissionConfig
         state = _enter(state, "explore", tick)
     elif state.phase == "explore" and state.idle and survey_need(state, contract) is not None:
         return _enter(state, "epistemic_probe", tick)
-    noted = _note_arrival(state, contract, config, tick)
-    if noted.target != state.target:
-        # Publish the released target for one decision so memory can
-        # distinguish a failed approach from a change in utility.
-        return noted
+    state = _note_arrival(state, contract, config, tick)
     resting, given_up = _waiting(state, config, tick)
     target = choose_target(contract, state.target, config, tick, resting=resting, given_up=given_up)
     if target is not None and target != state.target:
         chosen = next(item for item in contract.graph.frontiers if item.frontier_id == target)
         budget = tick + config.approach_ticks + round(config.approach_per_reach * chosen.reach_cost)
-        return replace(state, target=target, target_since=tick, target_budget=budget, empty=0)
+        return replace(state, target=target, target_budget=budget, empty=0)
     if target is not None:
         return replace(state, empty=0)
-    empty = state.empty + 1
-    return _enter(state, "home", tick) if empty >= config.empty_ticks else replace(state, empty=empty)
+    state = replace(state, target=None, empty=state.empty + 1)
+    return _enter(state, "home", tick) if state.empty >= config.empty_ticks else state
 
 
 def _note_arrival(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
@@ -152,13 +163,13 @@ def _note_arrival(state: PhaseState, contract: SpatialContract, config: MissionC
     """
     fix = contract.origin_fix
     frontier = next((item for item in contract.graph.frontiers if item.frontier_id == state.target), None)
-    if fix is None or frontier is None:
+    if frontier is None or frontier.status != "open":
         return state
-    reached = (math.hypot(frontier.x - fix.x, frontier.z - fix.z) <= config.arrived
+    reached = (fix is not None and math.hypot(frontier.x - fix.x, frontier.z - fix.z) <= config.arrived
                and abs(math.remainder(frontier.facing - fix.heading, math.tau)) <= config.arrived_heading)
     if not reached and tick <= state.target_budget:
         return state
-    return _defer_target(state, config, tick)
+    return replace(_defer_target(state, config, tick), abandoned=frontier.frontier_id)
 
 
 def _defer_target(state: PhaseState, config: MissionConfig, tick: int) -> PhaseState:
@@ -177,14 +188,16 @@ def _waiting(state: PhaseState, config: MissionConfig, tick: int) -> tuple[froze
     return resting, given_up
 
 
-def _after_recovery(state: PhaseState, outcome: RecoveryOutcome | None, config: MissionConfig, tick: int) -> PhaseState:
+def _after_recovery(state: PhaseState, contract: SpatialContract, outcome: RecoveryOutcome | None,
+                    config: MissionConfig, tick: int) -> PhaseState:
     if outcome is None or outcome.episode_id == state.handled_episode or outcome.status == "running":
         return state
     handled = replace(state, handled_episode=outcome.episode_id)
     if outcome.status == "recovered":
-        if state.resume in EXPLORING and state.target is not None:
-            handled = _defer_target(handled, config, tick)
-        return _enter(handled, handled.resume, tick)
+        resumed = _enter(handled, handled.resume, tick)
+        if handled.resume in EXPLORING:
+            return _explore(resumed, contract, config, tick)
+        return resumed
     if outcome.status == "escalated" and state.target is not None:
         handled = _defer_target(handled, config, tick)
     return _enter(handled, "safe_hold" if outcome.status == "escalated" else "stuck_reported", tick)

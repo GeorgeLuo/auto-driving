@@ -54,6 +54,7 @@ Run the tests your change reaches, not every suite. `commands` and `journeys` to
 | `cli/automa_cli/frontend/pages/` | `--systems frontend` |
 | `deploy/`, the release bundle, or the import surface | `--systems packaging` |
 | `qca/` | `--systems qca` |
+| Spatial benchmark, oracle providers, or traversal strategy | `--systems spatial_benchmark` |
 
 To find the tests that call a command, search for its words, for example `git grep -l '"disarm"' -- tests/systems`, then select those modules with `-k`.
 
@@ -171,6 +172,7 @@ A test whose behavior needs another program goes under `systems/`, in the group 
 | `frontend/` | Runtime viewer and workbench page scripts in `cli/automa_cli/frontend/pages/`. Each test keeps its `.js` driver beside it | `node`; skipped when it is missing |
 | `packaging/` | Fresh-interpreter import order, source visibility, and the Pi installer, service, and runner scripts | A fresh Python, `bash`, and `git` |
 | `qca/` | The QCA analyzer against a scratch repository | `git` |
+| `spatial_benchmark/` | The V1 truth-backed navigation trial with the production decision cycle | A dedicated native simulator, skipped when `AUTOMA_NATIVE_SIM_BIN` and the default build path are unavailable |
 | `live/` | Bounded checks against a real simulator or Pi | Only with `--live-sim` or `--live-pi` |
 
 A fixture both suites import goes under `shared/`, at the path of the deterministic code it serves.

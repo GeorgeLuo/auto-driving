@@ -1,4 +1,4 @@
-"""Grade a trial from simulator truth only, never from what the system believed.
+"""Grade physical trial outcomes from simulator truth and check mission completion signals.
 
 ``spec_grade`` applies the navigation spec's mission terms with the
 thresholds registered before the first run (``CRITERIA``). ``legacy_grade``
@@ -108,14 +108,19 @@ class Layout:
 
 
 def spec_grade(trajectory: Trajectory, samples: list[DecisionSample], *, open_frontiers: int, budget: int,
-               stopped: int, criteria: Criteria = CRITERIA) -> dict[str, Any]:
-    """Grade the trial using the stop that the runner confirmed on every native frame."""
+               criteria: Criteria = CRITERIA) -> dict[str, Any]:
+    """Count a stop from native frames and applied commands, independent of the mission phase."""
     scene = trajectory.scene
     coverage = observed_reachable(trajectory, samples)
     contacts = contact_events(trajectory)
     final = samples[-1].pose
     x, z, heading = relative_pose(trajectory.origin, final, scene.full_speed)
     stuck = any(sample.phase == "stuck_reported" for sample in samples)
+    stopped = 0
+    for previous, sample in zip(reversed(samples[:-1]), reversed(samples[1:]), strict=True):
+        if not stationary_decision(trajectory, previous.frame, sample):
+            break
+        stopped += 1
     checks = {
         "coverage": coverage >= criteria.coverage,
         "frontiers_left": open_frontiers == 0,
@@ -137,6 +142,15 @@ def spec_grade(trajectory: Trajectory, samples: list[DecisionSample], *, open_fr
         "decisions": samples[-1].decision, "travelled_tau": round(travelled(trajectory), 3),
         "criteria": asdict(criteria),
     }
+
+
+def stationary_decision(trajectory: Trajectory, previous_frame: int, sample: DecisionSample) -> bool:
+    """Even motion that cancels out before the decision ends breaks a stop."""
+    if sample.throttle != 0.0:
+        return False
+    before = trajectory.frames[previous_frame].pose
+    return all((frame.pose.x, frame.pose.z, frame.pose.heading) == (before.x, before.z, before.heading)
+               for frame in trajectory.frames[previous_frame + 1:sample.frame + 1])
 
 
 def legacy_grade(layout: Layout, samples: list[DecisionSample], trajectory: Trajectory, *,
@@ -176,12 +190,6 @@ def legacy_grade(layout: Layout, samples: list[DecisionSample], trajectory: Traj
                   for name in depths},
         "return_distance_m": round(distance, 4), "area_sequence": sequence,
     }
-
-
-def rooms_entered(layout: Layout, samples: list[DecisionSample]) -> int:
-    """How many rooms other than the start the body has been inside, for the stall rule."""
-    entered = {layout.area_at((sample.pose.x, sample.pose.z)) for sample in samples}
-    return len(entered - {None, layout.start_area})
 
 
 def observed_reachable(trajectory: Trajectory, samples: list[DecisionSample]) -> float:

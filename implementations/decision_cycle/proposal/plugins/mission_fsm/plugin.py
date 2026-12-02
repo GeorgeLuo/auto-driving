@@ -45,16 +45,21 @@ class MissionFsm:
         if shared_memory is None or contract is None:
             return inactive(self.plugin_id, context, "no spatial contract yet")
         held = shared_memory.get(STATE_KEY)
-        state = advance(held if isinstance(held, PhaseState) else PhaseState(), contract, FILTER.read(shared_memory),
-                        RECOVERY.read(shared_memory), self.config, tick=context.frame_index)
+        previous = held if isinstance(held, PhaseState) else PhaseState()
+        state = advance(previous, contract, FILTER.read(shared_memory), RECOVERY.read(shared_memory), self.config,
+                        tick=context.frame_index)
         shared_memory[STATE_KEY] = state
         homing = state.phase in ("home", "dock", "stop")
         exploring = state.phase in EXPLORING or (state.phase in ("recover", "safe_hold") and state.resume in EXPLORING)
+        # Keep the neutral handoff from recovery to exploration. The mission
+        # can name the next target now, before memory accounts for the failure.
+        handoff = previous.phase == "recover" and state.phase in EXPLORING
         MISSION.write(shared_memory, Mission(
-            frame_index=context.frame_index, phase=state.phase, active_plugin=IN_CHARGE[state.phase],
+            frame_index=context.frame_index, phase=state.phase, active_plugin=None if handoff else IN_CHARGE[state.phase],
             target=state.target if exploring else None,
             serving=survey_need(state, contract) if state.phase in ("cold_start", "epistemic_probe")
             or (homing and state.idle) else None,
             eps=self.config.eps_home if homing else self.config.eps_explore, creep_speed=self.config.creep_speed,
+            abandoned=state.abandoned,
         ))
         return inactive(self.plugin_id, context, f"phase {state.phase}")

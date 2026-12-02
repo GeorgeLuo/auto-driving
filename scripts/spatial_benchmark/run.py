@@ -27,6 +27,7 @@ from autonomy.decision_cycle.observation.perception_summary import PerceptionSum
 from autonomy.decision_cycle.observation.runner import ObservationRunner
 from autonomy.decision_cycle.plan.runner import PlanRunner
 from autonomy.decision_cycle.proposal.runner import ProposalRunner
+from autonomy.decision_cycle.timing import step_timing
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
 from implementations.decision_cycle.memory.plugins.clearance_conformal.plugin import ClearanceConformal
@@ -43,7 +44,9 @@ from implementations.decision_cycle.proposal.plugins.homing.plugin import Homing
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import MissionFsm
 from implementations.decision_cycle.proposal.plugins.recovery.plugin import Recovery
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
-from scripts.spatial_benchmark.evaluation import CRITERIA, DecisionSample, Layout, legacy_grade, spec_grade
+from scripts.spatial_benchmark.evaluation import (
+    CRITERIA, DecisionSample, Layout, legacy_grade, spec_grade, stationary_decision,
+)
 from scripts.spatial_benchmark.oracle import OracleCalibration, OracleClearanceScale, OracleContacts, OracleSlam, SlamState
 from scripts.spatial_benchmark.render import render
 from scripts.spatial_benchmark.simulator import SIMULATOR_DIR, LockstepSimulator
@@ -105,9 +108,8 @@ class PluginError(RuntimeError):
     """A plugin raised. The steps isolate plugin errors; a benchmark must not."""
 
 
-def require_no_plugin_error(cycle: DecisionCycle, result: DecisionCycleResult,
-                            context: DecisionFrameContext) -> None:
-    """Raise on any plugin error the steps isolated, with the plugin's own exception when it can be had."""
+def require_no_plugin_error(cycle: DecisionCycle, result: DecisionCycleResult) -> None:
+    """Fail the trial with the recorded error from the original invocation."""
     steps = cycle.steps
     for name in ("observation", "memory", "plan", "action"):
         runner = getattr(steps, name)
@@ -118,14 +120,12 @@ def require_no_plugin_error(cycle: DecisionCycle, result: DecisionCycleResult,
         return
     if proposal.status == "error":
         raise PluginError(f"proposal: {proposal.reason}")
+    timing = step_timing(result.timing, "proposal")
+    errors = {} if timing is None else {record["plugin_id"]: record["error"] for record in timing["plugins"]}
     for candidate in proposal.candidates:
-        if candidate.reason in ("plugin_exception", "plugin_invalid_return"):
-            plugin = steps.proposal.plugins[candidate.plugin_id]  # pyright: ignore[reportOptionalMemberAccess]
-            try:
-                plugin.propose(context)
-            except Exception as exc:
-                raise PluginError(f"proposal/{candidate.plugin_id} raised") from exc
-            raise PluginError(f"proposal/{candidate.plugin_id}: {candidate.reason}")
+        if candidate.lifecycle == "error":
+            detail = errors.get(candidate.plugin_id) or candidate.reason
+            raise PluginError(f"proposal/{candidate.plugin_id}: {detail}")
 
 
 def _load_trial(trial: Trial) -> tuple[dict[str, Any], Layout | None]:
@@ -161,13 +161,12 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_eve
             context = DecisionFrameContext(frame_id=f"decision-{decision}", frame_index=decision, timestamp_ms=stamp,
                                            shared_memory=shared)
             result = cycle.run(context)
-            require_no_plugin_error(cycle, result, context)
+            require_no_plugin_error(cycle, result)
             control = result.action.control if result.action and result.action.control else AutonomyControl()
             sim.apply(control.throttle, control.steering)
             applications.append(ControlApplication(context.frame_id, "autonomy", True, "applied", control,
                                                    delivered_at_ms=stamp + round(1000 / scene.fps)))
             contact = False
-            first_frame = len(trajectory.frames)
             for _ in range(FRAMES_PER_DECISION):
                 contact |= trajectory.record(sim.step(), control.throttle, control.steering).contact
             sample = _sample(decision, sim.frame, trajectory, control, shared, contact)
@@ -180,7 +179,8 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_eve
             if sample.phase == "stuck_reported":
                 termination = "stuck_reported"
                 break
-            stopped = _stop_count(stopped, sample, trajectory, first_frame)
+            stopped = (stopped + 1 if sample.phase == "stop"
+                       and stationary_decision(trajectory, samples[-2].frame, sample) else 0)
             if stopped >= CRITERIA.stop_decisions:
                 termination = "stopped"
                 break
@@ -198,22 +198,12 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_eve
     open_frontiers = 0 if contract is None else sum(1 for item in contract.graph.frontiers if item.status == "open")
     summary = {
         "trial": trial.trial_id, "map": trial.map_name, "seed": trial.seed, "termination": termination,
-        "spec": spec_grade(trajectory, samples, open_frontiers=open_frontiers, budget=trial.budget, stopped=stopped),
+        "spec": spec_grade(trajectory, samples, open_frontiers=open_frontiers, budget=trial.budget),
         "legacy": None if layout is None else legacy_grade(layout, samples, trajectory, budget=trial.budget),
         "trial_definition": asdict(trial),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
-
-
-def _stop_count(count: int, sample: DecisionSample, trajectory: Trajectory, first_frame: int) -> int:
-    if sample.phase != "stop" or sample.throttle != 0.0:
-        return 0
-    before = trajectory.frames[first_frame - 1].pose
-    for frame in trajectory.frames[first_frame:]:
-        if (frame.pose.x, frame.pose.z, frame.pose.heading) != (before.x, before.z, before.heading):
-            return 0
-    return count + 1
 
 
 def _render(path: Path, slam: OracleSlam, shared: dict[str, object], samples: list[DecisionSample]) -> None:
@@ -246,6 +236,7 @@ def _trace_line(sample: DecisionSample, shared: dict[str, object]) -> dict[str, 
         "pose": {"x": round(sample.pose.x, 4), "z": round(sample.pose.z, 4), "heading": round(sample.pose.heading, 4)},
         "throttle": round(sample.throttle, 3), "steering": round(sample.steering, 3), "phase": sample.phase,
         "target": sample.target, "verdict": sample.verdict, "contact": sample.contact,
+        "abandoned": None if mission is None else mission.abandoned,
         "target_view": None if frontier is None else {
             "x": round(frontier.x, 4), "z": round(frontier.z, 4), "facing": round(frontier.facing, 4),
             "anchor": frontier.anchor, "gain": round(frontier.expected_gain, 2), "reach": round(frontier.reach_cost, 4),

@@ -71,11 +71,13 @@ def body_point(fix: OriginFix, x: float, z: float) -> tuple[float, float]:
 
 def lower_bound(envelope: ClearanceEnvelope, bearing: float, z_score: float) -> float:
     """Clearance to plan on along ``bearing``: the smaller lower bound of its two nearest bins."""
-    if not envelope.bearings:
-        return 0.0
-    gaps = sorted(range(len(envelope.bearings)),
-                  key=lambda index: abs(math.remainder(envelope.bearings[index] - bearing, math.tau)))
-    return min(envelope.tau[index] - z_score * envelope.sigma[index] for index in gaps[:2])
+    return min((envelope.tau[index] - z_score * envelope.sigma[index]
+                for index in _nearest_bearings(envelope, bearing)), default=0.0)
+
+
+def _nearest_bearings(envelope: ClearanceEnvelope, bearing: float) -> list[int]:
+    return sorted(range(len(envelope.bearings)),
+                  key=lambda index: abs(math.remainder(envelope.bearings[index] - bearing, math.tau)))[:2]
 
 
 @dataclass(frozen=True)
@@ -107,13 +109,10 @@ def occluded(envelope: ClearanceEnvelope, point: tuple[float, float], z_score: f
     what is there. Only a bearing whose clearance ends at a seen or touched
     obstacle short of the point, less ``slack``, occludes it.
     """
-    if not envelope.bearings:
-        return False
     bearing, distance = math.atan2(point[1], point[0]), math.hypot(*point)
-    gaps = sorted(range(len(envelope.bearings)),
-                  key=lambda index: abs(math.remainder(envelope.bearings[index] - bearing, math.tau)))
     return any(envelope.provenance[index] != "abstain"
-               and envelope.tau[index] - z_score * envelope.sigma[index] < distance - slack for index in gaps[:2])
+               and envelope.tau[index] - z_score * envelope.sigma[index] < distance - slack
+               for index in _nearest_bearings(envelope, bearing))
 
 
 def open_bearing(envelope: ClearanceEnvelope, target: tuple[float, float], z_score: float, *,
@@ -244,10 +243,10 @@ def path_to_pose(start: Pose, goal: Pose, radius: float) -> float:
 
 
 def path_to_point(start: Pose, point: tuple[float, float], radius: float) -> float:
-    """Length of the shortest forward path from ``start`` to ``point``, arriving at any heading.
+    """Estimate forward travel to ``point`` with a turn followed by a straight tangent.
 
-    It is a turn then a straight tangent. A point inside both turning circles
-    takes about a full circle to reach.
+    This fast estimate lets arc search score many intermediate poses. A point
+    inside a turning circle can have a shorter path with a change of curvature.
     """
     dx, dy = point[0] - start[0], point[1] - start[1]
     cos, sin = math.cos(start[2]), math.sin(start[2])
@@ -315,9 +314,8 @@ def best_arc(candidates: list[Arc], point: tuple[float, float], heading: float |
         switch = cusp if moving and arc.direction != moving else 0.0
         return best + switch + 1e-3 * abs(arc.curvature)
 
-    chosen = min(usable, key=cost)
+    best, chosen = min(((cost(arc), arc) for arc in usable), key=lambda scored: scored[0])
     here = remaining((0.0, 0.0, 0.0), moving)
-    best = cost(chosen)
     improves = best < here - STEP / 4
     continues = chosen.travel >= 4 * STEP and best <= here + STEP / 4
     if clearance is None or improves or continues:

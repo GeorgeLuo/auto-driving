@@ -141,16 +141,6 @@ def _first_stop(stops: np.ndarray, cells: tuple[np.ndarray, np.ndarray, np.ndarr
     return np.where(blocked.any(axis=1), blocked.argmax(axis=1), i.shape[1])
 
 
-def cast(grid: FloorGrid, stops: np.ndarray, x: float, z: float, headings: np.ndarray,
-         max_range: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """March rays until an obstacle or map edge, returning distances and the clear samples."""
-    samples, cells = _ray_cells(grid, x, z, headings, max_range)
-    first = _first_stop(stops, cells)
-    before = np.arange(samples.size)[None, :] < first[:, None]
-    travelled = np.where(first < samples.size, samples[np.minimum(first, samples.size - 1)], max_range)
-    return travelled, samples, before
-
-
 def visible(scene: Scene, grid: FloorGrid, occluders: np.ndarray, pose: SimPose,
             max_range: float, *, clear_prefix: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Floor and obstacle cells in view, optionally recording empty space along their sightlines."""

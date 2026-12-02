@@ -19,7 +19,7 @@ for path in (ROOT / "cli", ROOT):
 from automa_cli.hosts.deployment.picar_deploy import inspect_picar_autonomy_runtime
 from implementations.vehicle.picar.defaults import DEFAULT_LOCAL_CAR_BASE_URL, LOCAL_CAR_BASE_URL_ENV
 
-SYSTEMS_GROUPS = ("commands", "journeys", "frontend", "packaging", "qca", "live")
+SYSTEMS_GROUPS = ("commands", "journeys", "frontend", "packaging", "qca", "spatial_benchmark", "live")
 # Audit events that start another program, mapped to the index of their argv.
 SPAWN_EVENTS = {
     "subprocess.Popen": 1,

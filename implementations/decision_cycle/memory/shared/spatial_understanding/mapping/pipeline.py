@@ -2,7 +2,8 @@
 
 An estimator owns pose and observation generation. The map consumes masks in
 one fixed local frame and uses only accumulated observations for hypothetical
-view gain, reachability and clearance. Distances inside the map are in metres.
+view gain, reachability and clearance. Grid, speed and body geometry must share
+the same distance unit.
 The published graph converts to place 0 and to action-time units.
 """
 
@@ -10,7 +11,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 
 import cv2
 import numpy as np
@@ -75,12 +76,9 @@ def _wrap(angle: float) -> float:
     return math.remainder(angle, math.tau)
 
 
-@dataclass(frozen=True, eq=False)
-class MapState:
-    """The accumulated observations and topology committed by a successful map update."""
-
-    observed: np.ndarray
-    footprint_clear: np.ndarray
+@dataclass(frozen=True, kw_only=True)
+class MapHistory:
+    """Retain frontier identities and approach outcomes independently of any raster."""
     places: dict[str, MapPose] = field(default_factory=dict)
     surveys: dict[str, tuple[float, ...]] = field(default_factory=dict)
     portals: dict[tuple[str, str], int] = field(default_factory=dict)  # traversals
@@ -92,7 +90,19 @@ class MapState:
     blacklist: dict[str, int] = field(default_factory=dict)
     handled_episodes: set[str] = field(default_factory=set)
     last_abandonment: int = -1
+
+
+@dataclass(frozen=True, eq=False)
+class MapState(MapHistory):
+    """Bundle accumulated masks with their mapper history for an incremental caller."""
+
+    observed: np.ndarray
+    footprint_clear: np.ndarray
     view_rays: dict[tuple[tuple[int, int], float], np.ndarray] = field(default_factory=dict)
+
+    def history(self) -> MapHistory:
+        """Discard raster and sight caches once a raw-ray caller has used the result."""
+        return MapHistory(**{item.name: getattr(self, item.name) for item in fields(MapHistory)})
 
     def working_copy(self) -> MapState:
         """Keep changes local until the mapper has produced the next estimate."""
@@ -102,6 +112,20 @@ class MapState:
             failed=self.failed.copy(), blacklist=self.blacklist.copy(),
             handled_episodes=self.handled_episodes.copy(), view_rays=self.view_rays.copy(),
         )
+
+
+@dataclass(frozen=True, eq=False)
+class RayMap:
+    """Give the mapper one re-projected belief with keyframes as its graph anchors."""
+
+    free: np.ndarray
+    verified: np.ndarray
+    prior_sigma: np.ndarray  # NaN where there is no prior boundary
+    footprint_clear: np.ndarray
+    places: dict[str, MapPose]
+    portals: dict[tuple[str, str], int]
+    current: str
+    last_safe: str
 
 
 @dataclass(frozen=True, eq=False)
@@ -162,10 +186,34 @@ class MapPipeline:
         else:
             state = state.working_copy()
         self._observe(state, free, occupied, footprint_clear)
+        return self._derive(state, pose, inputs)
+
+    def update_rays(
+        self, history: MapHistory, pose: MapPose, inputs: UnderstandingInputs, rays: RayMap,
+    ) -> tuple[MapHistory, MapEstimate]:
+        """Replace the old raster using raw rays at their current Place poses."""
+        observed = np.full(self.grid.shape, g.UNKNOWN, np.int8)
+        observed[rays.free] = g.FREE
+        observed[rays.verified | np.isfinite(rays.prior_sigma)] = g.OCCUPIED
+        metadata = {item.name: getattr(history, item.name) for item in fields(MapHistory)}
+        state = replace(MapState(observed, rays.footprint_clear, **metadata).working_copy(),
+                        places=rays.places, portals=rays.portals, current=rays.current)
+        state, estimate = self._derive(state, pose, inputs, rays=rays)
+        # Approach counters for retired identities can no longer affect the graph.
+        active = {item[0] for item in state.frontiers}
+        return replace(state.history(), failed={key: value for key, value in state.failed.items() if key in active},
+                       blacklist={key: value for key, value in state.blacklist.items() if key in active}), estimate
+
+    def _derive(
+        self, state: MapState, pose: MapPose, inputs: UnderstandingInputs, *, rays: RayMap | None = None,
+    ) -> tuple[MapState, MapEstimate]:
         state = self._count_failed_approaches(state, inputs)
         supported = np.where((state.observed == g.UNKNOWN) & state.footprint_clear, g.FREE, state.observed)
         standable, maybe = self._footprint(supported)
-        state = self._anchor_places(state, pose, standable)
+        if rays is None:
+            state = self._anchor_places(state, pose, standable)
+        else:
+            state.surveys[state.current] = self._survey(state, state.current)
         distance = g.wavefront(standable, self._seed(standable, pose), self.grid.resolution)
         space = cv2.distanceTransform((state.observed != g.OCCUPIED).astype(np.uint8), cv2.DIST_L2, 5)
         state, frontiers = self._frontiers(state, maybe, pose, _FrontierSearch(standable, supported == g.UNKNOWN, distance))
@@ -173,9 +221,11 @@ class MapPipeline:
             places=tuple(self._place(state, place_id) for place_id in state.places),
             portals=tuple(self._portal(state, space, pair, count) for pair, count in state.portals.items()),
             frontiers=frontiers,
-            current_place=state.current, last_safe_place=state.current, accepted_closures=state.closures,
+            current_place=state.current, last_safe_place=state.current if rays is None else rays.last_safe,
+            accepted_closures=state.closures,
         )
-        envelope, needs = self._envelope(supported, pose, inputs.frame_index)
+        envelope, needs = (self._envelope(supported, pose, inputs.frame_index) if rays is None else
+                           self._ray_envelope(supported, pose, inputs.frame_index, rays.prior_sigma))
         return state, MapEstimate(graph, envelope, needs)
 
     @staticmethod
@@ -408,14 +458,52 @@ class MapPipeline:
         near_gap = (to_unknown < to_obstacle) & (tau < 0.12 * self.full_speed)
         return envelope, self._sweep_needs(observed, pose, tick, bearings, to_obstacle=to_obstacle, gap=near_gap)
 
-    def _clearance_limits(
-        self, observed: np.ndarray, pose: MapPose, bearings: np.ndarray,
+    def _ray_envelope(self, observed: np.ndarray, pose: MapPose, tick: int, prior_sigma: np.ndarray
+                      ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
+        bearings = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)
+        prior = np.isfinite(prior_sigma)
+        to_verified, to_unknown = self._clearance_limits(observed, pose, bearings, prior=prior)
+        to_prior, prior_sigmas = self._prior_limits(pose, bearings, prior_sigma)
+        obstacle = np.minimum(to_verified, to_prior)
+        tau = np.minimum(obstacle, to_unknown)
+        verified = (to_verified == tau) & (tau < self.view.far)
+        prior_only = ~verified & (to_prior == tau) & (tau < self.view.far)
+        sigma = np.where(prior_only, prior_sigmas, SIGMA)
+        envelope = ClearanceEnvelope(
+            bearings=tuple(map(float, bearings)), tau=tuple(map(float, tau / self.full_speed)),
+            sigma=tuple(map(float, sigma)),
+            provenance=tuple(np.where(verified, "parallax_verified", np.where(prior_only, "prior_only", "abstain"))),
+            thin_hazard=(False,) * len(bearings), zero_parallax=tuple(map(bool, prior_only)),
+        )
+        gap = (to_unknown < obstacle) & (tau < 0.12 * self.full_speed)
+        return envelope, self._sweep_needs(observed, pose, tick, bearings, to_obstacle=obstacle, gap=gap)
+
+    def _prior_limits(
+        self, pose: MapPose, bearings: np.ndarray, prior_sigma: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
+        directions, normals = self._directions(pose, bearings)
+        nearby = self._near(pose, self.view.far + self.obstacle_radius)
+        cells = np.argwhere(np.isfinite(prior_sigma) & nearby)
+        to_prior, limiting = self._travel_with_indices(cells, pose, directions, normals, radius=self.obstacle_radius)
+        if not len(cells):
+            return to_prior, np.full(len(bearings), SIGMA)
+        i, j = cells[limiting].T
+        return to_prior, prior_sigma[i, j].astype(float) / self.full_speed
+
+    @staticmethod
+    def _directions(pose: MapPose, bearings: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         headings = pose.heading - bearings
-        directions = np.stack((np.cos(headings), np.sin(headings)), axis=1)
-        normals = np.stack((-np.sin(headings), np.cos(headings)), axis=1)
+        return (np.stack((np.cos(headings), np.sin(headings)), axis=1),
+                np.stack((-np.sin(headings), np.cos(headings)), axis=1))
+
+    def _clearance_limits(
+        self, observed: np.ndarray, pose: MapPose, bearings: np.ndarray, *, prior: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        directions, normals = self._directions(pose, bearings)
         nearby = self._near(pose, self.view.far + self.obstacle_radius)
         occupied = observed == g.OCCUPIED
+        if prior is not None:
+            occupied &= ~prior
         near_floor = g.within_radius(observed == g.FREE, 1.5 * self.grid.resolution, self.grid.resolution)
         boundary = (observed == g.UNKNOWN) & near_floor
         # The occupied pose rules out obstacle points inside its actual disk,
@@ -450,16 +538,21 @@ class MapPipeline:
 
     def _travel(self, cells: np.ndarray, pose: MapPose, directions: np.ndarray, normals: np.ndarray,
                 *, radius: float) -> np.ndarray:
+        return self._travel_with_indices(cells, pose, directions, normals, radius=radius)[0]
+
+    def _travel_with_indices(
+        self, cells: np.ndarray, pose: MapPose, directions: np.ndarray, normals: np.ndarray, *, radius: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
         reach = self.view.far
         if not len(cells):
-            return np.full(len(directions), reach)
+            return np.full(len(directions), reach), np.zeros(len(directions), dtype=int)
         xs, zs = self.centres
         offsets = np.stack((xs[cells[:, 0], cells[:, 1]] - pose.x, zs[cells[:, 0], cells[:, 1]] - pose.z), axis=1)
         along = offsets @ directions.T
         across = offsets @ normals.T
         touching = (np.abs(across) < radius) & (along > 0)
         travel = np.where(touching, along - np.sqrt(np.maximum(radius ** 2 - across ** 2, 0.0)), np.inf)
-        return np.clip(travel.min(axis=0), 0.0, reach)
+        return np.clip(travel.min(axis=0), 0.0, reach), np.argmin(travel, axis=0)
 
     def _near(self, pose: MapPose, radius: float) -> np.ndarray:
         xs, zs = self.centres

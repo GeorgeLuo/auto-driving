@@ -1,4 +1,4 @@
-"""Run a benchmark suite with truth-backed providers.
+"""Run a benchmark suite with oracle or keyframe SLAM.
 
     python3 -m scripts.spatial_benchmark run --suite eval_suite_v1 [--trial V1 ...] [--sim-bin PATH] [--out DIR]
 
@@ -24,6 +24,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run a suite or some of its trials")
     run.add_argument("--suite", choices=sorted(SUITES), required=True)
+    run.add_argument("--slam", choices=("oracle", "keyframe"), default="oracle")
     run.add_argument("--trial", action="append", default=[], help="a trial id; repeat to run several")
     run.add_argument("--sim-bin", help="automa-native-sim; defaults to $AUTOMA_NATIVE_SIM_BIN")
     run.add_argument("--out", type=Path, help="results folder")
@@ -39,18 +40,18 @@ def main() -> None:
     with launch(MAPS_DIR / f"{trials[0].map_name}.json", sim_bin=args.sim_bin) as sim:
         for trial in trials:
             started = time.perf_counter()
-            summary = run_trial(trial, sim, out / trial.trial_id, render_every=args.render_every)
+            summary = run_trial(trial, sim, out / trial.trial_id, render_every=args.render_every, slam_kind=args.slam)
             summary["seconds"] = round(time.perf_counter() - started, 1)
             summaries.append(summary)
             spec = summary["spec"]
-            legacy = summary["legacy"] or {}
+            slack, legacy = summary["slack"], summary["legacy"] or {}
             print(f"{trial.trial_id:4s} {trial.map_name:46s} spec={'PASS' if spec['passed'] else 'fail'} "
-                  f"coverage={spec['coverage']:.3f} contacts={spec['contacts']} "
+                  f"slack={'PASS' if slack['passed'] else 'fail'} coverage={spec['coverage']:.3f} contacts={spec['contacts']} "
                   f"return={spec['return_distance_m']:.2f}m stop={spec['stopped_decisions']} "
-                  f"end={summary['termination']}@{spec['decisions']} "
+                  f"end={summary['termination']}@{slack['decisions']} "
                   f"legacy_full={legacy.get('full_success')} failed={spec['failed_checks']} ({summary['seconds']}s)",
                   flush=True)
-    (out / "summary.json").write_text(json.dumps({"suite": args.suite, "trials": summaries}, indent=2) + "\n",
+    (out / "summary.json").write_text(json.dumps({"suite": args.suite, "slam": args.slam, "trials": summaries}, indent=2) + "\n",
                                       encoding="utf-8")
     print(f"results: {out}")
 

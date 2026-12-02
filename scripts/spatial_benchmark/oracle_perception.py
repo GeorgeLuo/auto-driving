@@ -141,7 +141,7 @@ class OracleFeatureTracks:
             FeatureTrack((float(u0), float(v0)), (float(u1), float(v1)), MIN_EIGENVALUE)
             for (u0, v0), (u1, v1) in zip(state.pixels[jointly_visible], current.pixels[jointly_visible], strict=True)
         )
-        return current, FeatureTracks(current.captured_at_ms, state.captured_at_ms, tracks)
+        return current, FeatureTracks(current.captured_at_ms, state.captured_at_ms, tracks, image_size=(WIDTH, HEIGHT))
 
     def _project(self, pose: SimPose, captured_at_ms: int) -> _ProjectedFrame:
         eye = np.array((pose.x, self.trajectory.scene.camera_height, pose.z))

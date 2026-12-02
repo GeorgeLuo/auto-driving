@@ -13,7 +13,7 @@ import json
 import random
 from collections import deque
 from dataclasses import asdict, dataclass
-from math import radians
+from math import hypot, radians
 from pathlib import Path
 from typing import Any
 
@@ -52,9 +52,10 @@ from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import M
 from implementations.decision_cycle.proposal.plugins.recovery.plugin import Recovery
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from scripts.spatial_benchmark.evaluation import (
-    CRITERIA, DecisionSample, Layout, legacy_grade, spec_grade, stationary_decision,
+    CRITERIA, SLACK, SLACK_LIMIT_MULTIPLIER, DecisionSample, GradeWindow, Layout, drift_metrics, legacy_grade,
+    stationary_decision, trial_termination,
 )
-from scripts.spatial_benchmark.oracle import OracleCalibration, OracleClearanceScale, OracleContacts, OracleSlam, SlamState
+from scripts.spatial_benchmark.oracle import OracleCalibration, OracleClearanceScale, OracleContacts, OracleSlam
 from scripts.spatial_benchmark.oracle_perception import OracleColumnPrior, OracleFeatureTracks
 from scripts.spatial_benchmark.render import render
 from scripts.spatial_benchmark.simulator import SIMULATOR_DIR, LockstepSimulator
@@ -93,7 +94,7 @@ def seeded_spawn(spawn: dict[str, float], seed: int) -> dict[str, float]:
 
 
 def build_cycle(trajectory: Trajectory, *, slam: SlamProvider | None = None) -> DecisionCycle:
-    """Production hosts carrying oracle providers, then the production strategy."""
+    """Use the same hosts and strategy regardless of the injected SLAM provider."""
     return DecisionCycle(DecisionSteps(
         perception=PerceptionRunner.from_plugins({
             "d1_column_prior": D1ColumnPrior(provider=OracleColumnPrior(trajectory)),
@@ -166,21 +167,32 @@ def decision_sensor_frame(frame_id: str, stamp: int) -> SensorFrame:
     return SensorFrame(frame_id, {FRONT_CAMERA_SENSOR_ID: camera}, stamp, stamp, metadata={"decision": frame_id})
 
 
-def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_every: int | None = None) -> dict[str, Any]:
+def run_trial(
+    trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_every: int | None = None, slam_kind: str = "oracle",
+) -> dict[str, Any]:
     document, layout = _load_trial(trial)
     scene = Scene.from_map(document)
     trajectory = Trajectory(scene, sim.load(document))
-    slam = OracleSlam(trajectory)
+    slam = _slam_provider(slam_kind, trajectory)
     cycle = build_cycle(trajectory, slam=slam)
     shared: dict[str, object] = {}
     applications: deque[ControlApplication] = deque(maxlen=APPLICATION_WINDOW)
+    # The native actuator starts idle, so the first integration interval has
+    # a known held command before its first write.
+    applications.append(ControlApplication(None, "autonomy", True, "initial_hold", AutonomyControl(),
+                                           delivered_at_ms=CLOCK_START_MS))
     samples = [DecisionSample(0, 0, trajectory.origin, 0.0, 0.0, None, None, None, False)]
     rooms: set[str] = set()
-    last_new_room, stopped, termination = 0, 0, "budget"
+    last_new_room, stopped = 0, 0
+    slack_budget = SLACK_LIMIT_MULTIPLIER * trial.budget
+    slack_stall = None if trial.stall_no_new_room is None else SLACK_LIMIT_MULTIPLIER * trial.stall_no_new_room
+    strict_window = None
+    truth, estimated, exposure = [], [], []
+    travelled_tau = 0.0
     perception_ms = 0.0
     out_dir.mkdir(parents=True, exist_ok=True)
     with (out_dir / "trace.jsonl").open("w", encoding="utf-8") as trace:
-        for decision in range(1, trial.budget + 1):
+        for decision in range(1, slack_budget + 1):
             stamp = CLOCK_START_MS + round(1000 * sim.frame / scene.fps)
             write_host_inputs(shared, mode="autonomy", user_steering=None, user_throttle=None,
                               control_applications=tuple(applications))
@@ -192,44 +204,66 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_eve
             result = cycle.run(context)
             require_no_plugin_error(cycle, result)
             perception_ms += step_timing(result.timing, "perception")["duration_ms"]
+            contract = SEAM.read(shared)
+            open_frontiers = 0 if contract is None else sum(item.status == "open" for item in contract.graph.frontiers)
+            fix = None if contract is None else contract.origin_fix
+            if fix is not None:
+                truth.append(trajectory.relative(trajectory.latest.pose))
+                estimated.append((fix.x, fix.z, fix.heading))
+                exposure.append(travelled_tau)
             control = result.action.control if result.action and result.action.control else AutonomyControl()
             sim.apply(control.throttle, control.steering)
             applications.append(ControlApplication(context.frame_id, "autonomy", True, "applied", control,
                                                    delivered_at_ms=stamp + round(1000 / scene.fps)))
             contact = False
             for _ in range(FRAMES_PER_DECISION):
-                contact |= trajectory.record(sim.step(), control.throttle, control.steering).contact
+                previous = trajectory.latest.pose
+                stepped = trajectory.record(sim.step(), control.throttle, control.steering)
+                contact |= stepped.contact
+                travelled_tau += scene.action_seconds(hypot(stepped.pose.x - previous.x, stepped.pose.z - previous.z))
             sample = _sample(decision, sim.frame, trajectory, control, shared, contact)
             samples.append(sample)
             line = _trace_line(sample, shared)
             line["plan_reason"] = None if result.plan is None else result.plan.reason
+            if slam_kind == "keyframe" and fix is not None:
+                line["origin_fix"] = asdict(fix)
             trace.write(json.dumps(line) + "\n")
             if render_every is not None and decision % render_every == 0:
-                _render(out_dir / f"decision-{decision:05d}.png", slam, shared, samples)
-            if sample.phase == "stuck_reported":
-                termination = "stuck_reported"
-                break
+                _render(out_dir / f"decision-{decision:05d}.png", slam, trajectory, shared, samples)
             stopped = (stopped + 1 if sample.phase == "stop"
                        and stationary_decision(trajectory, samples[-2].frame, sample) else 0)
-            if stopped >= CRITERIA.stop_decisions:
-                termination = "stopped"
-                break
-            if layout is not None and trial.stall_no_new_room is not None:
+            stop = ("stuck_reported" if sample.phase == "stuck_reported" else
+                    "stopped" if stopped >= CRITERIA.stop_decisions else None)
+            if layout is not None:
                 area = layout.area_at((sample.pose.x, sample.pose.z))
                 if area not in (None, layout.start_area) and area not in rooms:
                     rooms.add(area)
                     last_new_room = decision
-                if decision - last_new_room >= trial.stall_no_new_room and len(rooms) < len(layout.areas) - 1:
-                    termination = "stalled"
-                    break
+            missing_rooms = layout is not None and len(rooms) < len(layout.areas) - 1
+            if strict_window is None:
+                strict_end = trial_termination(decision=decision, stop=stop, budget=trial.budget,
+                                               stall_no_new_room=trial.stall_no_new_room,
+                                               missing_rooms=missing_rooms, last_new_room=last_new_room)
+                if strict_end is not None:
+                    strict_window = GradeWindow(strict_end, trial.budget, open_frontiers, decision)
+            termination = trial_termination(decision=decision, stop=stop, budget=slack_budget,
+                                            stall_no_new_room=slack_stall,
+                                            missing_rooms=missing_rooms, last_new_room=last_new_room)
+            if termination is not None:
+                slack_window = GradeWindow(termination, slack_budget, open_frontiers, decision)
+                break
     if render_every is not None:
-        _render(out_dir / "final.png", slam, shared, samples)
-    contract = SEAM.read(shared)
-    open_frontiers = 0 if contract is None else sum(1 for item in contract.graph.frontiers if item.status == "open")
+        _render(out_dir / "final.png", slam, trajectory, shared, samples)
+    assert strict_window is not None
+    strict_samples = samples[:strict_window.decision + 1]
+    strict_trajectory = Trajectory(scene, trajectory.origin, trajectory.frames[:strict_samples[-1].frame + 1])
     summary = {
-        "trial": trial.trial_id, "map": trial.map_name, "seed": trial.seed, "termination": termination,
-        "spec": spec_grade(trajectory, samples, open_frontiers=open_frontiers, budget=trial.budget),
-        "legacy": None if layout is None else legacy_grade(layout, samples, trajectory, budget=trial.budget),
+        "trial": trial.trial_id, "map": trial.map_name, "seed": trial.seed, "termination": termination, "slam": slam_kind,
+        "strict_termination": strict_window.termination,
+        "spec": strict_window.grade(trajectory, samples, CRITERIA),
+        "slack": slack_window.grade(trajectory, samples, SLACK),
+        "legacy": None if layout is None else legacy_grade(layout, strict_samples, strict_trajectory, budget=trial.budget),
+        "drift": drift_metrics(truth, estimated, exposure),
         "trial_definition": asdict(trial),
         "perception_seconds": round(perception_ms / 1000, 6),
     }
@@ -237,12 +271,25 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_eve
     return summary
 
 
-def _render(path: Path, slam: OracleSlam, shared: dict[str, object], samples: list[DecisionSample]) -> None:
+def _slam_provider(kind: str, trajectory: Trajectory):
+    if kind == "oracle":
+        return OracleSlam(trajectory)
+    if kind == "keyframe":
+        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam
+
+        # Static vehicle geometry is installation configuration. The provider
+        # receives no scene object, native measurements, or trajectory handle.
+        scene = trajectory.scene
+        return KeyframeTopometricSlam(footprint_radius=scene.action_seconds(scene.radius), frame_end_delivery=True)
+    raise ValueError(f"unknown SLAM provider: {kind}")
+
+
+def _render(path: Path, slam, trajectory: Trajectory, shared: dict[str, object], samples: list[DecisionSample]) -> None:
     contract = SEAM.read(shared)
     held = shared.get("memory.topometric_slam.state")
-    if contract is not None and isinstance(held, HostedState) and isinstance(held.provider_state, SlamState):
-        render(path, grid=slam.grid, observed=held.provider_state.mapping.observed, obstacles=slam.camera.occluders,
-               trajectory=slam.trajectory, samples=samples, graph=contract.graph)
+    if contract is not None and isinstance(held, HostedState):
+        render(path, belief=slam.belief_raster(held.provider_state), trajectory=trajectory, samples=samples,
+               graph=contract.graph, origin_fix=contract.origin_fix)
 
 
 def _sample(decision: int, frame: int, trajectory: Trajectory, control: AutonomyControl,

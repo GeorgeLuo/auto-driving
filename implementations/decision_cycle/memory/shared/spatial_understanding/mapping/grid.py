@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 RESOLUTION = 0.05
-UNKNOWN, FREE, OCCUPIED = -1, 0, 1
+UNKNOWN, FREE, OCCUPIED, PRIOR = -1, 0, 1, 2
 CROSS = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
 SQUARE = np.ones((3, 3), np.uint8)
 
@@ -48,6 +48,14 @@ class FloorGrid:
         j = np.floor((zs + self.rows / 2) / self.resolution).astype(np.int64)
         inside = (i >= 0) & (i < nx) & (j >= 0) & (j < nz)
         return np.clip(i, 0, nx - 1), np.clip(j, 0, nz - 1), inside
+
+
+@dataclass(frozen=True, eq=False)
+class BeliefRaster:
+    """Expose floor and both boundary classes with their place-0 grid geometry."""
+
+    grid: FloorGrid
+    observed: np.ndarray
 
 
 def disk(radius_cells: float) -> np.ndarray:

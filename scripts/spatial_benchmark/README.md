@@ -1,7 +1,7 @@
 # Spatial traversal benchmark
 
-This benchmark runs the SPEC-2 traversal strategy through the production
-decision cycle with truth-backed understanding providers. It isolates failures
+This benchmark runs the SPEC-3 traversal strategy through the production
+decision cycle with truth-backed understanding providers by default. It isolates failures
 in exploration, collision avoidance, return and stop, exposes gaps in
 `SpatialContract`, and provides a reference for replacing one oracle provider
 at a time. Proposal and plan read the contract at `memory.seam`, their
@@ -18,7 +18,7 @@ suite and advance five native frames per decision.
 ```sh
 python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --out /tmp/spatial-eval
 python3 -B -m scripts.spatial_benchmark run --suite objects --out /tmp/spatial-objects
-python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --trial V1 \
+python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam keyframe --trial V1 \
   --render-every 50 --out /tmp/spatial-v1
 python3 -B tests/run.py --systems spatial_benchmark
 ```
@@ -27,8 +27,9 @@ Each trial writes `trace.jsonl` with decisions, targets, approach failures and
 plan verdicts, plus `summary.json` with the grades. The suite summary contains
 the same trial grades. Without `--out`, results go to
 `runtime/spatial_benchmark/<suite>/<stamp>/`. Rendering adds periodic PNGs and
-a final view of the map, route and frontier bearings. Purple obstacles are
-visible only in the debug rendering until the camera observes them.
+a final view of the belief map, truth route and frontier bearings in place 0.
+The orange boundary cells still depend on a column prior. Black cells are
+supported by parallax or confirmed contact. The estimated pose is cyan.
 
 ## Oracle assumptions
 
@@ -78,7 +79,8 @@ perception step's measured durations as `perception_seconds`.
   division lens uses `p_distorted = p / (1 + k * |p|²)` on focal-normalized
   rays. Its coefficient matches the native barrel warp at the image corner.
   Oracle calibration publishes that coefficient with the same focal length
-  and pitch.
+  and pitch, and gives SLAM the camera height in action-seconds. Feature-tracks
+  records carry the virtual image dimensions.
 - The boundary oracle defaults to 65 equally spaced bearings across the
   rectified horizontal field. It uses the same conservative 5 cm occluder
   raster and half-cell sampling as the SLAM camera. The floor-level cast
@@ -113,8 +115,18 @@ action-seconds and 0.5 radians of the spawn. The trailing ten decisions must
 command zero throttle and have unchanged position and heading on every
 native frame. The mission phase does not enter that stop count.
 `stuck_reported` and the decision budget are separate checks. The runner
-ends on confirmed mission stop, a stuck report, the suite's stall rule or
-the budget.
+runs to confirmed mission stop, a stuck report, or twice the suite's stall
+limit or decision budget. The strict grade (`spec`) uses the prefix ending
+at the first original limit, if reached. The slack grade uses the full run
+and relaxes coverage to 90%, return distance to 0.68 action-seconds and return
+heading to 1.0 radian. Both grades use the same stop and contact criteria.
+
+The drift record compares each decision's published origin fix with the
+co-timed native pose before the command is applied. Final and RMS ATE
+use a single rigid SE(2) alignment with fixed scale. RPE is RMS translational
+error in the local frame over one action-second of distance travelled,
+divided by that distance. Shorter runs use their available distance. A
+stationary run has no RPE. Drift does not affect either grade.
 
 The legacy grade is available where a map has a room sidecar. It checks room
 entry depth (0.4 m), a full survey turn per room, return to the start room
@@ -166,5 +178,13 @@ boundary and tracks in `UnderstandingInputs`. It can pass free, occupied and
 certified footprint masks with its own estimated pose to
 [`MapPipeline`](../../implementations/decision_cycle/memory/shared/spatial_understanding/mapping/pipeline.py).
 The pipeline derives the place graph, clearance envelope and sweep needs.
-The estimator supplies its own origin fix. Oracle map rendering uses the oracle
-SLAM state, and the truth trajectory stays available for grading.
+The estimator supplies its own origin fix and can expose a `belief_raster`
+for benchmark rendering.
+
+`--slam oracle` is the default. `--slam keyframe` replaces only the SLAM
+provider. Keyframe SLAM needs the installed vehicle's footprint radius in
+action-seconds. The benchmark uses the map's vehicle settings for this
+installation parameter and marks application timestamps as ends of native
+motion samples. The provider keeps the quantized rays in their acquisition
+poses and regenerates the raster for the shared mapper. Loop recognition
+and pose-graph optimization are deferred.

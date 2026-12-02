@@ -59,6 +59,7 @@ class OraclePerceptionTests(unittest.TestCase):
         trajectory.record(SimPose(1, 0.5, 0, 0), 1.0, 0.0)
         _, pair = tracker.update(state, camera_frame(200))
         track, = pair.tracks
+        self.assertEqual(pair.image_size, (640, 480))
         self.assertEqual((pair.previous_captured_at_ms, pair.captured_at_ms), (100, 200))
         rng = np.random.default_rng(4)
         x, z = rng.uniform(-4, 4), rng.uniform(-3, 3)

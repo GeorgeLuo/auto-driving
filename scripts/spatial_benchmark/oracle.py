@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -24,7 +24,7 @@ from implementations.decision_cycle.memory.shared.spatial_contract.values import
     RiskBudget,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
-from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FloorGrid
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import BeliefRaster, FloorGrid, FREE, UNKNOWN
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import (
     MapPipeline,
     MapPose,
@@ -103,6 +103,20 @@ class OracleSlam:
         )
 
 
+    def belief_raster(self, state: SlamState) -> BeliefRaster:
+        """Express the truth camera's observed cells in the same frame as its graph."""
+        speed, origin = self.trajectory.scene.full_speed, self.mapping.origin
+        grid = FloorGrid(self.grid.columns / speed, self.grid.rows / speed, self.grid.resolution / speed)
+        x, z = grid.centres()
+        cos, sin = math.cos(origin.heading), math.sin(origin.heading)
+        i, j, inside = self.grid.cells(origin.x + speed * (x * cos + z * sin),
+                                       origin.z + speed * (x * sin - z * cos))
+        observed = state.mapping.observed[i, j].copy()
+        observed[(observed == UNKNOWN) & state.mapping.footprint_clear[i, j]] = FREE
+        observed[~inside] = UNKNOWN
+        return BeliefRaster(grid, observed)
+
+
 class OracleCalibration:
     """The true kinematics and optics, known from the first tick."""
 
@@ -111,7 +125,7 @@ class OracleCalibration:
         turn_radius = scene.action_seconds(scene.turn_radius)
         lag = 1.0 / scene.fps  # a command takes effect at the next frame boundary
         self.calibration = Calibration(
-            optics=oracle_optics(scene),
+            optics=replace(oracle_optics(scene), height=scene.action_seconds(scene.camera_height), height_sigma=0.0005),
             kinematics=Kinematics(
                 1.0, 1.0, scene.curvature(-1.0), -scene.curvature(1.0), 0.0, lag, 1.0, turn_radius,
                 steering_curve=tuple(scene.curvature(float(s)) for s in np.linspace(-1.0, 1.0, STEERING_SAMPLES)),

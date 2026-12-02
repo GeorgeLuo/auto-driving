@@ -39,6 +39,8 @@ class Criteria:
 
 
 CRITERIA = Criteria()
+SLACK = Criteria(coverage=0.90, position=0.68, heading=1.0)
+SLACK_LIMIT_MULTIPLIER = 2
 
 
 @dataclass(frozen=True)
@@ -231,3 +233,69 @@ def travelled(trajectory: Trajectory) -> float:
     frames = trajectory.frames
     return sum(math.hypot(b.pose.x - a.pose.x, b.pose.z - a.pose.z) for a, b in zip(frames, frames[1:], strict=False)
                ) / trajectory.scene.full_speed
+
+
+@dataclass(frozen=True)
+class GradeWindow:
+    """Retain the exact stop point and frontier count for a grade on the shared trace."""
+
+    termination: str
+    budget: int
+    open_frontiers: int
+    decision: int
+
+    def grade(self, trajectory: Trajectory, samples: list[DecisionSample], criteria: Criteria) -> dict[str, Any]:
+        prefix = samples[:self.decision + 1]
+        frames = trajectory.frames[:prefix[-1].frame + 1]
+        return spec_grade(Trajectory(trajectory.scene, trajectory.origin, frames), prefix,
+                          open_frontiers=self.open_frontiers, budget=self.budget, criteria=criteria)
+
+
+def trial_termination(*, decision: int, stop: str | None, budget: int, stall_no_new_room: int | None,
+                      missing_rooms: bool, last_new_room: int) -> str | None:
+    """Apply both run limits in the same order as the original benchmark loop."""
+    if stop is not None:
+        return stop
+    if missing_rooms and stall_no_new_room is not None and decision - last_new_room >= stall_no_new_room:
+        return "stalled"
+    return "budget" if decision >= budget else None
+
+
+def drift_metrics(truth: list[tuple[float, float, float]], estimated: list[tuple[float, float, float]],
+                  exposure_tau: list[float]) -> dict[str, float | int | None]:
+    """Align one rigid SE(2) transform and measure relative translation over one action-second of travel."""
+    count = len(truth)
+    if count == 0:
+        return {"samples": 0, "ate_final_tau": None, "ate_rms_tau": None, "rpe_per_action_second": None}
+    actual, guess = np.asarray(truth), np.asarray(estimated)
+    a = actual[:, :2] - actual[:, :2].mean(axis=0)
+    b = guess[:, :2] - guess[:, :2].mean(axis=0)
+    # The closed-form proper 2D rotation keeps scale fixed.
+    yaw = math.atan2(float(b[:, 0] @ a[:, 1] - b[:, 1] @ a[:, 0]), float(np.sum(a * b)))
+    cos, sin = math.cos(yaw), math.sin(yaw)
+    errors = np.linalg.norm(b @ np.array(((cos, sin), (-sin, cos))) - a, axis=1)
+    progress = np.asarray(exposure_tau)
+    interval = min(1.0, float(progress[-1] - progress[0]))
+    rpe = None
+    if interval > 1e-9:
+        _, unique = np.unique(progress, return_index=True)
+        start = unique[(progress[unique] + interval) <= progress[-1] + 1e-12]
+        end = progress[start] + interval
+        relative = (_relative_translations(guess, progress, start, end)
+                    - _relative_translations(actual, progress, start, end))
+        rpe = float(np.sqrt(np.mean(np.sum(relative ** 2, axis=1)))) / interval
+    return {
+        "samples": count,
+        "ate_final_tau": float(errors[-1]),
+        "ate_rms_tau": float(np.sqrt(np.mean(errors ** 2))),
+        "rpe_per_action_second": rpe,
+    }
+
+
+def _relative_translations(poses: np.ndarray, progress: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    right = np.searchsorted(progress, end, side="left").clip(1, len(progress) - 1)
+    left = right - 1
+    fraction = ((end - progress[left]) / np.maximum(progress[right] - progress[left], 1e-12)).clip(0, 1)
+    dx, dz = (poses[left, :2] + fraction[:, None] * (poses[right, :2] - poses[left, :2]) - poses[start, :2]).T
+    cos, sin = np.cos(poses[start, 2]), np.sin(poses[start, 2])
+    return np.column_stack((dx * cos + dz * sin, -dx * sin + dz * cos))

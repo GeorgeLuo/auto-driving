@@ -17,8 +17,8 @@ from typing import Any
 
 import numpy as np
 
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import wavefront, within_radius
 from scripts.spatial_benchmark import geometry as g
-from scripts.spatial_benchmark.oracle import VIEW_RANGE
 from scripts.spatial_benchmark.simulator import SimPose
 from scripts.spatial_benchmark.truth import Trajectory, contact_bearing_and_severity, relative_pose
 
@@ -197,11 +197,11 @@ def observed_reachable(trajectory: Trajectory, samples: list[DecisionSample]) ->
     grid = g.floor_grid(scene)
     occluders = g.rasterize(scene, grid, colliding_only=False)
     colliders = g.rasterize(scene, grid, colliding_only=True)
-    free = ~g.within_radius(colliders, scene.radius) & g.inside_edges(grid, scene.radius)
-    reachable = np.isfinite(g.wavefront(free, grid.cell(trajectory.origin.x, trajectory.origin.z)))
+    free = ~within_radius(colliders, scene.radius) & g.inside_edges(grid, scene.radius)
+    reachable = np.isfinite(wavefront(free, grid.cell(trajectory.origin.x, trajectory.origin.z)))
     seen = np.zeros(grid.shape, bool)
     for sample in samples:
-        floor, _ = g.visible(scene, grid, occluders, sample.pose, VIEW_RANGE * scene.full_speed)
+        floor, _ = g.visible(scene, grid, occluders, sample.pose, g.VIEW_RANGE * scene.full_speed)
         seen |= floor
     return float((seen & reachable).sum() / max(reachable.sum(), 1))
 

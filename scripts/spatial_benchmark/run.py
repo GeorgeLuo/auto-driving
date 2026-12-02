@@ -17,6 +17,8 @@ from math import radians
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from autonomy.decision_cycle.action.publication import write_host_inputs
 from autonomy.decision_cycle.action.runner import ActionRunner
 from autonomy.decision_cycle.action.selected import SelectedAction
@@ -25,11 +27,13 @@ from autonomy.decision_cycle.cycle import DecisionCycle, DecisionCycleResult, De
 from autonomy.decision_cycle.memory.runner import MemoryRunner
 from autonomy.decision_cycle.observation.perception_summary import PerceptionSummary
 from autonomy.decision_cycle.observation.runner import ObservationRunner
+from autonomy.decision_cycle.perception.runner import PerceptionRunner
 from autonomy.decision_cycle.plan.runner import PlanRunner
 from autonomy.decision_cycle.proposal.runner import ProposalRunner
 from autonomy.decision_cycle.timing import step_timing
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
+from autonomy.vehicle import FRONT_CAMERA_SENSOR_ID, SensorFrame, SensorReading
 from implementations.decision_cycle.memory.plugins.clearance_conformal.plugin import ClearanceConformal
 from implementations.decision_cycle.memory.plugins.contact_monitor.plugin import ContactMonitor
 from implementations.decision_cycle.memory.plugins.embodiment_calibration.plugin import EmbodimentCalibration
@@ -37,6 +41,9 @@ from implementations.decision_cycle.memory.plugins.seam_contract.plugin import S
 from implementations.decision_cycle.memory.plugins.topometric_slam.plugin import TopometricSlam
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_understanding.hosting import HostedState
+from implementations.decision_cycle.memory.shared.spatial_understanding.providers import SlamProvider
+from implementations.decision_cycle.perception.plugins.d1_column_prior.plugin import D1ColumnPrior
+from implementations.decision_cycle.perception.plugins.d1_feature_tracks.plugin import D1FeatureTracks
 from implementations.decision_cycle.plan.plugins.risk_filter.plugin import RiskFilter
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import FrontierExplorer
@@ -48,6 +55,7 @@ from scripts.spatial_benchmark.evaluation import (
     CRITERIA, DecisionSample, Layout, legacy_grade, spec_grade, stationary_decision,
 )
 from scripts.spatial_benchmark.oracle import OracleCalibration, OracleClearanceScale, OracleContacts, OracleSlam, SlamState
+from scripts.spatial_benchmark.oracle_perception import OracleColumnPrior, OracleFeatureTracks
 from scripts.spatial_benchmark.render import render
 from scripts.spatial_benchmark.simulator import SIMULATOR_DIR, LockstepSimulator
 from scripts.spatial_benchmark.truth import Scene, Trajectory
@@ -84,9 +92,13 @@ def seeded_spawn(spawn: dict[str, float], seed: int) -> dict[str, float]:
             "headingRadians": spawn["headingRadians"] + radians(rng.uniform(-25.0, 25.0))}
 
 
-def build_cycle(trajectory: Trajectory, *, slam: OracleSlam | None = None) -> DecisionCycle:
+def build_cycle(trajectory: Trajectory, *, slam: SlamProvider | None = None) -> DecisionCycle:
     """Production hosts carrying oracle providers, then the production strategy."""
     return DecisionCycle(DecisionSteps(
+        perception=PerceptionRunner.from_plugins({
+            "d1_column_prior": D1ColumnPrior(provider=OracleColumnPrior(trajectory)),
+            "d1_feature_tracks": D1FeatureTracks(provider=OracleFeatureTracks(trajectory)),
+        }),
         observation=ObservationRunner.from_plugins({"perception_summary": PerceptionSummary()}),
         memory=MemoryRunner.from_plugins({
             "contact_monitor": ContactMonitor(provider=OracleContacts(trajectory)),
@@ -111,10 +123,14 @@ class PluginError(RuntimeError):
 def require_no_plugin_error(cycle: DecisionCycle, result: DecisionCycleResult) -> None:
     """Fail the trial with the recorded error from the original invocation."""
     steps = cycle.steps
-    for name in ("observation", "memory", "plan", "action"):
+    for name in ("perception", "observation", "memory", "plan", "action"):
         runner = getattr(steps, name)
         if runner is not None and runner.last_error:
             raise PluginError(f"{name}: {runner.last_error}")
+    if result.perception is not None:
+        for run in result.perception.plugin_runs:
+            if run.status in ("error", "unavailable"):
+                raise PluginError(f"perception/{run.plugin_id}: {run.error}")
     proposal = result.proposal
     if proposal is None:
         return
@@ -141,6 +157,15 @@ def _load_trial(trial: Trial) -> tuple[dict[str, Any], Layout | None]:
     return document, layout
 
 
+def decision_sensor_frame(frame_id: str, stamp: int) -> SensorFrame:
+    """Supply the feed envelope when perception gets its geometry from truth."""
+    camera = SensorReading(
+        FRONT_CAMERA_SENSOR_ID, "camera", stamp, value=np.zeros((3, 4, 3), np.uint8),
+        metadata={"decision": frame_id},
+    )
+    return SensorFrame(frame_id, {FRONT_CAMERA_SENSOR_ID: camera}, stamp, stamp, metadata={"decision": frame_id})
+
+
 def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_every: int | None = None) -> dict[str, Any]:
     document, layout = _load_trial(trial)
     scene = Scene.from_map(document)
@@ -152,16 +177,21 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_eve
     samples = [DecisionSample(0, 0, trajectory.origin, 0.0, 0.0, None, None, None, False)]
     rooms: set[str] = set()
     last_new_room, stopped, termination = 0, 0, "budget"
+    perception_ms = 0.0
     out_dir.mkdir(parents=True, exist_ok=True)
     with (out_dir / "trace.jsonl").open("w", encoding="utf-8") as trace:
         for decision in range(1, trial.budget + 1):
             stamp = CLOCK_START_MS + round(1000 * sim.frame / scene.fps)
             write_host_inputs(shared, mode="autonomy", user_steering=None, user_throttle=None,
                               control_applications=tuple(applications))
-            context = DecisionFrameContext(frame_id=f"decision-{decision}", frame_index=decision, timestamp_ms=stamp,
-                                           shared_memory=shared)
+            frame_id = f"decision-{decision}"
+            context = DecisionFrameContext(
+                frame_id=frame_id, frame_index=decision, timestamp_ms=stamp, shared_memory=shared,
+                sensor_frame=decision_sensor_frame(frame_id, stamp),
+            )
             result = cycle.run(context)
             require_no_plugin_error(cycle, result)
+            perception_ms += step_timing(result.timing, "perception")["duration_ms"]
             control = result.action.control if result.action and result.action.control else AutonomyControl()
             sim.apply(control.throttle, control.steering)
             applications.append(ControlApplication(context.frame_id, "autonomy", True, "applied", control,
@@ -201,6 +231,7 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_eve
         "spec": spec_grade(trajectory, samples, open_frontiers=open_frontiers, budget=trial.budget),
         "legacy": None if layout is None else legacy_grade(layout, samples, trajectory, budget=trial.budget),
         "trial_definition": asdict(trial),
+        "perception_seconds": round(perception_ms / 1000, 6),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
@@ -210,7 +241,7 @@ def _render(path: Path, slam: OracleSlam, shared: dict[str, object], samples: li
     contract = SEAM.read(shared)
     held = shared.get("memory.topometric_slam.state")
     if contract is not None and isinstance(held, HostedState) and isinstance(held.provider_state, SlamState):
-        render(path, grid=slam.grid, observed=held.provider_state.observed, obstacles=slam.camera.occluders,
+        render(path, grid=slam.grid, observed=held.provider_state.mapping.observed, obstacles=slam.camera.occluders,
                trajectory=slam.trajectory, samples=samples, graph=contract.graph)
 
 

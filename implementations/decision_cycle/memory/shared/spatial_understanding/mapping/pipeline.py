@@ -1,0 +1,475 @@
+"""Derive the place graph, clearance and sweep needs from observed floor cells.
+
+An estimator owns pose and observation generation. The map consumes masks in
+one fixed local frame and uses only accumulated observations for hypothetical
+view gain, reachability and clearance. Distances inside the map are in metres.
+The published graph converts to place 0 and to action-time units.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field, replace
+
+import cv2
+import numpy as np
+
+from implementations.decision_cycle.memory.shared.spatial_contract.values import (
+    ClearanceEnvelope,
+    EpistemicNeed,
+    Frontier,
+    Place,
+    PlaceGraph,
+    Portal,
+)
+from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
+from implementations.decision_cycle.shared.units import PoseCovariance
+
+PLACE_SPACING = 0.3  # action-seconds between breadcrumb places
+ENVELOPE_BEARINGS = 72
+SIGMA = 0.01  # action-seconds of clearance uncertainty
+MIN_FRONTIER_CELLS = 6
+FRONTIER_MATCH = 0.4  # metres: a frontier keeps its identity while its edge moves less
+FACING_RADIUS = 0.5  # metres around a frontier's edge whose unseen cells set its facing
+NATS_PER_CELL = math.log(2.0)  # an unseen cell is an even bet between free and occupied
+SURVEY_RADIUS = 1.0  # action-seconds around a place its survey covers
+SURVEY_SECTORS = 8
+UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
+STANDOFFS = (0.0, 0.15, 0.3)  # candidate distances from the edge, in action-seconds
+VIEW_CACHE_SIZE = 512
+
+
+@dataclass(frozen=True)
+class MapPose:
+    """A pose in the grid frame. Positive heading turns from +x toward +z.
+
+    The grid uses x forward and z right at heading zero. Pose covariance, when
+    supplied, is already in the published place-0 frame and units.
+    """
+
+    x: float
+    z: float
+    heading: float
+    covariance: PoseCovariance = (0.0,) * 9
+
+    def relative_to(self, origin: MapPose, full_speed: float) -> tuple[float, float, float]:
+        """Express this grid pose in the contract's counterclockwise action-time frame."""
+        dx, dz = self.x - origin.x, self.z - origin.z
+        forward = dx * math.cos(origin.heading) + dz * math.sin(origin.heading)
+        left = dx * math.sin(origin.heading) - dz * math.cos(origin.heading)
+        return forward / full_speed, left / full_speed, _wrap(origin.heading - self.heading)
+
+
+@dataclass(frozen=True)
+class MapEstimate:
+    """The contract geometry that can be derived independently of pose registration."""
+
+    graph: PlaceGraph
+    envelope: ClearanceEnvelope
+    needs: tuple[EpistemicNeed, ...]
+
+
+def _wrap(angle: float) -> float:
+    return math.remainder(angle, math.tau)
+
+
+@dataclass(frozen=True, eq=False)
+class MapState:
+    """The accumulated observations and topology committed by a successful map update."""
+
+    observed: np.ndarray
+    footprint_clear: np.ndarray
+    places: dict[str, MapPose] = field(default_factory=dict)
+    surveys: dict[str, tuple[float, ...]] = field(default_factory=dict)
+    portals: dict[tuple[str, str], int] = field(default_factory=dict)  # traversals
+    current: str = "place-0"
+    closures: int = 0
+    frontiers: list[tuple[str, float, float]] = field(default_factory=list)  # id, world target
+    next_frontier: int = 1
+    failed: dict[str, int] = field(default_factory=dict)
+    blacklist: dict[str, int] = field(default_factory=dict)
+    handled_episodes: set[str] = field(default_factory=set)
+    last_abandonment: int = -1
+    view_rays: dict[tuple[tuple[int, int], float], np.ndarray] = field(default_factory=dict)
+
+    def working_copy(self) -> MapState:
+        """Keep changes local until the mapper has produced the next estimate."""
+        return replace(
+            self, observed=self.observed.copy(), footprint_clear=self.footprint_clear.copy(),
+            places=self.places.copy(), surveys=self.surveys.copy(), portals=self.portals.copy(),
+            failed=self.failed.copy(), blacklist=self.blacklist.copy(),
+            handled_episodes=self.handled_episodes.copy(), view_rays=self.view_rays.copy(),
+        )
+
+
+@dataclass(frozen=True, eq=False)
+class _FrontierSearch:
+    """Share the current reachability and sight masks across the viewpoint search."""
+
+    standable: np.ndarray
+    unknown: np.ndarray
+    distance: np.ndarray
+
+
+@dataclass(frozen=True)
+class _Viewpoint:
+    """Keep a candidate's viewing direction and gain with its stand cell and graph anchor."""
+
+    cell: tuple[int, int]
+    anchor: str
+    facing: float
+    gain: float
+
+
+class MapPipeline:
+    """Turn free, occupied and certified footprint cells into traversable geometry."""
+
+    def __init__(
+        self, grid: g.FloorGrid, origin: MapPose, *,
+        view: g.GridView, full_speed: float, radius: float, turn_radius: float,
+    ) -> None:
+        self.grid = grid
+        self.origin = origin
+        self.view = view
+        self.full_speed = full_speed
+        self.radius = radius
+        self.turn_radius = turn_radius
+        # Inflating obstacles along both local box axes also covers rotated corners.
+        self.obstacle_radius = math.sqrt(2) * radius + grid.resolution * math.sqrt(0.5)
+        self.centres = grid.centres()
+
+    def certified_footprint(self, poses: Iterable[MapPose]) -> np.ndarray:
+        """Certify cells fully inside a footprint at a caller-verified pose."""
+        cells = np.zeros(self.grid.shape, bool)
+        xs, zs = self.centres
+        half = self.grid.resolution / 2
+        for pose in poses:
+            cells |= np.hypot(abs(xs - pose.x) + half, abs(zs - pose.z) + half) <= self.radius
+        return cells
+
+    def update(
+        self, state: MapState | None, pose: MapPose, inputs: UnderstandingInputs, *,
+        free: np.ndarray, occupied: np.ndarray, footprint_clear: np.ndarray,
+    ) -> tuple[MapState, MapEstimate]:
+        """Accumulate boolean cell masks; occupied evidence wins over footprint and floor."""
+        for mask in (free, occupied, footprint_clear):
+            if mask.shape != self.grid.shape or mask.dtype != np.bool_:
+                raise ValueError("map observations must be boolean masks shaped like the floor grid")
+        if state is None:
+            state = MapState(np.full(self.grid.shape, g.UNKNOWN, np.int8), np.zeros(self.grid.shape, bool))
+        else:
+            state = state.working_copy()
+        self._observe(state, free, occupied, footprint_clear)
+        state = self._count_failed_approaches(state, inputs)
+        supported = np.where((state.observed == g.UNKNOWN) & state.footprint_clear, g.FREE, state.observed)
+        standable, maybe = self._footprint(supported)
+        state = self._anchor_places(state, pose, standable)
+        distance = g.wavefront(standable, self._seed(standable, pose), self.grid.resolution)
+        space = cv2.distanceTransform((state.observed != g.OCCUPIED).astype(np.uint8), cv2.DIST_L2, 5)
+        state, frontiers = self._frontiers(state, maybe, pose, _FrontierSearch(standable, supported == g.UNKNOWN, distance))
+        graph = PlaceGraph(
+            places=tuple(self._place(state, place_id) for place_id in state.places),
+            portals=tuple(self._portal(state, space, pair, count) for pair, count in state.portals.items()),
+            frontiers=frontiers,
+            current_place=state.current, last_safe_place=state.current, accepted_closures=state.closures,
+        )
+        envelope, needs = self._envelope(supported, pose, inputs.frame_index)
+        return state, MapEstimate(graph, envelope, needs)
+
+    @staticmethod
+    def _observe(state: MapState, free: np.ndarray, occupied: np.ndarray, footprint_clear: np.ndarray) -> None:
+        np.logical_or(state.footprint_clear, footprint_clear, out=state.footprint_clear)
+        observed = state.observed
+        if (occupied & (observed != g.OCCUPIED)).any():
+            state.view_rays.clear()
+        observed[free & (observed != g.OCCUPIED)] = g.FREE
+        observed[occupied] = g.OCCUPIED
+
+    def _footprint(self, observed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Cells where the disk is known to fit, and cells where it might once more is seen."""
+        blocked = g.within_radius(observed == g.OCCUPIED, self.obstacle_radius, self.grid.resolution)
+        unknown = g.within_radius(observed == g.UNKNOWN, self.radius, self.grid.resolution)
+        return ~blocked & ~unknown, ~blocked & unknown
+
+    def _seed(self, standable: np.ndarray, pose: MapPose) -> tuple[int, int]:
+        """The body's cell, or the nearest standable cell when the body grazes an obstacle."""
+        cell = self.grid.cell(pose.x, pose.z)
+        if standable[cell]:
+            return cell
+        candidates = np.argwhere(standable & self._near(pose, 4 * self.radius + 0.2))
+        if not len(candidates):
+            return cell
+        nearest = np.argmin(np.hypot(candidates[:, 0] - cell[0], candidates[:, 1] - cell[1]))
+        return int(candidates[nearest, 0]), int(candidates[nearest, 1])
+
+    def _anchor_places(self, state: MapState, pose: MapPose, standable: np.ndarray) -> MapState:
+        if not state.places:
+            state.places["place-0"] = self.origin
+        nearest = min(state.places, key=lambda name: math.hypot(pose.x - state.places[name].x,
+                                                                pose.z - state.places[name].z))
+        anchor = state.places[nearest]
+        if math.hypot(pose.x - anchor.x, pose.z - anchor.z) > PLACE_SPACING * self.full_speed:
+            place_id = f"place-{len(state.places)}"
+            state.places[place_id] = pose
+            self._link(state, state.current, place_id)
+            state = replace(state, current=place_id)
+        elif nearest != state.current and g.segment_clear(standable, self.grid, (pose.x, pose.z), (anchor.x, anchor.z)):
+            pair = tuple(sorted((state.current, nearest)))
+            if pair not in state.portals:
+                current = state.places[state.current]
+                if not g.segment_clear(standable, self.grid, (current.x, current.z), (anchor.x, anchor.z)):
+                    return state
+                state = replace(state, closures=state.closures + 1)
+            self._link(state, state.current, nearest)
+            state = replace(state, current=nearest)
+        state.surveys[state.current] = self._survey(state, state.current)
+        return state
+
+    @staticmethod
+    def _link(state: MapState, a: str, b: str) -> None:
+        pair = (a, b) if a < b else (b, a)
+        state.portals[pair] = state.portals.get(pair, 0) + 1
+
+    def _survey(self, state: MapState, place_id: str) -> tuple[float, ...]:
+        place = state.places[place_id]
+        xs, zs = self.centres
+        dx, dz = xs - place.x, zs - place.z
+        within = np.hypot(dx, dz) <= SURVEY_RADIUS * self.full_speed
+        bearing = np.mod(place.heading - np.arctan2(dz, dx), math.tau)  # counterclockwise from the place's heading
+        sector = np.minimum((bearing / math.tau * SURVEY_SECTORS).astype(int), SURVEY_SECTORS - 1)
+        seen = state.observed != g.UNKNOWN
+        totals = np.bincount(sector[within], minlength=SURVEY_SECTORS)
+        known = np.bincount(sector[within & seen], minlength=SURVEY_SECTORS)
+        return tuple(float(k / t) if t else 1.0 for k, t in zip(known, totals, strict=True))
+
+    def _place(self, state: MapState, place_id: str) -> Place:
+        pose = state.places[place_id]
+        x, z, heading = pose.relative_to(self.origin, self.full_speed)
+        return Place(place_id, x, z, heading, pose.covariance, state.surveys.get(place_id, (0.0,) * SURVEY_SECTORS),
+                     is_origin=place_id == "place-0")
+
+    def _portal(self, state: MapState, space: np.ndarray, pair: tuple[str, str], traversals: int) -> Portal:
+        """A traversed link is twice as wide as its smallest gap to a seen obstacle."""
+        a, b = (state.places[name] for name in pair)
+        steps = np.linspace(0.0, 1.0, 16)
+        i, j, _ = self.grid.cells(a.x + (b.x - a.x) * steps, a.z + (b.z - a.z) * steps)
+        width = 2.0 * float(space[i, j].min()) * self.grid.resolution
+        bearing = _wrap(a.heading - math.atan2(b.z - a.z, b.x - a.x))
+        return Portal(
+            f"portal:{pair[0]}:{pair[1]}", pair, width / self.turn_radius, 0.0, bearing, 1.0, traversals, 0, 0,
+            blocked_belief=0.0, blacklist_until=0,
+        )
+
+    def _frontiers(
+        self, state: MapState, maybe: np.ndarray, pose: MapPose, search: _FrontierSearch,
+    ) -> tuple[MapState, tuple[Frontier, ...]]:
+        """Standable cells bordering ones the disk might reach once seen, grouped and tracked by identity.
+
+        The middle of the edge gives the cluster a stable identity. Viewpoints
+        sample along that edge and stand back where the camera can see past it.
+        Reach includes the path to the viewpoint and the turn to face it.
+        """
+        edge = search.standable & g.within_radius(maybe, 1.5 * self.grid.resolution, self.grid.resolution)
+        found: list[tuple[str, float, float]] = []
+        frontiers = []
+        unmatched = list(state.frontiers)
+        for cells in g.clusters(edge, min_cells=MIN_FRONTIER_CELLS):
+            cell = _edge_middle(cells, search.distance)
+            wx, wz = self.grid.centre(*cell)
+            state, frontier_id = self._identity(state, unmatched, wx, wz)
+            found.append((frontier_id, wx, wz))
+            viewpoint = self._viewpoint(state, cell, cells, pose, search=search)
+            frontiers.append(self._frontier(state, pose, frontier_id, viewpoint, cell=cell, distance=search.distance))
+        return replace(state, frontiers=found), tuple(frontiers)
+
+    def _frontier(
+        self, state: MapState, pose: MapPose, frontier_id: str, view: _Viewpoint, *,
+        cell: tuple[int, int], distance: np.ndarray,
+    ) -> Frontier:
+        failures = state.failed.get(frontier_id, 0)
+        status = ("unreachable" if not np.isfinite(distance[cell]) else
+                  "unresolved" if failures >= UNRESOLVED_AFTER else "open")
+        target = MapPose(*self.grid.centre(*view.cell), view.facing)
+        x, z, facing = target.relative_to(self.origin, self.full_speed)
+        path = float(distance[view.cell]) if np.isfinite(distance[view.cell]) else float(distance[cell])
+        approach = pose.heading if path <= self.turn_radius else math.atan2(target.z - pose.z, target.x - pose.x)
+        turn = self.turn_radius * abs(_wrap(view.facing - approach))
+        return Frontier(
+            frontier_id, view.anchor, x, z, facing, "open_sector", view.gain,
+            (path + turn) / self.full_speed if status != "unreachable" else math.inf, 0.0, status, failures,
+            state.blacklist.get(frontier_id, 0),
+        )
+
+    def _facing(self, unknown: np.ndarray, cell: tuple[int, int], pose: MapPose) -> float:
+        """The world heading from ``cell`` toward the unseen cells around it."""
+        half = int(FACING_RADIUS / self.grid.resolution)
+        nx, nz = self.grid.shape
+        i0, j0 = max(cell[0] - half, 0), max(cell[1] - half, 0)
+        window = np.argwhere(unknown[i0:min(cell[0] + half + 1, nx), j0:min(cell[1] + half + 1, nz)])
+        wx, wz = self.grid.centre(*cell)
+        if not len(window):
+            return math.atan2(wz - pose.z, wx - pose.x)
+        ux, uz = self.grid.centre(int(window[:, 0].mean()) + i0, int(window[:, 1].mean()) + j0)
+        return math.atan2(uz - wz, ux - wx)
+
+    def _identity(self, state: MapState, unmatched: list[tuple[str, float, float]], wx: float, wz: float
+                  ) -> tuple[MapState, str]:
+        best = min(unmatched, key=lambda entry: math.hypot(entry[1] - wx, entry[2] - wz), default=None)
+        if best is not None and math.hypot(best[1] - wx, best[2] - wz) <= FRONTIER_MATCH:
+            unmatched.remove(best)
+            return state, best[0]
+        return replace(state, next_frontier=state.next_frontier + 1), f"frontier-{state.next_frontier}"
+
+    def _viewpoint(
+        self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, *, search: _FrontierSearch,
+    ) -> _Viewpoint:
+        """Choose a view of the edge that pays for its approach with new information."""
+        best = _Viewpoint(middle, state.current, self._facing(search.unknown, middle, pose), 0.0)
+        best_score = -1.0
+        for point, facing in self._viewpoint_candidates(middle, cells, pose, search.unknown):
+            if not np.isfinite(search.distance[point]):
+                continue
+            px, pz = self.grid.centre(*point)
+            places = sorted(state.places.items(), key=lambda entry: math.hypot(entry[1].x - px, entry[1].z - pz))
+            anchor = next((name for name, place in places
+                           if g.segment_clear(search.standable, self.grid, (place.x, place.z), (px, pz))), None)
+            if anchor is None:
+                continue
+            gain = self._view_gain(state, search.unknown, point, facing)
+            turn = self.turn_radius * abs(_wrap(facing - pose.heading))
+            score = gain / (self.turn_radius + float(search.distance[point]) + turn)
+            if score > best_score:
+                best_score, best = score, _Viewpoint(point, anchor, facing, gain)
+        return best
+
+    def _viewpoint_candidates(self, middle: tuple[int, int], cells: np.ndarray, pose: MapPose,
+                              unknown: np.ndarray) -> Iterator[tuple[tuple[int, int], float]]:
+        """Sample on the long axis of the edge and at standoffs from each sample."""
+        major = int(np.argmax(np.ptp(cells, axis=0)))
+        ordered = cells[np.argsort(cells[:, major], kind="stable")]
+        first, last = ordered[len(ordered) // 4], ordered[3 * len(ordered) // 4]
+        edges = dict.fromkeys((middle, (int(first[0]), int(first[1])), (int(last[0]), int(last[1]))))
+        for edge in edges:
+            wx, wz = self.grid.centre(*edge)
+            facing = self._facing(unknown, edge, pose)
+            for standoff in STANDOFFS:
+                back = standoff * self.full_speed
+                point = self.grid.cell(wx - back * math.cos(facing), wz - back * math.sin(facing))
+                yield point, facing
+
+    def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float) -> float:
+        """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles."""
+        key = point, facing
+        rays = state.view_rays.get(key)
+        if rays is None:
+            px, pz = self.grid.centre(*point)
+            floor, _ = g.visible_cells(self.grid, state.observed == g.OCCUPIED, self.view, x=px, z=pz, heading=facing)
+            rays = np.flatnonzero(floor)
+            if len(state.view_rays) >= VIEW_CACHE_SIZE:
+                del state.view_rays[next(iter(state.view_rays))]
+            state.view_rays[key] = rays
+        return NATS_PER_CELL * int(unknown.ravel()[rays].sum())
+
+    def _count_failed_approaches(self, state: MapState, inputs: UnderstandingInputs) -> MapState:
+        """Count each mission abandonment and recovery escalation once against its frontier."""
+        mission = inputs.mission
+        if mission is not None and mission.abandoned is not None:
+            if mission.frame_index > state.last_abandonment:
+                state = replace(state, last_abandonment=mission.frame_index)
+                state.failed[mission.abandoned] = state.failed.get(mission.abandoned, 0) + 1
+        outcome = inputs.recovery
+        if outcome is None or outcome.blamed is None:
+            return state
+        episode = outcome.episode_id
+        if episode in state.handled_episodes or outcome.status not in ("escalated", "stuck"):
+            return state
+        state.handled_episodes.add(episode)
+        state.failed[outcome.blamed] = state.failed.get(outcome.blamed, 0) + 1
+        if outcome.blacklist_until is not None:
+            state.blacklist[outcome.blamed] = outcome.blacklist_until
+        return state
+
+    def _envelope(self, observed: np.ndarray, pose: MapPose, tick: int
+                  ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
+        """How far the disk can travel along each bearing before touching an obstacle or unknown space."""
+        bearings = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)
+        to_obstacle, to_unknown = self._clearance_limits(observed, pose, bearings)
+        tau = np.minimum(to_obstacle, to_unknown)
+        provenance = tuple("parallax_verified" if obstacle <= unknown else "abstain"
+                           for obstacle, unknown in zip(to_obstacle, to_unknown, strict=True))
+        envelope = ClearanceEnvelope(
+            bearings=tuple(float(value) for value in bearings),
+            tau=tuple(float(value) / self.full_speed for value in tau),
+            sigma=(SIGMA,) * ENVELOPE_BEARINGS, provenance=provenance, thin_hazard=(False,) * ENVELOPE_BEARINGS,
+            zero_parallax=(False,) * ENVELOPE_BEARINGS,
+        )
+        near_gap = (to_unknown < to_obstacle) & (tau < 0.12 * self.full_speed)
+        return envelope, self._sweep_needs(observed, pose, tick, bearings, to_obstacle=to_obstacle, gap=near_gap)
+
+    def _clearance_limits(
+        self, observed: np.ndarray, pose: MapPose, bearings: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        headings = pose.heading - bearings
+        directions = np.stack((np.cos(headings), np.sin(headings)), axis=1)
+        normals = np.stack((-np.sin(headings), np.cos(headings)), axis=1)
+        nearby = self._near(pose, self.view.far + self.obstacle_radius)
+        occupied = observed == g.OCCUPIED
+        near_floor = g.within_radius(observed == g.FREE, 1.5 * self.grid.resolution, self.grid.resolution)
+        boundary = (observed == g.UNKNOWN) & near_floor
+        # The occupied pose rules out obstacle points inside its actual disk,
+        # even where the grid square straddles the footprint and is unknown.
+        boundary &= ~self._near(pose, self.radius)
+        to_obstacle = self._travel(np.argwhere(occupied & nearby), pose, directions, normals,
+                                   radius=self.obstacle_radius)
+        to_unknown = self._travel(np.argwhere(boundary & nearby), pose, directions, normals,
+                                  radius=self.radius)
+        return to_obstacle, to_unknown
+
+    def _sweep_needs(
+        self, observed: np.ndarray, pose: MapPose, tick: int, bearings: np.ndarray, *,
+        to_obstacle: np.ndarray, gap: np.ndarray,
+    ) -> tuple[EpistemicNeed, ...]:
+        """Request a sweep for a near-field gap, with a known centreline for reverse."""
+        needs = []
+        for bearing in (0.0, math.pi):
+            sector = np.cos(bearings - bearing) >= math.cos(math.pi / 12)
+            room = to_obstacle[sector].min()
+            if not (gap & sector).any() or room < 0.08 * self.full_speed:
+                continue
+            if bearing != 0.0:
+                back = 0.08 * self.full_speed
+                a = pose.x, pose.z
+                b = pose.x - back * math.cos(pose.heading), pose.z - back * math.sin(pose.heading)
+                if not g.segment_clear(observed == g.FREE, self.grid, a, b):
+                    continue
+            needs.append(EpistemicNeed("parallax_at", "rotational_sweep", bearing, NATS_PER_CELL,
+                                       "moderate_speed", tick, 0.15))
+        return tuple(needs)
+
+    def _travel(self, cells: np.ndarray, pose: MapPose, directions: np.ndarray, normals: np.ndarray,
+                *, radius: float) -> np.ndarray:
+        reach = self.view.far
+        if not len(cells):
+            return np.full(len(directions), reach)
+        xs, zs = self.centres
+        offsets = np.stack((xs[cells[:, 0], cells[:, 1]] - pose.x, zs[cells[:, 0], cells[:, 1]] - pose.z), axis=1)
+        along = offsets @ directions.T
+        across = offsets @ normals.T
+        touching = (np.abs(across) < radius) & (along > 0)
+        travel = np.where(touching, along - np.sqrt(np.maximum(radius ** 2 - across ** 2, 0.0)), np.inf)
+        return np.clip(travel.min(axis=0), 0.0, reach)
+
+    def _near(self, pose: MapPose, radius: float) -> np.ndarray:
+        xs, zs = self.centres
+        return np.hypot(xs - pose.x, zs - pose.z) <= radius
+
+
+def _edge_middle(cells: np.ndarray, distance: np.ndarray) -> tuple[int, int]:
+    """Prefer a reachable edge cell near the centre to give each frontier a stable identity."""
+    reachable = np.isfinite(distance[cells[:, 0], cells[:, 1]])
+    centre = cells.mean(axis=0)
+    offset = np.hypot(cells[:, 0] - centre[0], cells[:, 1] - centre[1])
+    index = int(np.argmin(np.where(reachable, offset, np.inf) if reachable.any() else offset))
+    return int(cells[index, 0]), int(cells[index, 1])

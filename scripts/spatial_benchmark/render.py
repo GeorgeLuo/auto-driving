@@ -9,19 +9,19 @@ import cv2
 import numpy as np
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import PlaceGraph
-from scripts.spatial_benchmark import geometry as g
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FloorGrid, UNKNOWN
 from scripts.spatial_benchmark.evaluation import DecisionSample
 from scripts.spatial_benchmark.truth import Trajectory, world_point
 
 CELL_PIXELS = 7
 
 
-def render(path: Path, *, grid: g.FloorGrid, observed: np.ndarray, obstacles: np.ndarray,
+def render(path: Path, *, grid: FloorGrid, observed: np.ndarray, obstacles: np.ndarray,
            trajectory: Trajectory, samples: list[DecisionSample], graph: PlaceGraph) -> None:
     """Show unseen obstacles in the debug image without giving them to the strategy."""
     colors = np.array([(54, 54, 54), (218, 224, 226), (30, 32, 34)], dtype=np.uint8)
     floor = colors[observed + 1]
-    floor[(observed == g.UNKNOWN) & obstacles] = (82, 62, 137)
+    floor[(observed == UNKNOWN) & obstacles] = (82, 62, 137)
     nx, nz = grid.shape
     canvas = cv2.resize(floor.transpose(1, 0, 2), (nx * CELL_PIXELS, nz * CELL_PIXELS),
                         interpolation=cv2.INTER_NEAREST)

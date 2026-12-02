@@ -62,6 +62,49 @@ visible only in the debug rendering until the camera observes them.
   escape succeeds, the mission reports abandonment and can name a new target
   during the neutral handoff back to exploration.
 
+## Oracle perception
+
+The production d1 hosts receive a 4 × 3 RGB placeholder through the front
+camera feed on every decision. Its capture time is the decision timestamp,
+and its metadata names the decision. The providers use the pose at that
+paused decision boundary and ignore pixel content. `perception_summary`
+carries the boundary evidence to observation, and the tracker publishes its
+own typed record after the first pair. Trial summaries record the sum of the
+perception step's measured durations as `perception_seconds`.
+
+- The virtual image is 640 × 480 with square pixels, principal point
+  (319.5, 239.5), and the map's vertical field of view. The camera sits
+  over the body centre at the map's height and pitch with zero roll. The
+  division lens uses `p_distorted = p / (1 + k * |p|²)` on focal-normalized
+  rays. Its coefficient matches the native barrel warp at the image corner.
+  Oracle calibration publishes that coefficient with the same focal length
+  and pitch.
+- The boundary oracle defaults to 65 equally spaced bearings across the
+  rectified horizontal field. It uses the same conservative 5 cm occluder
+  raster and half-cell sampling as the SLAM camera. The floor-level cast
+  ignores occluder height and clips at three action-seconds. A ray with no
+  hit, including a ray leaving an unmarked map edge, reports the range limit.
+  The departure at the base is rounded to the nearest virtual rectified row
+  along the bearing, including bases in the camera's blind band. Sigma is
+  one central row. Stop log-odds are +8 on a hit and −8 otherwise. Adjacent
+  bearings whose ranges differ by at least 0.25 action-seconds both score
+  0.95 for a jamb, with 0.05 elsewhere. The prior never abstains.
+- For each bearing the perspective field samples the rectified centre row.
+  Up is the clockwise angle from image up to projected gravity-up.
+  Latitude is positive above the horizon. Previous-tick focal length and
+  pitch define the rectified grid and quantization. Cold start uses the
+  virtual camera optics and epoch zero. Later priors carry the supplied
+  optics epoch.
+- Tracks use a seed of 3, 512 uniform floor landmarks and 12 uniform landmarks
+  per vertical face up to each box's height. A point must project in front
+  of the camera and inside the image on both decisions. Oriented 3D box
+  intersections block a point only when a hit precedes the point on its
+  sight line. The tracker applies a constant minimum eigenvalue of 1 and
+  independent 0.2 px Gaussian noise per coordinate after testing visibility.
+  The capture timestamp seeds the noise, so successive pairs share the same
+  measurement of their common image. The tracker omits shading and texture
+  strength.
+
 ## Grades
 
 The spec grade requires at least 95% of the reachable floor to have been
@@ -118,9 +161,10 @@ Implement its update protocol in
 The host keeps the returned state and passes the previous state, current
 understanding inputs and upstream estimates to the next update. Keep the
 other three providers, host order, seam publisher, strategy and grading
-constant for the comparison. For a replacement that consumes features or
-priors, capture the camera at the paused decision boundary with the native
-`atomic-evaluation-capture` query. Pass its sensor frame in the decision
-context and install the perception step that publishes the inputs. The
-oracle map rendering uses the oracle SLAM state. The truth trajectory stays
-available for grading after any replacement.
+constant for the comparison. A replacement SLAM provider receives the oracle
+boundary and tracks in `UnderstandingInputs`. It can pass free, occupied and
+certified footprint masks with its own estimated pose to
+[`MapPipeline`](../../implementations/decision_cycle/memory/shared/spatial_understanding/mapping/pipeline.py).
+The pipeline derives the place graph, clearance envelope and sweep needs.
+The estimator supplies its own origin fix. Oracle map rendering uses the oracle
+SLAM state, and the truth trajectory stays available for grading.

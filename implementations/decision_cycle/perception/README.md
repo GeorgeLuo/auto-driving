@@ -11,6 +11,7 @@ evidence. The framework that runs them lives in `autonomy/decision_cycle/percept
 | `plugins/` | One folder per plugin, named for its `plugin_id`. See `plugins/README.md`. |
 | `feeds/` | Per-sensor adapters that turn a sensor reading into a typed plugin input. See `feeds/README.md`. |
 | `shared/` | Plain library code used by more than one plugin, by memory plugins, or by tools. See `shared/README.md`. |
+| [`plugins/d1_column_prior/`](plugins/d1_column_prior/) and [`plugins/d1_feature_tracks/`](plugins/d1_feature_tracks/) | Provider-injected hosts for the floor-departure prior and consecutive feature tracks. |
 
 ## Catalog and presets
 

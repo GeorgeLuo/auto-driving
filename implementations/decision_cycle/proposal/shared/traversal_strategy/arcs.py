@@ -14,6 +14,8 @@ by that measure even when it is near in a straight line.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
+from collections.abc import Iterator
 from dataclasses import dataclass
 from statistics import NormalDist
 
@@ -28,9 +30,9 @@ from implementations.decision_cycle.memory.shared.spatial_contract.values import
 )
 
 STEP = 0.05  # action-seconds between rollout samples
-MIN_TRAVEL = 0.1  # action-seconds an arc must stay clear to be driven at all
+MIN_TRAVEL = 0.05  # action-seconds an arc must stay clear to be driven at all
 MARGIN = 0.02  # action-seconds kept between the footprint and a boundary, as the risk filter keeps
-REVERSE_THROTTLE = 0.4
+REVERSE_THROTTLE = 0.65
 
 Pose = tuple[float, float, float]
 
@@ -39,13 +41,16 @@ Pose = tuple[float, float, float]
 class Driving:
     """How a plugin drives toward a goal: speed, look-ahead, and the arcs it samples."""
 
-    cruise: float = 0.6
+    cruise: float = 0.85
     horizon: float = 1.5  # action-seconds rolled out per arc
     count: int = 21  # curvatures sampled across the steering range
     reverse_weight: float = 1.5  # cost of an action-second in reverse, relative to one forward
-    cusp: float = 0.1  # action-seconds charged for changing between forward and reverse
+    cusp: float = 0.18  # action-seconds charged for changing between forward and reverse
     slow_within: float = 0.5  # action-seconds of path from the goal where throttle starts to fall
     min_throttle: float = 0.25
+    reverse_cruise: float = REVERSE_THROTTLE
+    position_tolerance: float = 0.1  # action-seconds
+    heading_tolerance: float = 0.35  # radians
 
 
 @dataclass(frozen=True)
@@ -70,6 +75,28 @@ def lower_bound(envelope: ClearanceEnvelope, bearing: float, z_score: float) -> 
     gaps = sorted(range(len(envelope.bearings)),
                   key=lambda index: abs(math.remainder(envelope.bearings[index] - bearing, math.tau)))
     return min(envelope.tau[index] - z_score * envelope.sigma[index] for index in gaps[:2])
+
+
+@dataclass(frozen=True)
+class PolarClearance:
+    """Prepared bounds for checking many points in the same body frame."""
+
+    bearings: tuple[float, ...]
+    bounds: tuple[float, ...]
+
+    @classmethod
+    def from_envelope(cls, envelope: ClearanceEnvelope, z_score: float, margin: float) -> PolarClearance:
+        pairs = sorted((bearing % math.tau, tau - z_score * sigma - margin)
+                       for bearing, tau, sigma in zip(envelope.bearings, envelope.tau, envelope.sigma, strict=True))
+        return cls(tuple(bearing for bearing, _ in pairs), tuple(bound for _, bound in pairs))
+
+    def allows(self, x: float, y: float) -> bool:
+        if not self.bearings:
+            return False
+        bearing = math.atan2(y, x) % math.tau
+        index = bisect_left(self.bearings, bearing)
+        limit = min(self.bounds[index - 1], self.bounds[index % len(self.bounds)])
+        return math.hypot(x, y) <= limit
 
 
 def occluded(envelope: ClearanceEnvelope, point: tuple[float, float], z_score: float, *, slack: float) -> bool:
@@ -127,10 +154,15 @@ def clear_travel(envelope: ClearanceEnvelope, curvature: float, direction: int, 
     Returns that travel, a multiple of ``STEP``, and the body-frame pose there.
     Planning and the risk filter both use it, so a planned arc passes the filter.
     """
+    clearance = PolarClearance.from_envelope(envelope, z_score, margin)
+    return _clear_travel(clearance, curvature, direction, length)
+
+
+def _clear_travel(clearance: PolarClearance, curvature: float, direction: int, length: float) -> tuple[float, Pose]:
     travel, end = 0.0, (0.0, 0.0, 0.0)
-    for sample in range(1, max(1, int(length / STEP)) + 1):
+    for sample in range(1, int((length + 1e-9) / STEP) + 1):
         pose = pose_on_arc(curvature, direction * sample * STEP)
-        if math.hypot(pose[0], pose[1]) > lower_bound(envelope, math.atan2(pose[1], pose[0]), z_score) - margin:
+        if not clearance.allows(pose[0], pose[1]):
             break
         travel, end = sample * STEP, pose
     return travel, end
@@ -147,12 +179,12 @@ def arcs(kinematics: Kinematics, envelope: ClearanceEnvelope, *, horizon: float,
     """
     left, right = kinematics.yaw_rate_left, kinematics.yaw_rate_right
     curvatures = [-right + (left + right) * index / (count - 1) for index in range(count)]
+    clearance = PolarClearance.from_envelope(envelope, z_score, margin)
     found = []
     for direction in (1, -1) if reverse else (1,):
         for curvature in curvatures:
             length = horizon if abs(curvature) < 1e-9 else min(horizon, math.pi / 2 / abs(curvature))
-            travel, end = clear_travel(envelope, curvature, direction, length=length, z_score=z_score,
-                                       margin=margin)
+            travel, end = _clear_travel(clearance, curvature, direction, length)
             found.append(Arc(curvature, direction, travel, end))
     return found
 
@@ -187,17 +219,22 @@ def dubins(start: Pose, goal: Pose, radius: float) -> tuple[str, tuple[float, fl
         straight = math.sqrt(square)
         turn = math.atan2(ca + cb, d - sa - sb) - math.atan2(2.0, straight)
         paths.append(("RSL", ((a - turn) % math.tau, straight, (b - turn) % math.tau)))
-    cosine = (6 - d * d + 2 * cab + 2 * d * (sa - sb)) / 8
-    if abs(cosine) <= 1:
-        middle = (math.tau - math.acos(cosine)) % math.tau
-        first = (a - math.atan2(ca - cb, d - sa + sb) + middle / 2) % math.tau
-        paths.append(("RLR", (first, middle, (a - b - first + middle) % math.tau)))
-    cosine = (6 - d * d + 2 * cab + 2 * d * (sb - sa)) / 8
-    if abs(cosine) <= 1:
-        middle = (math.tau - math.acos(cosine)) % math.tau
-        first = (-a - math.atan2(ca - cb, d + sa - sb) + middle / 2) % math.tau
-        paths.append(("LRL", (first, middle, (b - a - first + middle) % math.tau)))
+    paths.extend(_three_turn_paths(a, b, d))
     return min(paths, key=lambda path: sum(path[1]))
+
+
+def _three_turn_paths(a: float, b: float, distance: float) -> Iterator[tuple[str, tuple[float, float, float]]]:
+    """The two Dubins words without a straight segment."""
+    sines = math.sin(a) - math.sin(b)
+    cosines = math.cos(a) - math.cos(b)
+    base = 6 - distance * distance + 2 * math.cos(a - b)
+    for word, side in (("RLR", 1), ("LRL", -1)):
+        cosine = (base + 2 * distance * (side * sines)) / 8
+        if abs(cosine) > 1:
+            continue
+        middle = (math.tau - math.acos(cosine)) % math.tau
+        first = (side * a - math.atan2(cosines, distance - side * sines) + middle / 2) % math.tau
+        yield word, (first, middle, (side * (a - b) - first + middle) % math.tau)
 
 
 def path_to_pose(start: Pose, goal: Pose, radius: float) -> float:
@@ -221,26 +258,33 @@ def path_to_point(start: Pose, point: tuple[float, float], radius: float) -> flo
             continue
         toward = math.atan2(y - side * radius, x)
         tangent = toward - side * math.acos(radius / distance)
-        turn = (side * (tangent + side * math.pi / 2)) % math.tau
+        turn = side * (tangent + side * math.pi / 2)
+        turn = turn % math.tau if abs(turn) > 1e-9 else 0.0
         best = min(best, radius * turn + math.sqrt(distance * distance - radius * radius))
     return best if math.isfinite(best) else math.tau * radius
 
 
 def to_go(pose: Pose, point: tuple[float, float], heading: float | None, radius: float,
-          reverse_weight: float) -> float:
+          reverse_weight: float, *, moving: int = 0, cusp: float = 0.0) -> float:
     """Path length left from ``pose`` to ``point``: all forward, or all in reverse at ``reverse_weight``.
 
     With ``heading`` the path must arrive facing it.
     """
     backward = (pose[0], pose[1], pose[2] + math.pi)
     if heading is None:
-        return min(path_to_point(pose, point, radius), reverse_weight * path_to_point(backward, point, radius))
-    return min(path_to_pose(pose, (*point, heading), radius),
-               reverse_weight * path_to_pose(backward, (*point, heading + math.pi), radius))
+        forward_cost = path_to_point(pose, point, radius)
+        reverse_cost = path_to_point(backward, point, radius)
+    else:
+        forward_cost = path_to_pose(pose, (*point, heading), radius)
+        reverse_cost = path_to_pose(backward, (*point, heading + math.pi), radius)
+    return min(forward_cost + (cusp if moving < 0 else 0.0),
+               reverse_weight * reverse_cost + (cusp if moving > 0 else 0.0))
 
 
 def best_arc(candidates: list[Arc], point: tuple[float, float], heading: float | None, *, radius: float,
-             min_travel: float, reverse_weight: float, moving: int = 0, cusp: float = 0.0) -> Arc | None:
+             min_travel: float, reverse_weight: float, moving: int = 0, cusp: float = 0.0,
+             clearance: PolarClearance | None = None, position_tolerance: float = 0.0,
+             heading_tolerance: float = 0.0) -> Arc | None:
     """The clear arc with the shortest path to the goal through some point of it.
 
     Each arc is scored at its best point at least ``min_travel`` along it: the
@@ -253,22 +297,74 @@ def best_arc(candidates: list[Arc], point: tuple[float, float], heading: float |
     if not usable:
         return None
 
+    def remaining(pose: Pose, direction: int) -> float:
+        distance = math.hypot(point[0] - pose[0], point[1] - pose[1])
+        if distance <= position_tolerance and (
+            heading is None or abs(math.remainder(heading - pose[2], math.tau)) <= heading_tolerance
+        ):
+            return 0.0
+        return to_go(pose, point, heading, radius, reverse_weight, moving=direction, cusp=cusp)
+
     def cost(arc: Arc) -> float:
         weight = reverse_weight if arc.direction < 0 else 1.0
         best = math.inf
         for sample in range(max(1, round(min_travel / STEP)), round(arc.travel / STEP) + 1):
             pose = pose_on_arc(arc.curvature, arc.direction * sample * STEP)
-            best = min(best, weight * sample * STEP + to_go(pose, point, heading, radius, reverse_weight))
+            best = min(best, weight * sample * STEP + remaining(pose, arc.direction))
         switch = cusp if moving and arc.direction != moving else 0.0
         return best + switch + 1e-3 * abs(arc.curvature)
 
-    return min(usable, key=cost)
+    chosen = min(usable, key=cost)
+    here = remaining((0.0, 0.0, 0.0), moving)
+    best = cost(chosen)
+    improves = best < here - STEP / 4
+    continues = chosen.travel >= 4 * STEP and best <= here + STEP / 4
+    if clearance is None or improves or continues:
+        return chosen
+
+    # The shortest open-space continuation can start by driving into a wall.
+    # Look for a second clear leg before committing to the first in a tight spot.
+    for arc in usable:
+        switch = cusp if moving and moving != arc.direction else 0.0
+        for end, direction, travel_cost in _second_legs(arc, clearance, radius, reverse_weight, cusp):
+            total = travel_cost + switch + remaining(end, direction)
+            if total < best:
+                best, chosen = total, arc
+    return chosen
+
+
+def _second_legs(arc: Arc, clearance: PolarClearance, radius: float, reverse_weight: float,
+                 cusp: float) -> Iterator[tuple[Pose, int, float]]:
+    """Clear continuations in the original envelope, with their two-leg travel cost."""
+    first_weight = reverse_weight if arc.direction < 0 else 1.0
+    for length in (STEP, 3 * STEP, 6 * STEP):
+        if length > arc.travel + 1e-9:
+            break
+        start = pose_on_arc(arc.curvature, arc.direction * length)
+        for direction in (arc.direction, -arc.direction):
+            weight = reverse_weight if direction < 0 else 1.0
+            first_cost = first_weight * length + (0.0 if direction == arc.direction else cusp)
+            for curvature in (-1.0 / radius, 0.0, 1.0 / radius):
+                for steps, pose in _continue_arc(clearance, start, curvature, direction):
+                    yield pose, direction, first_cost + weight * steps * STEP
+
+
+def _continue_arc(clearance: PolarClearance, start: Pose, curvature: float,
+                  direction: int) -> Iterator[tuple[int, Pose]]:
+    x, y, yaw = start
+    cos, sin = math.cos(yaw), math.sin(yaw)
+    for steps in range(1, 7):
+        dx, dy, dyaw = pose_on_arc(curvature, direction * steps * STEP)
+        end = (x + cos * dx - sin * dy, y + sin * dx + cos * dy, yaw + dyaw)
+        if not clearance.allows(end[0], end[1]):
+            break
+        yield steps, end
 
 
 def moving_direction(shared_memory: SharedMemory | None) -> int:
     """The direction of the latest applied command: 1 forward, -1 reverse, 0 stopped or unknown."""
     applications = read_control_applications(shared_memory)
-    if not applications or applications[-1].control is None:
+    if not applications:
         return 0
     throttle = applications[-1].control.throttle
     return 1 if throttle > 0 else -1 if throttle < 0 else 0
@@ -287,22 +383,49 @@ def drive_toward(contract: SpatialContract, goal: tuple[float, float], driving: 
     point = body_point(fix, *goal)
     facing = None if heading is None else math.remainder(heading - fix.heading, math.tau)
     radius = kinematics.turn_radius
+    z_score = NormalDist().inv_cdf(1.0 - eps)
     sampled = arcs(kinematics, contract.envelope, horizon=driving.horizon, count=driving.count,
-                   z_score=NormalDist().inv_cdf(1.0 - eps), reverse=True, margin=MARGIN)
+                   z_score=z_score, reverse=True, margin=MARGIN)
     arc = best_arc(sampled, point, facing, radius=radius, min_travel=MIN_TRAVEL,
-                   reverse_weight=driving.reverse_weight, moving=moving, cusp=driving.cusp)
+                   reverse_weight=driving.reverse_weight, moving=moving, cusp=driving.cusp,
+                   clearance=PolarClearance.from_envelope(contract.envelope, z_score, MARGIN),
+                   position_tolerance=driving.position_tolerance, heading_tolerance=driving.heading_tolerance)
     if arc is None:
         return None
     remaining = to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight)
-    throttle = (max(driving.min_throttle, min(driving.cruise, driving.cruise * remaining / driving.slow_within))
-                if arc.direction > 0 else REVERSE_THROTTLE)
+    cruise = driving.cruise if arc.direction > 0 else driving.reverse_cruise
+    throttle = min(cruise, max(driving.min_throttle, cruise * remaining / driving.slow_within))
     return command(arc, kinematics, throttle)
 
 
 def command(arc: Arc, kinematics: Kinematics, throttle: float) -> ProposedVehicleCommand:
     """Steering and throttle that drive ``arc``; steering -1 is full left."""
-    full_lock = kinematics.yaw_rate_left if arc.curvature >= 0 else kinematics.yaw_rate_right
-    steering = -arc.curvature / full_lock + kinematics.trim
-    return ProposedVehicleCommand(
-        steering=max(-1.0, min(1.0, steering)), throttle=arc.direction * abs(throttle),
-    )
+    return ProposedVehicleCommand(steering=steering_for_curvature(arc.curvature, kinematics),
+                                  throttle=arc.direction * abs(throttle))
+
+
+def steering_for_curvature(curvature: float, kinematics: Kinematics) -> float:
+    """Invert the calibrated samples in harness steering order, including any measured trim."""
+    curve = kinematics.steering_curve
+    if len(curve) >= 2:
+        index = bisect_left(curve, -curvature, key=lambda yaw: -yaw)
+        upper = max(1, min(len(curve) - 1, index))
+        left, right = curve[upper - 1], curve[upper]
+        fraction = (left - curvature) / (left - right) if left != right else 0.0
+        steering = -1.0 + 2.0 * (upper - 1 + fraction) / (len(curve) - 1)
+    else:
+        full_lock = kinematics.yaw_rate_left if curvature >= 0 else kinematics.yaw_rate_right
+        steering = -curvature / full_lock + kinematics.trim
+    return max(-1.0, min(1.0, steering))
+
+
+def steering_curvature(steering: float, kinematics: Kinematics) -> float:
+    """Roll out the same calibrated response used to select the steering command."""
+    curve = kinematics.steering_curve
+    if len(curve) >= 2:
+        index = (max(-1.0, min(1.0, steering)) + 1.0) * (len(curve) - 1) / 2.0
+        lower = min(int(index), len(curve) - 2)
+        fraction = index - lower
+        return curve[lower] + fraction * (curve[lower + 1] - curve[lower])
+    offset = steering - kinematics.trim
+    return -offset * (kinematics.yaw_rate_left if offset <= 0 else kinematics.yaw_rate_right)

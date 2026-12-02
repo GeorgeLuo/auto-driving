@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
 import cv2
@@ -51,25 +52,28 @@ VIEW_RANGE = 3.0  # action-seconds the oracle camera maps
 PLACE_SPACING = 0.3  # action-seconds between breadcrumb places
 CAPTURE_RADIUS = 1.0  # action-seconds around place 0 where the origin fix is a registration
 ENVELOPE_BEARINGS = 72
+STEERING_SAMPLES = 101
 SIGMA = 0.01  # action-seconds of clearance uncertainty
 MIN_FRONTIER_CELLS = 6
-FRONTIER_MATCH = 0.75  # metres: a frontier keeps its identity while its target moves less
+FRONTIER_MATCH = 0.4  # metres: a frontier keeps its identity while its edge moves less
 FACING_RADIUS = 0.5  # metres around a frontier's edge whose unseen cells set its facing
 NATS_PER_CELL = math.log(2.0)  # an unseen cell is an even bet between free and occupied
 SURVEY_RADIUS = 1.0  # action-seconds around a place its survey covers
 SURVEY_SECTORS = 8
 UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
 THIN = 0.12  # metres: obstacles thinner than this are thin hazards
-ANCHOR_MARGIN = 0.08  # metres a place's straight drive to a frontier keeps clear of anything not standable
-STANDOFFS = (0.25, 0.15, 0.08, 0.0)  # action-seconds a frontier's point may stand back from its edge, tried in order
-PROGRESS_WINDOW = 60  # ticks
+STANDOFFS = (0.0, 0.15, 0.3)  # candidate distances from the edge, in action-seconds
+PROGRESS_WINDOW = 25  # ticks
 STUCK_COMMANDED = 0.5  # action-seconds commanded over the window before progress is judged
 STUCK_RATIO = 0.15  # net displacement below this share of the commanded travel suggests being stuck
+VIEW_CACHE_SIZE = 512
+FOOTPRINT_SUPPORT_CELLS = 2
 
 
 @dataclass
 class SlamState:
     observed: np.ndarray
+    inferred_clear: np.ndarray
     places: list[tuple[str, float, float, float]] = field(default_factory=list)  # id, world x, z, heading
     surveys: dict[str, tuple[float, ...]] = field(default_factory=dict)
     portals: dict[tuple[str, str], int] = field(default_factory=dict)  # traversals
@@ -80,6 +84,7 @@ class SlamState:
     failed: dict[str, int] = field(default_factory=dict)
     blacklist: dict[str, int] = field(default_factory=dict)
     handled_episodes: set[tuple[str, str]] = field(default_factory=set)
+    view_rays: dict[tuple[tuple[int, int], float], np.ndarray] = field(default_factory=dict)
 
 
 class OracleSlam:
@@ -90,7 +95,6 @@ class OracleSlam:
         self.trajectory = trajectory
         self.grid = g.floor_grid(scene)
         self.occluders = g.rasterize(scene, self.grid, colliding_only=False)
-        self.colliders = g.rasterize(scene, self.grid, colliding_only=True)
         self.edges = g.inside_edges(self.grid, scene.radius)
         self.thin = self._thin_cells()
         self.centres = self.grid.centres()
@@ -98,17 +102,18 @@ class OracleSlam:
     def update(self, state, inputs: UnderstandingInputs, *, calibration, contacts, clearance):
         pose = self.trajectory.latest.pose
         if state is None:
-            state = SlamState(np.full(self.grid.shape, g.UNKNOWN, np.int8))
+            state = SlamState(np.full(self.grid.shape, g.UNKNOWN, np.int8), np.zeros(self.grid.shape, bool))
         self._observe(state, pose)
         self._apply_recovery(state, inputs)
-        standable, maybe = self._footprint(state.observed)
-        self._anchor_places(state, pose)
+        supported = np.where((state.observed == g.UNKNOWN) & state.inferred_clear, g.FREE, state.observed)
+        standable, maybe = self._footprint(supported)
+        self._anchor_places(state, pose, standable)
         distance = g.wavefront(standable, self._seed(standable, pose))
         space = cv2.distanceTransform((state.observed != g.OCCUPIED).astype(np.uint8), cv2.DIST_L2, 5)
         graph = PlaceGraph(
             places=tuple(self._place(state, entry) for entry in state.places),
             portals=tuple(self._portal(state, space, pair, count) for pair, count in state.portals.items()),
-            frontiers=self._frontiers(state, standable, maybe, distance, pose),
+            frontiers=self._frontiers(state, standable, maybe, distance, pose, supported=supported),
             current_place=state.current, last_safe_place=state.current, accepted_closures=state.closures,
         )
         x, z, heading = self.trajectory.relative(pose)
@@ -116,19 +121,25 @@ class OracleSlam:
             x, z, heading, (0.0,) * 9,
             source="ray_registration" if math.hypot(x, z) <= CAPTURE_RADIUS else "graph", age=0, valid=True,
         )
-        envelope = self._envelope(state.observed, pose)
+        envelope = self._envelope(supported, pose)
         return state, SlamEstimate(graph=graph, envelope=envelope, origin_fix=fix, needs=(), aperture_limited=False)
 
     # Observation ---------------------------------------------------------------
 
     def _observe(self, state: SlamState, pose: SimPose) -> None:
         scene = self.trajectory.scene
-        floor, walls = g.visible(scene, self.grid, self.occluders, pose, VIEW_RANGE * scene.full_speed)
+        floor, walls = g.visible(scene, self.grid, self.occluders, pose, VIEW_RANGE * scene.full_speed,
+                                 clear_prefix=state.inferred_clear)
+        # Bridge discretization holes between the floor rays and the footprint
+        # of poses already occupied. Keep this inference separate from camera
+        # observations and let every occupied observation override it.
+        support = scene.radius + FOOTPRINT_SUPPORT_CELLS * self.grid.resolution
+        state.inferred_clear |= self._near(pose, support)
         observed = state.observed
+        if (walls & (observed != g.OCCUPIED)).any():
+            state.view_rays.clear()
         observed[floor & (observed != g.OCCUPIED)] = g.FREE
         observed[walls] = g.OCCUPIED  # boundary walls do not collide but still bound the floor
-        body = self._near(pose, scene.radius + 2 * self.grid.resolution)
-        observed[body & ~self.colliders] = g.FREE
 
     def _footprint(self, observed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Cells where the disk is known to fit, and cells where it might once more is seen."""
@@ -150,7 +161,7 @@ class OracleSlam:
 
     # Tier 1 --------------------------------------------------------------------
 
-    def _anchor_places(self, state: SlamState, pose: SimPose) -> None:
+    def _anchor_places(self, state: SlamState, pose: SimPose, standable: np.ndarray) -> None:
         scene = self.trajectory.scene
         if not state.places:
             origin = self.trajectory.origin
@@ -162,9 +173,14 @@ class OracleSlam:
             state.places.append((place_id, pose.x, pose.z, pose.heading))
             self._link(state, state.current, place_id)
             state.current = place_id
-        elif state.places[nearest][0] != state.current:
-            pair = tuple(sorted((state.current, state.places[nearest][0])))
+        elif state.places[nearest][0] != state.current and g.segment_clear(
+            standable, self.grid, (pose.x, pose.z), state.places[nearest][1:3],
+        ):
+            current = next(entry for entry in state.places if entry[0] == state.current)
+            pair = tuple(sorted((current[0], state.places[nearest][0])))
             if pair not in state.portals:
+                if not g.segment_clear(standable, self.grid, current[1:3], state.places[nearest][1:3]):
+                    return
                 state.closures += 1
             self._link(state, state.current, state.places[nearest][0])
             state.current = state.places[nearest][0]
@@ -204,27 +220,20 @@ class OracleSlam:
         bearing = wrap(a[3] - math.atan2(b[2] - a[2], b[1] - a[1]))
         return Portal(
             f"portal:{pair[0]}:{pair[1]}", pair, width / scene.turn_radius, 0.0, bearing, 1.0, traversals, 0, 0,
-            blocked_belief=1.0 / (2.0 + traversals), blacklist_until=0,
+            blocked_belief=0.0, blacklist_until=0,
         )
 
     def _frontiers(self, state: SlamState, standable: np.ndarray, maybe: np.ndarray, distance: np.ndarray,
-                   pose: SimPose) -> tuple[Frontier, ...]:
+                   pose: SimPose, *, supported: np.ndarray) -> tuple[Frontier, ...]:
         """Standable cells bordering ones the disk might reach once seen, grouped and tracked by identity.
 
-        A frontier's edge cell is its reachable cell nearest the middle of its
-        edge, so it stays put while the body moves, and it faces the unseen cells
-        around that cell. Along a shadow cast by a doorway's jamb, the middle of
-        the edge lies inside the room, where the camera can see behind the wall.
-        Its point stands back from the edge where a place can drive to it
-        straight (``_viewpoint``). Its reach is the path to the point plus the
-        turn at minimum radius that facing takes. Its gain is the entropy of the
-        unseen regions it opens onto.
+        The middle of the edge gives the cluster a stable identity. Viewpoints
+        sample along that edge and stand back where the camera can see past it.
+        Reach includes the path to the viewpoint and the turn to face it.
         """
         scene = self.trajectory.scene
         edge = standable & g.within_radius(maybe, 1.5 * self.grid.resolution)
-        unknown = state.observed == g.UNKNOWN
-        regions = self._unknown_regions(unknown)
-        roomy = standable & ~g.within_radius(~standable, ANCHOR_MARGIN)
+        unknown = supported == g.UNKNOWN
         found: list[tuple[str, float, float]] = []
         frontiers = []
         unmatched = list(state.frontiers)
@@ -241,8 +250,9 @@ class OracleSlam:
             failures = state.failed.get(frontier_id, 0)
             status = ("unreachable" if not reachable.any() else
                       "unresolved" if failures >= UNRESOLVED_AFTER else "open")
-            facing = self._facing(unknown, cell, pose)
-            point, anchor = self._viewpoint(state, roomy, distance, cell, facing)
+            point, anchor, facing, gain = self._viewpoint(
+                state, cell, cells, pose, standable=standable, unknown=unknown, distance=distance,
+            )
             px, pz = self.grid.centre(*point)
             path = float(distance[point]) if np.isfinite(distance[point]) else float(reach[index])
             approach = pose.heading if path <= scene.turn_radius else math.atan2(pz - pose.z, px - pose.x)
@@ -250,28 +260,12 @@ class OracleSlam:
             x, z, _ = relative_pose(self.trajectory.origin, SimPose(0, px, pz, 0.0), scene.full_speed)
             frontiers.append(Frontier(
                 frontier_id, anchor, x, z,
-                wrap(self.trajectory.origin.heading - facing), "open_sector", self._gain(regions, cells),
+                wrap(self.trajectory.origin.heading - facing), "open_sector", gain,
                 scene.action_seconds(path + turn) if reachable.any() else math.inf, 0.0, status, failures,
                 state.blacklist.get(frontier_id, 0),
             ))
         state.frontiers = found
         return tuple(frontiers)
-
-    def _unknown_regions(self, unknown: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Each cell's nearby unseen region, by label, and every region's size in cells."""
-        _, labels, stats, _ = cv2.connectedComponentsWithStats(unknown.astype(np.uint8), connectivity=8)
-        cells = math.ceil((self.trajectory.scene.radius + 2 * self.grid.resolution) / self.grid.resolution)
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * cells + 1, 2 * cells + 1))
-        nearby = cv2.dilate(labels.astype(np.uint16), kernel)
-        sizes = stats[:, cv2.CC_STAT_AREA].copy()
-        sizes[0] = 0  # label 0 is everything already seen
-        return nearby, sizes
-
-    @staticmethod
-    def _gain(regions: tuple[np.ndarray, np.ndarray], cells: np.ndarray) -> float:
-        nearby, sizes = regions
-        labels = np.unique(nearby[cells[:, 0], cells[:, 1]])
-        return NATS_PER_CELL * float(sizes[labels].sum())
 
     def _facing(self, unknown: np.ndarray, cell: tuple[int, int], pose: SimPose) -> float:
         """The world heading from ``cell`` toward the unseen cells around it."""
@@ -293,33 +287,58 @@ class OracleSlam:
         state.next_frontier += 1
         return f"frontier-{state.next_frontier - 1}"
 
-    def _viewpoint(self, state: SlamState, roomy: np.ndarray, distance: np.ndarray, cell: tuple[int, int],
-                   facing: float) -> tuple[tuple[int, int], str]:
-        """Where to stand for a frontier, and the place a straight drive there starts from.
-
-        A frontier's edge lies on the shadow of whatever hid the space beyond,
-        so the straight line that saw it grazes that obstacle. Standing back from
-        the edge against the facing moves the point into the seen side, where a
-        place's straight drive to it clears the obstacle. The largest standoff a
-        place can reach straight wins; with none, the edge itself and the current
-        place.
-        """
+    def _viewpoint(self, state: SlamState, middle: tuple[int, int], cells: np.ndarray, pose: SimPose, *,
+                   standable: np.ndarray, unknown: np.ndarray, distance: np.ndarray,
+                   ) -> tuple[tuple[int, int], str, float, float]:
+        """Choose a view of the edge that pays for its approach with new information."""
         scene = self.trajectory.scene
-        wx, wz = self.grid.centre(*cell)
-        ordered = sorted(state.places, key=lambda entry: math.hypot(entry[1] - wx, entry[2] - wz))
-        for standoff in STANDOFFS:
-            back = standoff * scene.full_speed
-            i, j, inside = self.grid.cells(np.array([wx - back * math.cos(facing)]),
-                                           np.array([wz - back * math.sin(facing)]))
-            point = (int(i[0]), int(j[0]))
-            if not inside[0] or not roomy[point] or not np.isfinite(distance[point]):
+        best = (middle, state.current, self._facing(unknown, middle, pose), 0.0)
+        best_score = -1.0
+        for point, facing in self._viewpoint_candidates(middle, cells, pose, unknown):
+            if not np.isfinite(distance[point]):
                 continue
             px, pz = self.grid.centre(*point)
-            anchor = next((entry[0] for entry in ordered
-                           if g.segment_clear(roomy, self.grid, (entry[1], entry[2]), (px, pz))), None)
-            if anchor is not None:
-                return point, anchor
-        return cell, state.current
+            places = sorted(state.places, key=lambda entry: math.hypot(entry[1] - px, entry[2] - pz))
+            anchor = next((entry[0] for entry in places
+                           if g.segment_clear(standable, self.grid, entry[1:3], (px, pz))), None)
+            if anchor is None:
+                continue
+            gain = self._view_gain(state, unknown, point, facing)
+            turn = scene.turn_radius * abs(wrap(facing - pose.heading))
+            score = gain / (scene.turn_radius + float(distance[point]) + turn)
+            if score > best_score:
+                best_score, best = score, (point, anchor, facing, gain)
+        return best
+
+    def _viewpoint_candidates(self, middle: tuple[int, int], cells: np.ndarray, pose: SimPose,
+                              unknown: np.ndarray) -> Iterator[tuple[tuple[int, int], float]]:
+        """Sample on the long axis of the edge and at standoffs from each sample."""
+        scene = self.trajectory.scene
+        major = int(np.argmax(np.ptp(cells, axis=0)))
+        ordered = cells[np.argsort(cells[:, major], kind="stable")]
+        first, last = ordered[len(ordered) // 4], ordered[3 * len(ordered) // 4]
+        edges = dict.fromkeys((middle, (int(first[0]), int(first[1])), (int(last[0]), int(last[1]))))
+        for edge in edges:
+            wx, wz = self.grid.centre(*edge)
+            facing = self._facing(unknown, edge, pose)
+            for standoff in STANDOFFS:
+                back = standoff * scene.full_speed
+                point = self.grid.cell(wx - back * math.cos(facing), wz - back * math.sin(facing))
+                yield point, facing
+
+    def _view_gain(self, state: SlamState, unknown: np.ndarray, point: tuple[int, int], facing: float) -> float:
+        """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles."""
+        key = point, facing
+        rays = state.view_rays.get(key)
+        if rays is None:
+            px, pz = self.grid.centre(*point)
+            floor, _ = g.visible(self.trajectory.scene, self.grid, state.observed == g.OCCUPIED,
+                                 SimPose(0, px, pz, facing), VIEW_RANGE * self.trajectory.scene.full_speed)
+            rays = np.flatnonzero(floor)
+            if len(state.view_rays) >= VIEW_CACHE_SIZE:
+                del state.view_rays[next(iter(state.view_rays))]
+            state.view_rays[key] = rays
+        return NATS_PER_CELL * int(unknown.ravel()[rays].sum())
 
     def _apply_recovery(self, state: SlamState, inputs: UnderstandingInputs) -> None:
         """A failed approach strategy reported on the previous tick counts against its target."""
@@ -341,14 +360,18 @@ class OracleSlam:
         scene = self.trajectory.scene
         reach = VIEW_RANGE * scene.full_speed
         radius = scene.radius + self.grid.resolution / 2
+        # Native contact expands a box along both local axes. The diagonal
+        # bounds that expansion at a corner, regardless of the box's angle.
+        obstacle_radius = math.sqrt(2) * scene.radius + self.grid.resolution * math.sqrt(0.5)
         bearings = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)
         headings = pose.heading - bearings
         directions = np.stack((np.cos(headings), np.sin(headings)), axis=1)
         normals = np.stack((-np.sin(headings), np.cos(headings)), axis=1)
-        nearby = self._near(pose, reach + radius)
+        nearby = self._near(pose, reach + obstacle_radius)
         occupied = observed == g.OCCUPIED
         boundary = (observed == g.UNKNOWN) & g.within_radius(observed == g.FREE, 1.5 * self.grid.resolution)
-        to_obstacle, nearest = self._travel(np.argwhere(occupied & nearby), pose, directions, normals, radius, reach)
+        to_obstacle, nearest = self._travel(np.argwhere(occupied & nearby), pose, directions, normals,
+                                            obstacle_radius, reach)
         to_unknown, _ = self._travel(np.argwhere(boundary & nearby), pose, directions, normals, radius, reach)
         to_unknown = np.minimum(to_unknown, self._to_edge(pose, directions, scene.radius, reach))
         tau = np.minimum(to_obstacle, to_unknown)
@@ -411,7 +434,10 @@ class OracleCalibration:
         self.calibration = Calibration(
             optics=Optics(focal=240.0 / math.tan(scene.vertical_fov / 2), distortion=scene.barrel_distortion,
                           pitch=scene.camera_pitch, roll=0.0, covariance=(0.0,) * 16, epoch=1),
-            kinematics=Kinematics(1.0, 1.0, 1.0 / turn_radius, 1.0 / turn_radius, 0.0, lag, 1.0, turn_radius),
+            kinematics=Kinematics(
+                1.0, 1.0, scene.curvature(-1.0), -scene.curvature(1.0), 0.0, lag, 1.0, turn_radius,
+                steering_curve=tuple(scene.curvature(float(s)) for s in np.linspace(-1.0, 1.0, STEERING_SAMPLES)),
+            ),
             cold_optics=False, unexcited_axes=(), needs=(),
         )
 
@@ -425,7 +451,7 @@ class ContactState:
     events: int = 0
     contacts: int = 0
     travelled: float = 0.0  # action-seconds
-    window: deque = field(default_factory=lambda: deque(maxlen=PROGRESS_WINDOW))  # (commanded, pose after)
+    window: deque = field(default_factory=lambda: deque(maxlen=PROGRESS_WINDOW))  # (commanded, pose before)
 
 
 class OracleContacts:
@@ -441,7 +467,7 @@ class OracleContacts:
         commanded = sum(abs(frame.throttle) for frame in fresh) / scene.fps
         state.travelled += sum(scene.action_seconds(math.hypot(b.pose.x - a.pose.x, b.pose.z - a.pose.z))
                                for a, b in zip(frames[state.next_frame - 1:], fresh, strict=False))
-        state.window.append((commanded, frames[-1].pose))
+        state.window.append((commanded, frames[state.next_frame - 1].pose))
         events = []
         for index, frame in enumerate(fresh, start=state.next_frame):
             if frame.contact and not frames[index - 1].contact:
@@ -450,11 +476,14 @@ class OracleContacts:
                 events.append(self._event(state.events, frame, inputs))
         state.next_frame = len(frames)
         window_commanded = sum(item[0] for item in state.window)
-        start = state.window[0][1] if len(state.window) == state.window.maxlen else self.trajectory.origin
+        start = state.window[0][1]
         end = frames[-1].pose
         achieved = scene.action_seconds(math.hypot(end.x - start.x, end.z - start.z))
+        # A multi-point turn can change heading while hardly moving the centre.
+        yaw = scene.action_seconds(scene.turn_radius) * abs(wrap(end.heading - start.heading))
         progress = Progress(PROGRESS_WINDOW, window_commanded, achieved,
-                            stuck_suspected=window_commanded >= STUCK_COMMANDED and achieved < STUCK_RATIO * window_commanded)
+                            stuck_suspected=window_commanded >= STUCK_COMMANDED
+                            and max(achieved, yaw) < STUCK_RATIO * window_commanded)
         rate = state.contacts / max(state.travelled, 1e-6)
         risk = RiskBudget(rate, 0.0, rate, rate_budget=0.02, eps_explore=0.02, probe_allowance=0.25)
         return state, Contacts(tuple(events), progress, risk, freeze_until=inputs.frame_index)

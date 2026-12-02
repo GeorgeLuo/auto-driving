@@ -11,7 +11,10 @@ from __future__ import annotations
 import heapq
 import math
 
-from implementations.decision_cycle.memory.shared.spatial_contract.values import PlaceGraph, Portal
+from implementations.decision_cycle.memory.shared.spatial_contract.values import PlaceGraph, Portal, SpatialContract
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import MARGIN, body_point, lower_bound
+
+WAYPOINT_REACHED = 0.15  # action-seconds
 
 
 def edge_cost(portal: Portal, length: float, *, beta_sigma: float, beta_p: float, beta_b: float) -> float:
@@ -53,4 +56,27 @@ def route(graph: PlaceGraph, start: str, goal: str, *, beta_sigma: float = 1.0, 
                 best[neighbour] = total
                 previous[neighbour] = place
                 heapq.heappush(queue, (total, neighbour))
+    return None
+
+
+def route_waypoint(contract: SpatialContract, goal: str, z_score: float) -> tuple[tuple[float, float], str] | None:
+    """Skip intermediate portals only when there is verified clearance to do so."""
+    graph, fix = contract.graph, contract.origin_fix
+    if fix is None or graph.current_place is None:
+        return None
+    places = {place.place_id: place for place in graph.places}
+    path = route(graph, graph.current_place, goal) or []
+    upcoming = []
+    for place_id in path[1:]:
+        place = places[place_id]
+        point = body_point(fix, place.x, place.z)
+        distance = math.hypot(*point)
+        if distance > WAYPOINT_REACHED:
+            upcoming.append((place, point, distance))
+    for place, point, distance in reversed(upcoming):
+        if lower_bound(contract.envelope, math.atan2(point[1], point[0]), z_score) >= distance + MARGIN:
+            return (place.x, place.z), place.place_id
+    if upcoming:
+        place = upcoming[0][0]
+        return (place.x, place.z), place.place_id
     return None

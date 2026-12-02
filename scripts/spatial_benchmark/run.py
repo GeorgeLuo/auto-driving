@@ -35,6 +35,7 @@ from implementations.decision_cycle.memory.plugins.embodiment_calibration.plugin
 from implementations.decision_cycle.memory.plugins.seam_contract.plugin import SeamContract
 from implementations.decision_cycle.memory.plugins.topometric_slam.plugin import TopometricSlam
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
+from implementations.decision_cycle.memory.shared.spatial_understanding.hosting import HostedState
 from implementations.decision_cycle.plan.plugins.risk_filter.plugin import RiskFilter
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import FrontierExplorer
@@ -43,7 +44,8 @@ from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import M
 from implementations.decision_cycle.proposal.plugins.recovery.plugin import Recovery
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from scripts.spatial_benchmark.evaluation import CRITERIA, DecisionSample, Layout, legacy_grade, spec_grade
-from scripts.spatial_benchmark.oracle import OracleCalibration, OracleClearanceScale, OracleContacts, OracleSlam
+from scripts.spatial_benchmark.oracle import OracleCalibration, OracleClearanceScale, OracleContacts, OracleSlam, SlamState
+from scripts.spatial_benchmark.render import render
 from scripts.spatial_benchmark.simulator import SIMULATOR_DIR, LockstepSimulator
 from scripts.spatial_benchmark.truth import Scene, Trajectory
 
@@ -79,14 +81,14 @@ def seeded_spawn(spawn: dict[str, float], seed: int) -> dict[str, float]:
             "headingRadians": spawn["headingRadians"] + radians(rng.uniform(-25.0, 25.0))}
 
 
-def build_cycle(trajectory: Trajectory) -> DecisionCycle:
+def build_cycle(trajectory: Trajectory, *, slam: OracleSlam | None = None) -> DecisionCycle:
     """Production hosts carrying oracle providers, then the production strategy."""
     return DecisionCycle(DecisionSteps(
         observation=ObservationRunner.from_plugins({"perception_summary": PerceptionSummary()}),
         memory=MemoryRunner.from_plugins({
             "contact_monitor": ContactMonitor(provider=OracleContacts(trajectory)),
             "embodiment_calibration": EmbodimentCalibration(provider=OracleCalibration(trajectory)),
-            "topometric_slam": TopometricSlam(provider=OracleSlam(trajectory)),
+            "topometric_slam": TopometricSlam(provider=slam if slam is not None else OracleSlam(trajectory)),
             "clearance_conformal": ClearanceConformal(provider=OracleClearanceScale()),
             "seam_contract": SeamContract(),
         }),
@@ -126,7 +128,8 @@ def require_no_plugin_error(cycle: DecisionCycle, result: DecisionCycleResult,
             raise PluginError(f"proposal/{candidate.plugin_id}: {candidate.reason}")
 
 
-def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path) -> dict[str, Any]:
+def _load_trial(trial: Trial) -> tuple[dict[str, Any], Layout | None]:
+    """Resolve the suite's spawn and validate it before starting any decisions."""
     document = json.loads((MAPS_DIR / f"{trial.map_name}.json").read_text(encoding="utf-8"))
     sidecar = MAPS_DIR / f"{trial.map_name}.areas.json"
     layout = Layout.load(sidecar) if sidecar.is_file() else None
@@ -135,9 +138,15 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path) -> dict[str, 
     spawn = (document["spawn"]["x"], document["spawn"]["z"])
     if layout is not None and layout.area_at(spawn) != layout.start_area:
         raise ValueError(f"seed {trial.seed} of {trial.map_name} did not spawn in {layout.start_area}")
+    return document, layout
+
+
+def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_every: int | None = None) -> dict[str, Any]:
+    document, layout = _load_trial(trial)
     scene = Scene.from_map(document)
     trajectory = Trajectory(scene, sim.load(document))
-    cycle = build_cycle(trajectory)
+    slam = OracleSlam(trajectory)
+    cycle = build_cycle(trajectory, slam=slam)
     shared: dict[str, object] = {}
     applications: deque[ControlApplication] = deque(maxlen=APPLICATION_WINDOW)
     samples = [DecisionSample(0, 0, trajectory.origin, 0.0, 0.0, None, None, None, False)]
@@ -158,15 +167,20 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path) -> dict[str, 
             applications.append(ControlApplication(context.frame_id, "autonomy", True, "applied", control,
                                                    delivered_at_ms=stamp + round(1000 / scene.fps)))
             contact = False
+            first_frame = len(trajectory.frames)
             for _ in range(FRAMES_PER_DECISION):
                 contact |= trajectory.record(sim.step(), control.throttle, control.steering).contact
             sample = _sample(decision, sim.frame, trajectory, control, shared, contact)
             samples.append(sample)
-            trace.write(json.dumps(_trace_line(sample, shared)) + "\n")
+            line = _trace_line(sample, shared)
+            line["plan_reason"] = None if result.plan is None else result.plan.reason
+            trace.write(json.dumps(line) + "\n")
+            if render_every is not None and decision % render_every == 0:
+                _render(out_dir / f"decision-{decision:05d}.png", slam, shared, samples)
             if sample.phase == "stuck_reported":
                 termination = "stuck_reported"
                 break
-            stopped = stopped + 1 if sample.phase == "stop" and control.throttle == 0 else 0
+            stopped = _stop_count(stopped, sample, trajectory, first_frame)
             if stopped >= CRITERIA.stop_decisions:
                 termination = "stopped"
                 break
@@ -178,6 +192,8 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path) -> dict[str, 
                 if decision - last_new_room >= trial.stall_no_new_room and len(rooms) < len(layout.areas) - 1:
                     termination = "stalled"
                     break
+    if render_every is not None:
+        _render(out_dir / "final.png", slam, shared, samples)
     contract = SEAM.read(shared)
     open_frontiers = 0 if contract is None else sum(1 for item in contract.graph.frontiers if item.status == "open")
     summary = {
@@ -188,6 +204,24 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path) -> dict[str, 
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
+
+
+def _stop_count(count: int, sample: DecisionSample, trajectory: Trajectory, first_frame: int) -> int:
+    if sample.phase != "stop" or sample.throttle != 0.0:
+        return 0
+    before = trajectory.frames[first_frame - 1].pose
+    for frame in trajectory.frames[first_frame:]:
+        if (frame.pose.x, frame.pose.z, frame.pose.heading) != (before.x, before.z, before.heading):
+            return 0
+    return count + 1
+
+
+def _render(path: Path, slam: OracleSlam, shared: dict[str, object], samples: list[DecisionSample]) -> None:
+    contract = SEAM.read(shared)
+    held = shared.get("memory.topometric_slam.state")
+    if contract is not None and isinstance(held, HostedState) and isinstance(held.provider_state, SlamState):
+        render(path, grid=slam.grid, observed=held.provider_state.observed, obstacles=slam.occluders,
+               trajectory=slam.trajectory, samples=samples, graph=contract.graph)
 
 
 def _sample(decision: int, frame: int, trajectory: Trajectory, control: AutonomyControl,
@@ -203,11 +237,18 @@ def _sample(decision: int, frame: int, trajectory: Trajectory, control: Autonomy
 def _trace_line(sample: DecisionSample, shared: dict[str, object]) -> dict[str, Any]:
     contract = SEAM.read(shared)
     graph = None if contract is None else contract.graph
+    frontier = None if graph is None or sample.target is None else next(
+        (item for item in graph.frontiers if item.frontier_id == sample.target), None,
+    )
     return {
         "decision": sample.decision, "frame": sample.frame,
         "pose": {"x": round(sample.pose.x, 4), "z": round(sample.pose.z, 4), "heading": round(sample.pose.heading, 4)},
         "throttle": round(sample.throttle, 3), "steering": round(sample.steering, 3), "phase": sample.phase,
         "target": sample.target, "verdict": sample.verdict, "contact": sample.contact,
+        "target_view": None if frontier is None else {
+            "x": round(frontier.x, 4), "z": round(frontier.z, 4), "facing": round(frontier.facing, 4),
+            "anchor": frontier.anchor, "gain": round(frontier.expected_gain, 2), "reach": round(frontier.reach_cost, 4),
+        },
         "places": 0 if graph is None else len(graph.places),
         "frontiers_open": 0 if graph is None else sum(1 for item in graph.frontiers if item.status == "open"),
     }

@@ -27,7 +27,10 @@ def main() -> None:
     run.add_argument("--trial", action="append", default=[], help="a trial id; repeat to run several")
     run.add_argument("--sim-bin", help="automa-native-sim; defaults to $AUTOMA_NATIVE_SIM_BIN")
     run.add_argument("--out", type=Path, help="results folder")
+    run.add_argument("--render-every", type=int, metavar="N", help="write a debug PNG every N decisions and at the end")
     args = parser.parse_args()
+    if args.render_every is not None and args.render_every <= 0:
+        parser.error("--render-every must be positive")
     trials = [trial for trial in load_suite(args.suite) if not args.trial or trial.trial_id in args.trial]
     if not trials:
         parser.error("no trial matches")
@@ -36,7 +39,7 @@ def main() -> None:
     with launch(MAPS_DIR / f"{trials[0].map_name}.json", sim_bin=args.sim_bin) as sim:
         for trial in trials:
             started = time.perf_counter()
-            summary = run_trial(trial, sim, out / trial.trial_id)
+            summary = run_trial(trial, sim, out / trial.trial_id, render_every=args.render_every)
             summary["seconds"] = round(time.perf_counter() - started, 1)
             summaries.append(summary)
             spec = summary["spec"]

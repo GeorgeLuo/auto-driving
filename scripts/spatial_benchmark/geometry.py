@@ -127,44 +127,54 @@ def wavefront(free: np.ndarray, seed: tuple[int, int], resolution: float = RESOL
         reached = grown
 
 
-def cast(grid: FloorGrid, stops: np.ndarray, x: float, z: float, headings: np.ndarray,
-         max_range: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """March rays from (x, z) along world ``headings`` until a ``stops`` cell or the map edge.
-
-    Returns each ray's travelled distance, the sample distances, and per-sample
-    whether it lies before the stop.
-    """
+def _ray_cells(grid: FloorGrid, x: float, z: float, headings: np.ndarray,
+               max_range: float) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray]]:
     samples = np.arange(0.0, max_range + 1e-9, grid.resolution / 2)
     xs = x + np.cos(headings)[:, None] * samples[None, :]
     zs = z + np.sin(headings)[:, None] * samples[None, :]
-    i, j, inside = grid.cells(xs, zs)
+    return samples, grid.cells(xs, zs)
+
+
+def _first_stop(stops: np.ndarray, cells: tuple[np.ndarray, np.ndarray, np.ndarray]) -> np.ndarray:
+    i, j, inside = cells
     blocked = stops[i, j] | ~inside
-    first = np.where(blocked.any(axis=1), blocked.argmax(axis=1), samples.size)
+    return np.where(blocked.any(axis=1), blocked.argmax(axis=1), i.shape[1])
+
+
+def cast(grid: FloorGrid, stops: np.ndarray, x: float, z: float, headings: np.ndarray,
+         max_range: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """March rays until an obstacle or map edge, returning distances and the clear samples."""
+    samples, cells = _ray_cells(grid, x, z, headings, max_range)
+    first = _first_stop(stops, cells)
     before = np.arange(samples.size)[None, :] < first[:, None]
     travelled = np.where(first < samples.size, samples[np.minimum(first, samples.size - 1)], max_range)
     return travelled, samples, before
 
 
 def visible(scene: Scene, grid: FloorGrid, occluders: np.ndarray, pose: SimPose,
-            max_range: float) -> tuple[np.ndarray, np.ndarray]:
-    """Floor cells the camera sees from ``pose``, and the occluder cells it sees."""
+            max_range: float, *, clear_prefix: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Floor and obstacle cells in view, optionally recording empty space along their sightlines."""
     half = scene.horizontal_fov / 2
     bearings = np.linspace(-half, half, max(2, math.ceil(math.degrees(scene.horizontal_fov) * 2)))
-    headings = pose.heading - bearings  # counterclockwise bearings, clockwise world headings
-    _, samples, before = cast(grid, occluders, pose.x, pose.z, headings, max_range)
+    samples, cells = _ray_cells(grid, pose.x, pose.z, pose.heading - bearings, max_range)
+    i, j, inside = cells
+    first = _first_stop(occluders, cells)
+    before = np.arange(samples.size)[None, :] < first[:, None]
     near = scene.camera_height / math.tan(scene.camera_pitch + scene.vertical_fov / 2)
-    xs = pose.x + np.cos(headings)[:, None] * samples[None, :]
-    zs = pose.z + np.sin(headings)[:, None] * samples[None, :]
-    i, j, inside = grid.cells(xs, zs)
     seen = before & inside & (samples[None, :] >= near)
     floor = np.zeros(grid.shape, bool)
     floor[i[seen], j[seen]] = True
-    hit_index = np.clip(before.sum(axis=1), 0, samples.size - 1)
+    hit_index = np.minimum(first, samples.size - 1)
     rows = np.arange(bearings.size)
     hit_i, hit_j = i[rows, hit_index], j[rows, hit_index]
     hits = occluders[hit_i, hit_j] & inside[rows, hit_index]
     walls = np.zeros(grid.shape, bool)
     walls[hit_i[hits], hit_j[hits]] = True
+    if clear_prefix is not None:
+        # A sightline to a visible surface also certifies the space between
+        # the camera and that surface, even where it does not image the floor.
+        prefix = before & (seen.any(axis=1) | hits)[:, None] & (samples[None, :] < near)
+        clear_prefix[i[prefix], j[prefix]] = True
     return floor, walls
 
 

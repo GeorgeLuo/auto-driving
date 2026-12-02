@@ -45,7 +45,7 @@ class MissionFsm:
             return inactive(self.plugin_id, context, "no spatial contract yet")
         held = shared_memory.get(STATE_KEY)
         state = advance(held if isinstance(held, PhaseState) else PhaseState(), contract, FILTER.read(shared_memory),
-                        RECOVERY.read(shared_memory), self.config, context.frame_index)
+                        RECOVERY.read(shared_memory), self.config, tick=context.frame_index)
         shared_memory[STATE_KEY] = state
         homing = state.phase in ("home", "dock", "stop")
         exploring = state.phase in EXPLORING or (state.phase in ("recover", "safe_hold") and state.resume in EXPLORING)

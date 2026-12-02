@@ -38,7 +38,8 @@ class Scene:
     radius: float  # the vehicle's collision radius, metres
     speed_per_frame: float  # metres per frame at full throttle
     fps: int
-    turn_radius: float  # metres at full lock
+    wheelbase: float
+    max_steering_angle: float
     vertical_fov: float  # radians
     camera_height: float
     camera_pitch: float
@@ -58,7 +59,8 @@ class Scene:
             ),
             radius=float(vehicle["radius"]), speed_per_frame=float(vehicle["speedUnitsPerFrame"]),
             fps=int(document["fps"]),
-            turn_radius=float(vehicle["wheelbase"]) / math.tan(float(vehicle["maxSteeringAngleRadians"])),
+            wheelbase=float(vehicle["wheelbase"]),
+            max_steering_angle=float(vehicle["maxSteeringAngleRadians"]),
             vertical_fov=math.radians(float(camera["verticalFovDegrees"])),
             camera_height=float(camera["height"]), camera_pitch=float(camera["pitchDownRadians"]),
             barrel_distortion=float(camera["barrelDistortion"]),
@@ -68,6 +70,15 @@ class Scene:
     def full_speed(self) -> float:
         """Metres per second at full throttle: one action-second of travel."""
         return self.speed_per_frame * self.fps
+
+    @property
+    def turn_radius(self) -> float:
+        """Metres at full lock."""
+        return self.wheelbase / math.tan(self.max_steering_angle)
+
+    def curvature(self, steering: float) -> float:
+        """Counterclockwise yaw per action-second for a harness steering command."""
+        return -self.full_speed / self.wheelbase * math.tan(steering * self.max_steering_angle)
 
     def action_seconds(self, metres: float) -> float:
         return metres / self.full_speed

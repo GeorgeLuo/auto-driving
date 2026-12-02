@@ -25,7 +25,7 @@ from implementations.decision_cycle.memory.shared.spatial_contract.publication i
 from implementations.decision_cycle.memory.shared.spatial_contract.values import SpatialContract
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome, FilterStatus
-from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import STEP, clear_travel
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import STEP, clear_travel, steering_curvature
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
 
@@ -83,8 +83,7 @@ class RiskFilter:
         if abs(command.throttle) < 1e-9 or kinematics is None:
             return Verdict("feasible", command.throttle, None, "no motion")
         direction = 1 if command.throttle > 0 else -1
-        offset = command.steering - kinematics.trim
-        curvature = -offset * (kinematics.yaw_rate_left if offset <= 0 else kinematics.yaw_rate_right)
+        curvature = steering_curvature(command.steering, kinematics)
         reaction = kinematics.lag + self.horizon_s
         stopping = abs(command.throttle) * reaction
         bound, _ = clear_travel(contract.envelope, curvature, direction, length=max(stopping + STEP, 2 * STEP),

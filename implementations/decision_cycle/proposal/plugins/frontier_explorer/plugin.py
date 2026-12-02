@@ -27,10 +27,9 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
-from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import route
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import route_waypoint
 
-WAYPOINT_REACHED = 0.2  # action-seconds
-GAP_DEPTH = 0.5  # action-seconds of clearance a bearing needs to count as a way through
+GAP_DEPTH = 0.35  # action-seconds of clearance a bearing needs to count as a way through
 EDGE = 0.1  # action-seconds: an obstacle this close beyond a frontier's point does not hide it
 GAP_MARGIN = 0.15  # action-seconds kept short of the far side of a way through
 
@@ -73,16 +72,27 @@ def goal_for(contract: SpatialContract, frontier: Frontier,
     ahead = body_point(fix, frontier.x, frontier.z)
     distance = math.hypot(*ahead)
     if not occluded(contract.envelope, ahead, z_score, slack=EDGE):
+        aim = math.atan2(ahead[1], ahead[0]) + fix.heading
+        if distance > 0.4 and abs(math.remainder(frontier.facing - aim, math.tau)) > 0.75:
+            return view[0], None, "approach"
         return view
-    places = {place.place_id: place for place in graph.places}
-    for place_id in (route(graph, graph.current_place, frontier.anchor) or [])[1:]:
-        place = places[place_id]
-        if math.hypot(place.x - fix.x, place.z - fix.z) > WAYPOINT_REACHED:
-            return (place.x, place.z), None, place_id
-    gap = open_bearing(contract.envelope, ahead, z_score, depth=min(GAP_DEPTH, distance))
+    # A short clear ray can end on the near side of a wall. Look for a
+    # bearing that carries the body past it before committing to a detour.
+    gap = open_bearing(contract.envelope, ahead, z_score, depth=max(GAP_DEPTH, distance), inset=2)
+    if gap is not None and abs(math.remainder(gap[0] - math.atan2(ahead[1], ahead[0]), math.tau)) < 0.7:
+        return _gap_goal(fix.x, fix.z, fix.heading, gap, distance)
+    waypoint = route_waypoint(contract, frontier.anchor, z_score)
+    if waypoint is not None:
+        return waypoint[0], None, waypoint[1]
+    gap = open_bearing(contract.envelope, ahead, z_score, depth=min(GAP_DEPTH, distance), inset=1)
     if gap is None:
         return view
+    return _gap_goal(fix.x, fix.z, fix.heading, gap, distance)
+
+
+def _gap_goal(x: float, z: float, body_heading: float, gap: tuple[float, float],
+              distance: float) -> tuple[tuple[float, float], float, str]:
     bearing, clearance = gap
     reach = max(0.0, min(clearance - GAP_MARGIN, max(distance, GAP_DEPTH)))
-    heading = fix.heading + bearing
-    return (fix.x + reach * math.cos(heading), fix.z + reach * math.sin(heading)), heading, "gap"
+    heading = body_heading + bearing
+    return (x + reach * math.cos(heading), z + reach * math.sin(heading)), heading, "gap"

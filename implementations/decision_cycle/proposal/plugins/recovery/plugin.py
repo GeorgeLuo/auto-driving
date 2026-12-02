@@ -15,15 +15,22 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from statistics import NormalDist
 
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import SpatialContract
+from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
+    MARGIN,
     Driving,
+    arcs,
+    command,
     drive_toward,
     lower_bound,
+    moving_direction,
+    steering_for_curvature,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
@@ -51,13 +58,14 @@ class Episode:
     tried: frozenset[tuple[int, int]]
     attempts: int
     contact_bearing: float | None
+    retreat: int
     status: str = "running"
 
 
 class Recovery:
     plugin_id = "recovery"
 
-    def __init__(self, *, back_off_tau: float = 0.3, t_bl_ticks: int = 60, n_sectors: int = 8, n_max: int = 6,
+    def __init__(self, *, back_off_tau: float = 0.2, t_bl_ticks: int = 60, n_sectors: int = 8, n_max: int = 6,
                  t_rec_max_ticks: int = 150, rung_ticks: int = 36, creep: float = 0.3) -> None:
         self.back_off_tau = back_off_tau
         self.t_bl_ticks = t_bl_ticks
@@ -83,8 +91,11 @@ class Recovery:
             return inactive(self.plugin_id, context, "no episode")
         tick = context.frame_index
         if episode is None or episode.status != "running":
-            episode = self._open(contract, tick)
-        episode = self._advance(episode, contract, tick)
+            episode = self._open(contract, tick, moving_direction(shared_memory))
+        verdict = FILTER.read(shared_memory)
+        blocked = (verdict is not None and verdict.frame_index == tick - 1 and tick > episode.rung_started
+                   and verdict.status in ("rejected", "no_candidate"))
+        episode = self._advance(episode, contract, tick, blocked=blocked)
         shared_memory[EPISODE_KEY] = episode
         RECOVERY.write(shared_memory, self._outcome(episode, contract, mission, tick))
         if episode.status != "running":
@@ -94,26 +105,29 @@ class Recovery:
             return inactive(self.plugin_id, context, f"{RUNGS[episode.rung]}: no clear motion")
         return drive(self.plugin_id, context, command, f"recover: {RUNGS[episode.rung]}", confidence=0.6)
 
-    def _open(self, contract: SpatialContract, tick: int) -> Episode:
+    def _open(self, contract: SpatialContract, tick: int, moving: int) -> Episode:
         fix = contract.origin_fix
         assert fix is not None
         bearings = [event.bearing for event in contract.contact_events if event.bearing is not None]
         sector = int((fix.heading % math.tau) / math.tau * self.n_sectors) % self.n_sectors
+        bearing = bearings[-1] if bearings else None
+        retreat = (-1 if math.cos(bearing) >= 0 else 1) if bearing is not None else -(moving or 1)
         return Episode(f"episode-{tick}", tick, 0, tick, (fix.x, fix.z), sector, frozenset({(0, sector)}), 1,
-                       bearings[-1] if bearings else None)
+                       bearing, retreat)
 
-    def _advance(self, episode: Episode, contract: SpatialContract, tick: int) -> Episode:
+    def _advance(self, episode: Episode, contract: SpatialContract, tick: int, *, blocked: bool) -> Episode:
         fix = contract.origin_fix
         assert fix is not None
         if episode.attempts > self.n_max or tick - episode.started > self.t_rec_max_ticks:
             return replace(episode, status="escalated")
         travelled = math.hypot(fix.x - episode.rung_from[0], fix.z - episode.rung_from[1])
         timed_out = tick - episode.rung_started > self.rung_ticks
-        finished = travelled >= self.back_off_tau or timed_out
+        finished = travelled >= self.back_off_tau or timed_out or blocked
         if not finished:
             return episode
         touched = any(event.tick > episode.rung_started for event in contract.contact_events)
-        if not timed_out and not touched and lower_bound(contract.envelope, 0.0, 0.0) >= CLEAR_AHEAD:
+        clear = max(lower_bound(contract.envelope, bearing, 0.0) for bearing in (0.0, math.pi))
+        if not timed_out and not blocked and not touched and clear >= CLEAR_AHEAD:
             return replace(episode, status="recovered")
         following = next(((rung, episode.sector) for rung in range(len(RUNGS))
                           if (rung, episode.sector) not in episode.tried), None)
@@ -127,7 +141,8 @@ class Recovery:
         rung = RUNGS[episode.rung]
         away = 1.0 if (episode.contact_bearing or 0.0) >= 0 else -1.0  # steer toward the contact to swing the nose away
         if rung == "back_off":
-            return ProposedVehicleCommand(steering=0.0, throttle=-self.creep)
+            steering = 0.0 if contract.kinematics is None else steering_for_curvature(0.0, contract.kinematics)
+            return ProposedVehicleCommand(steering=steering, throttle=episode.retreat * self.creep)
         if rung == "back_off_turn":
             reversing = tick - episode.rung_started < self.rung_ticks // 2
             if reversing:
@@ -161,9 +176,10 @@ class Recovery:
 
     def _sweep(self, contract: SpatialContract, mission: Mission) -> ProposedVehicleCommand:
         """A minimum-radius arc at creep speed toward the more open side, backing up when blocked ahead."""
-        left = lower_bound(contract.envelope, math.pi / 2, 0.0)
-        right = lower_bound(contract.envelope, -math.pi / 2, 0.0)
-        steering = -1.0 if left >= right else 1.0
-        if lower_bound(contract.envelope, 0.0, 0.0) >= 0.15:
-            return ProposedVehicleCommand(steering=steering, throttle=mission.creep_speed)
-        return ProposedVehicleCommand(steering=-steering, throttle=-mission.creep_speed)
+        kinematics = contract.kinematics
+        if kinematics is None:
+            return ProposedVehicleCommand(steering=0.0, throttle=0.0)
+        candidates = arcs(kinematics, contract.envelope, horizon=0.3, count=5,
+                          z_score=NormalDist().inv_cdf(1.0 - mission.eps), reverse=True, margin=MARGIN)
+        sweep = max(candidates, key=lambda arc: (abs(arc.end[2]), arc.travel))
+        return command(sweep, kinematics, mission.creep_speed if sweep.travel > 0.0 else 0.0)

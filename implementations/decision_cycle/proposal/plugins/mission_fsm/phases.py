@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from statistics import NormalDist
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Frontier, SpatialContract
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
-from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import lower_bound
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import body_point, lower_bound, occluded
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Phase, RecoveryOutcome
 
 EXPLORING = frozenset({"explore", "epistemic_probe", "loop_close"})
@@ -34,7 +35,7 @@ class MissionConfig:
     c_switch: float = 0.5  # action-seconds charged for leaving the current place
     keep_ratio: float = 0.8  # keep the current target while its utility stays this close to the best
     empty_ticks: int = 3  # ticks with nothing to explore before homing
-    idle_ticks: int = 24  # ticks without an active candidate before a safe hold
+    idle_ticks: int = 4  # ticks without an active candidate before recovery
     stall_after: int = 30  # ticks in a phase before a stall counts against it
     dock_radius: float = 0.6  # action-seconds from place 0 where homing turns into docking
     dock_position: float = 0.15  # action-seconds
@@ -47,7 +48,7 @@ class MissionConfig:
     approach_ticks: int = 40  # ticks allowed for an approach, plus approach_per_reach per action-second of reach
     approach_per_reach: float = 60.0
     revisit_ticks: int = 60  # ticks a reached frontier that is still open waits before it is chosen again
-    max_arrivals: int = 3  # reaches after which an open frontier is left for good
+    max_arrivals: int = 3  # attempts before retrying a frontier only when alternatives run out
 
     @property
     def eps_home(self) -> float:
@@ -72,7 +73,7 @@ class PhaseState:
 
 
 def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome | None,
-            outcome: RecoveryOutcome | None, config: MissionConfig, tick: int) -> PhaseState:
+            outcome: RecoveryOutcome | None, config: MissionConfig, *, tick: int) -> PhaseState:
     if state.phase == "stuck_reported":
         return state
     latest_contact = max((event.tick for event in contract.contact_events), default=state.handled_contact)
@@ -81,6 +82,8 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
     stalled = (contract.progress is not None and contract.progress.stuck_suspected
                and tick - state.since >= config.stall_after)
     if state.phase in MOVING and (fresh_contact or stalled):
+        if stalled and not fresh_contact and state.phase in EXPLORING and state.target is not None:
+            state = _defer_target(state, config, tick)
         return _enter(state, "recover", tick, resume=state.phase)
     if state.phase == "recover":
         return _after_recovery(state, outcome, tick)
@@ -89,7 +92,7 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
             return _enter(state, "safe_hold", tick, resume=state.phase)
         idle = state.idle + 1 if verdict.status == "no_candidate" else 0
         if idle >= config.idle_ticks:
-            return _enter(state, "safe_hold", tick, resume=state.phase)
+            return _enter(state, "recover", tick, resume=state.phase)
         state = replace(state, idle=idle)
     if state.phase == "safe_hold":
         return _holding(state, contract, outcome, config, tick)
@@ -112,7 +115,9 @@ def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfi
             return replace(state, empty=0)
         empty = state.empty + 1
         return _enter(state, "home", tick) if empty >= config.empty_ticks else replace(state, empty=empty)
-    if state.phase == "home" and fix is not None and math.hypot(fix.x, fix.z) <= config.dock_radius:
+    if (state.phase == "home" and fix is not None and math.hypot(fix.x, fix.z) <= config.dock_radius
+            and not occluded(contract.envelope, body_point(fix, 0.0, 0.0),
+                             NormalDist().inv_cdf(1.0 - config.eps_home), slack=0.03)):
         return _enter(state, "dock", tick)
     if (state.phase == "dock" and fix is not None and math.hypot(fix.x, fix.z) <= config.dock_position
             and abs(fix.heading) <= config.dock_heading):
@@ -135,14 +140,20 @@ def _note_arrival(state: PhaseState, contract: SpatialContract, config: MissionC
                and abs(math.remainder(frontier.facing - fix.heading, math.tau)) <= config.arrived_heading)
     if not reached and tick <= state.target_budget:
         return state
-    times = next((count for frontier_id, count, _ in state.reached if frontier_id == state.target), 0) + 1
+    return _defer_target(state, config, tick)
+
+
+def _defer_target(state: PhaseState, config: MissionConfig, tick: int) -> PhaseState:
+    assert state.target is not None
+    prior = next((count for frontier_id, count, _ in state.reached if frontier_id == state.target), 0)
+    times = min(config.max_arrivals, prior + 1)
     others = tuple(entry for entry in state.reached if entry[0] != state.target)
-    return replace(state, target=None, reached=(*others, (frontier.frontier_id, times,
+    return replace(state, target=None, reached=(*others, (state.target, times,
                                                           tick + config.revisit_ticks * 2 ** (times - 1))))
 
 
 def _waiting(state: PhaseState, config: MissionConfig, tick: int) -> tuple[frozenset[str], frozenset[str]]:
-    """Frontiers set aside for now, and those given up on after ``max_arrivals`` reaches."""
+    """Frontiers temporarily set aside, and those saved for last after repeated attempts."""
     resting = frozenset(frontier_id for frontier_id, _, until in state.reached if until > tick)
     given_up = frozenset(frontier_id for frontier_id, times, _ in state.reached if times >= config.max_arrivals)
     return resting, given_up
@@ -161,7 +172,8 @@ def _holding(state: PhaseState, contract: SpatialContract, outcome: RecoveryOutc
              config: MissionConfig, tick: int) -> PhaseState:
     if outcome is not None and outcome.status == "stuck" and outcome.episode_id != state.handled_episode:
         return _enter(replace(state, handled_episode=outcome.episode_id), "stuck_reported", tick)
-    clear = state.clear + 1 if lower_bound(contract.envelope, 0.0, 0.0) >= config.clear_tau else 0
+    room = max(lower_bound(contract.envelope, bearing, 0.0) for bearing in (0.0, math.pi))
+    clear = state.clear + 1 if room >= config.clear_tau else 0
     if clear >= config.clear_ticks:
         return _enter(state, state.resume, tick)
     if tick - state.since > config.t_hold_ticks:
@@ -189,11 +201,11 @@ def choose_target(contract: SpatialContract, current: str | None, config: Missio
     """
     place = contract.graph.current_place
     open_frontiers = [frontier for frontier in contract.graph.frontiers
-                      if frontier.status == "open" and math.isfinite(frontier.reach_cost)
-                      and frontier.frontier_id not in given_up]
-    ready = [frontier for frontier in open_frontiers
+                      if frontier.status == "open" and math.isfinite(frontier.reach_cost)]
+    retryable = [frontier for frontier in open_frontiers if frontier.frontier_id not in given_up]
+    ready = [frontier for frontier in retryable
              if frontier.blacklist_until <= tick and frontier.frontier_id not in resting]
-    eligible = ready or open_frontiers
+    eligible = ready or retryable or open_frontiers
     if not eligible:
         return None
     best = max(eligible, key=lambda frontier: utility(frontier, place, config))

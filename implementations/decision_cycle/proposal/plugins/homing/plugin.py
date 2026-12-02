@@ -8,7 +8,7 @@ throttle; the mission confirms the stop.
 
 from __future__ import annotations
 
-import math
+from statistics import NormalDist
 
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
@@ -16,14 +16,14 @@ from implementations.decision_cycle.memory.shared.spatial_contract.publication i
 from implementations.decision_cycle.memory.shared.spatial_contract.values import SpatialContract
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     Driving,
+    body_point,
     drive_toward,
     moving_direction,
+    occluded,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
-from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import route
-
-WAYPOINT_REACHED = 0.2  # action-seconds
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import route_waypoint
 
 
 class Homing:
@@ -31,7 +31,9 @@ class Homing:
 
     def __init__(self, *, dock_cruise: float = 0.3, **driving: float) -> None:
         self.driving = Driving(**driving)  # pyright: ignore[reportArgumentType]
-        self.docking = Driving(**{**driving, "cruise": dock_cruise})  # pyright: ignore[reportArgumentType]
+        self.docking = Driving(  # pyright: ignore[reportArgumentType]
+            **{"position_tolerance": 0.14, **driving, "cruise": dock_cruise, "reverse_cruise": dock_cruise},
+        )
 
     def propose(self, context: DecisionFrameContext) -> ActionProposal:
         contract, mission = SEAM.read(context.shared_memory), MISSION.read(context.shared_memory)
@@ -43,7 +45,7 @@ class Homing:
         if mission.phase == "dock":
             goal, heading, reason = (0.0, 0.0), 0.0, "origin"
         else:
-            (goal, reason), heading = home_goal(contract), None
+            (goal, reason), heading = home_goal(contract, mission.eps), None
         command = drive_toward(contract, goal, self.docking if mission.phase == "dock" else self.driving,
                                eps=mission.eps, heading=heading,
                                moving=moving_direction(context.shared_memory))
@@ -52,15 +54,15 @@ class Homing:
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
 
 
-def home_goal(contract: SpatialContract) -> tuple[tuple[float, float], str]:
-    """The next place on the route to place 0, or place 0 itself."""
+def home_goal(contract: SpatialContract, eps: float) -> tuple[tuple[float, float], str]:
+    """Take a direct line home when clear, following portals around known obstacles."""
     graph, fix = contract.graph, contract.origin_fix
     origin = next((place for place in graph.places if place.is_origin), None)
     if origin is None or fix is None or graph.current_place is None:
         return (0.0, 0.0), "origin"
-    places = {place.place_id: place for place in graph.places}
-    for place_id in (route(graph, graph.current_place, origin.place_id) or [])[1:]:
-        place = places[place_id]
-        if math.hypot(place.x - fix.x, place.z - fix.z) > WAYPOINT_REACHED:
-            return (place.x, place.z), place_id
+    z_score = NormalDist().inv_cdf(1.0 - eps)
+    if occluded(contract.envelope, body_point(fix, origin.x, origin.z), z_score, slack=0.03):
+        waypoint = route_waypoint(contract, origin.place_id, z_score)
+        if waypoint is not None:
+            return waypoint
     return (origin.x, origin.z), origin.place_id

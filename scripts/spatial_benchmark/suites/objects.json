@@ -1,0 +1,21 @@
+{
+  "suite_id": "objects",
+  "trials": [
+    {
+      "id": "O1",
+      "factor": "freestanding objects",
+      "map": "showcase-boxes",
+      "seed": null,
+      "budget_decisions": 1500,
+      "stall_no_new_room": null
+    },
+    {
+      "id": "O2",
+      "factor": "freestanding objects",
+      "map": "chaser-depth-obstacles",
+      "seed": null,
+      "budget_decisions": 1500,
+      "stall_no_new_room": null
+    }
+  ]
+}

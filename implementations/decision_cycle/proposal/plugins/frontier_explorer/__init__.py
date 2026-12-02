@@ -1,0 +1,1 @@
+"""Frontier explorer proposal plugin."""

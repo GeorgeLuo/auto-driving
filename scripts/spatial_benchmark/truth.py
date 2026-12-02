@@ -144,3 +144,25 @@ def world_heading(pose: SimPose, bearing: float) -> float:
 
 def wrap(angle: float) -> float:
     return math.remainder(angle, math.tau)
+
+
+def contact_point(scene: Scene, pose: SimPose) -> tuple[float, float]:
+    """The nearest point of any collision box or of the map's edge, in world metres."""
+    candidates = [(math.copysign(scene.columns / 2, pose.x), pose.z), (pose.x, math.copysign(scene.rows / 2, pose.z))]
+    for box in scene.boxes:
+        if not box.collides:
+            continue
+        cos, sin = math.cos(box.rotation), math.sin(box.rotation)
+        dx, dz = pose.x - box.x, pose.z - box.z
+        local_x = min(max(dx * cos - dz * sin, -box.width / 2), box.width / 2)
+        local_z = min(max(dx * sin + dz * cos, -box.depth / 2), box.depth / 2)
+        candidates.append((box.x + local_x * cos + local_z * sin, box.z - local_x * sin + local_z * cos))
+    return min(candidates, key=lambda point: math.hypot(point[0] - pose.x, point[1] - pose.z))
+
+
+def contact_bearing_and_severity(scene: Scene, frame: TruthFrame) -> tuple[float, float]:
+    """Where the touched obstacle lies from the body, and the closing speed as a fraction of full speed."""
+    x, z = contact_point(scene, frame.pose)
+    bearing = body_bearing(frame.pose, x, z)
+    travel = 0.0 if frame.throttle >= 0 else math.pi
+    return bearing, abs(frame.throttle) * max(0.0, math.cos(bearing - travel))

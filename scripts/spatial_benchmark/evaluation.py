@@ -1,0 +1,236 @@
+"""Grade a trial from simulator truth only, never from what the system believed.
+
+``spec_grade`` applies the navigation spec's mission terms with the
+thresholds registered before the first run (``CRITERIA``). ``legacy_grade``
+repeats eval_suite_v1's room grading, so results compare with earlier
+builds; its impacts are simulator contacts rather than the old stall
+heuristic.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from scripts.spatial_benchmark import geometry as g
+from scripts.spatial_benchmark.oracle import VIEW_RANGE
+from scripts.spatial_benchmark.simulator import SimPose
+from scripts.spatial_benchmark.truth import Trajectory, contact_bearing_and_severity, relative_pose
+
+ENTRY_DEPTH_M = 0.4
+RETURN_RADIUS_M = 0.75
+LEGACY_STOP_DECISIONS = 10
+IMPACT_LIMIT = 3
+TOLERANCE = 1e-9
+
+
+@dataclass(frozen=True)
+class Criteria:
+    coverage: float = 0.95  # share of the reachable floor the camera observed
+    position: float = 0.34  # action-seconds from the start: 0.75 m at nominal speed
+    heading: float = 0.5  # radians from the start heading
+    stop_decisions: int = 10  # trailing decisions with zero throttle and no motion
+    contacts: int = 0
+
+
+CRITERIA = Criteria()
+
+
+@dataclass(frozen=True)
+class DecisionSample:
+    decision: int
+    frame: int
+    pose: SimPose
+    throttle: float
+    steering: float
+    phase: str | None
+    target: str | None
+    verdict: str | None
+    contact: bool
+
+
+@dataclass(frozen=True)
+class Room:
+    bounds: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class Doorway:
+    areas: tuple[str, str]
+    segment: tuple[tuple[float, float], tuple[float, float]]
+
+    @property
+    def axis(self) -> int:
+        """The axis the doorway's plane is normal to: 1 when the segment runs along x."""
+        return int(self.segment[0][1] == self.segment[1][1])
+
+    def crossed(self, before: tuple[float, float], after: tuple[float, float]) -> bool:
+        axis, lateral = self.axis, 1 - self.axis
+        plane = self.segment[0][axis]
+        delta = after[axis] - before[axis]
+        if delta == 0:
+            return False
+        fraction = (plane - before[axis]) / delta
+        crossing = before[lateral] + fraction * (after[lateral] - before[lateral])
+        low, high = sorted(point[lateral] for point in self.segment)
+        return 0 <= fraction <= 1 and low <= crossing <= high
+
+    def depth(self, position: tuple[float, float], bounds: tuple[float, float, float, float]) -> float:
+        axis = self.axis
+        plane = self.segment[0][axis]
+        centre = (bounds[axis] + bounds[axis + 2]) / 2
+        return math.copysign(1.0, centre - plane) * (position[axis] - plane)
+
+
+@dataclass(frozen=True)
+class Layout:
+    start_area: str
+    areas: dict[str, tuple[float, float, float, float]]
+    doorways: tuple[Doorway, ...]
+
+    @classmethod
+    def load(cls, path: Path) -> Layout:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        return cls(
+            record["start_area"], {name: tuple(bounds) for name, bounds in record["areas"].items()},
+            tuple(Doorway(tuple(door["areas"]), tuple(tuple(point) for point in door["segment"]))
+                  for door in record["doorways"].values()),
+        )
+
+    def area_at(self, position: tuple[float, float]) -> str | None:
+        return next((name for name, (x0, z0, x1, z1) in self.areas.items()
+                     if x0 <= position[0] <= x1 and z0 <= position[1] <= z1), None)
+
+
+def spec_grade(trajectory: Trajectory, samples: list[DecisionSample], *, open_frontiers: int, budget: int,
+               criteria: Criteria = CRITERIA) -> dict[str, Any]:
+    scene = trajectory.scene
+    coverage = observed_reachable(trajectory, samples)
+    contacts = contact_events(trajectory)
+    final = samples[-1].pose
+    x, z, heading = relative_pose(trajectory.origin, final, scene.full_speed)
+    stopped = trailing_stop(samples)
+    stuck = any(sample.phase == "stuck_reported" for sample in samples)
+    checks = {
+        "coverage": coverage >= criteria.coverage,
+        "frontiers_left": open_frontiers == 0,
+        "contacts": len(contacts) <= criteria.contacts,
+        "returned": math.hypot(x, z) <= criteria.position,
+        "heading": abs(heading) <= criteria.heading,
+        "stopped": stopped >= criteria.stop_decisions,
+        "not_stuck": not stuck,
+        "budget": samples[-1].decision <= budget,
+    }
+    return {
+        "passed": all(checks.values()), "failed_checks": [name for name, ok in checks.items() if not ok],
+        "coverage": round(coverage, 4), "open_frontiers": open_frontiers, "contacts": len(contacts),
+        "max_severity": max((event["severity"] for event in contacts), default=0.0),
+        "contact_events": contacts,
+        "return_distance_tau": round(math.hypot(x, z), 4),
+        "return_distance_m": round(math.hypot(x, z) * scene.full_speed, 4),
+        "return_heading_rad": round(abs(heading), 4), "stopped_decisions": stopped, "stuck_reported": stuck,
+        "decisions": samples[-1].decision, "travelled_tau": round(travelled(trajectory), 3),
+        "criteria": asdict(criteria),
+    }
+
+
+def legacy_grade(layout: Layout, samples: list[DecisionSample], trajectory: Trajectory, *,
+                 budget: int) -> dict[str, Any]:
+    depths = dict.fromkeys(set(layout.areas) - {layout.start_area}, 0.0)
+    turns = dict(depths)
+    sequence = [layout.area_at((samples[0].pose.x, samples[0].pose.z))]
+    entering: Doorway | None = None
+    visit_yaw = 0.0
+    for before, after in zip(samples, samples[1:], strict=False):
+        previous_position, position = (before.pose.x, before.pose.z), (after.pose.x, after.pose.z)
+        previous_area, area = sequence[-1], layout.area_at(position)
+        if area != previous_area:
+            sequence.append(area)
+            entering, visit_yaw = None, 0.0
+            entering = next((door for door in layout.doorways if {previous_area, area} == set(door.areas)
+                             and door.crossed(previous_position, position)), None)
+        if area is None or area not in depths or entering is None:
+            continue
+        depths[area] = max(depths[area], entering.depth(position, layout.areas[area]))
+        if previous_area == area:
+            visit_yaw += math.remainder(after.pose.heading - before.pose.heading, math.tau)
+            turns[area] = max(turns[area], abs(visit_yaw))
+    distance = math.hypot(samples[-1].pose.x - samples[0].pose.x, samples[-1].pose.z - samples[0].pose.z)
+    checks = {
+        "rooms_entered": all(depth >= ENTRY_DEPTH_M - TOLERANCE for depth in depths.values()),
+        "rooms_surveyed": all(turn >= math.tau - TOLERANCE for turn in turns.values()),
+        "returned": sequence[-1] == layout.start_area and distance <= RETURN_RADIUS_M,
+        "stopped": legacy_stop(samples) >= LEGACY_STOP_DECISIONS,
+        "impacts": len(contact_events(trajectory)) <= IMPACT_LIMIT,
+        "budget": samples[-1].decision <= budget,
+    }
+    return {
+        "exploration_success": checks["rooms_entered"] and checks["rooms_surveyed"],
+        "full_success": all(checks.values()), "failed_checks": [name for name, ok in checks.items() if not ok],
+        "rooms": {name: {"depth_m": round(depths[name], 3), "net_rotation_rad": round(turns[name], 3)}
+                  for name in depths},
+        "return_distance_m": round(distance, 4), "area_sequence": sequence,
+    }
+
+
+def rooms_entered(layout: Layout, samples: list[DecisionSample]) -> int:
+    """How many rooms other than the start the body has been inside, for the stall rule."""
+    entered = {layout.area_at((sample.pose.x, sample.pose.z)) for sample in samples}
+    return len(entered - {None, layout.start_area})
+
+
+def observed_reachable(trajectory: Trajectory, samples: list[DecisionSample]) -> float:
+    scene = trajectory.scene
+    grid = g.floor_grid(scene)
+    occluders = g.rasterize(scene, grid, colliding_only=False)
+    colliders = g.rasterize(scene, grid, colliding_only=True)
+    free = ~g.within_radius(colliders, scene.radius) & g.inside_edges(grid, scene.radius)
+    reachable = np.isfinite(g.wavefront(free, grid.cell(trajectory.origin.x, trajectory.origin.z)))
+    seen = np.zeros(grid.shape, bool)
+    for sample in samples:
+        floor, _ = g.visible(scene, grid, occluders, sample.pose, VIEW_RANGE * scene.full_speed)
+        seen |= floor
+    return float((seen & reachable).sum() / max(reachable.sum(), 1))
+
+
+def contact_events(trajectory: Trajectory) -> list[dict[str, Any]]:
+    """One event per run of contact frames, with its frame, bearing and severity."""
+    events = []
+    frames = trajectory.frames
+    for index in range(1, len(frames)):
+        if frames[index].contact and not frames[index - 1].contact:
+            bearing, severity = contact_bearing_and_severity(trajectory.scene, frames[index])
+            events.append({"frame": frames[index].pose.frame, "bearing": round(bearing, 3),
+                           "severity": round(severity, 3)})
+    return events
+
+
+def trailing_stop(samples: list[DecisionSample]) -> int:
+    """Trailing decisions with zero throttle over which the body did not move."""
+    count = 0
+    for before, after in zip(reversed(samples[:-1]), reversed(samples[1:]), strict=False):
+        moved = math.hypot(after.pose.x - before.pose.x, after.pose.z - before.pose.z) > 1e-4
+        if after.throttle != 0 or moved:
+            break
+        count += 1
+    return count
+
+
+def legacy_stop(samples: list[DecisionSample]) -> int:
+    count = 0
+    for sample in reversed(samples):
+        if sample.decision == 0 or sample.throttle != 0:
+            break
+        count += 1
+    return count
+
+
+def travelled(trajectory: Trajectory) -> float:
+    frames = trajectory.frames
+    return sum(math.hypot(b.pose.x - a.pose.x, b.pose.z - a.pose.z) for a, b in zip(frames, frames[1:], strict=False)
+               ) / trajectory.scene.full_speed

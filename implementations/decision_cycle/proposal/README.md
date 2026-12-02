@@ -10,6 +10,7 @@ them lives in `autonomy/decision_cycle/proposal/`.
 |---|---|
 | `catalog.json` | `plugins`: one entry per plugin, with its `spec`, description and default config. `presets`: named, ordered selections of those plugins. `default`: the preset `hosts update` stages. |
 | `plugins/` | One folder per plugin, named for its `plugin_id`. See `plugins/README.md`. |
+| `shared/` | Code more than one proposal plugin imports, by topic. `traversal_strategy/` holds the mission and recovery values the strategy plugins publish. |
 
 ## Catalog and presets
 
@@ -50,4 +51,4 @@ Proposal plugins read the cycle context and the host map, not a camera
 feed. `avoid_recent_obstruction` reads the obstruction evidence that the
 `bounded_evidence` memory plugin retains. Proposal needs no `feeds/` directory.
 Library code shared by multiple proposal plugins belongs in `shared/`, as in
-perception and memory; no such shared implementation is needed yet.
+perception and memory.

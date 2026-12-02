@@ -90,7 +90,7 @@ ENVELOPE = ClearanceEnvelope(
 )
 GRAPH = PlaceGraph(
     places=(Place("place-0", 0.0, 0.0, 0.0, (0.0,) * 9, (0.5,) * 8, is_origin=True),),
-    frontiers=(Frontier("frontier-1", "place-0", 0.4, "occlusion_jump", 1.2, 1.5, 0.3, "open", 0, 0),),
+    frontiers=(Frontier("frontier-1", "place-0", 1.4, 0.6, 0.4, "occlusion_jump", 1.2, 1.5, 0.3, "open", 0, 0),),
     current_place="place-0", last_safe_place="place-0",
 )
 

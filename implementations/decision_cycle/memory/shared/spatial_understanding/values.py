@@ -21,7 +21,7 @@ from implementations.decision_cycle.memory.shared.spatial_contract.values import
     RiskBudget,
 )
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import Optics
-from implementations.decision_cycle.shared.units import Probability, Ratio, Ticks
+from implementations.decision_cycle.shared.units import ActionSeconds, Probability, Ratio, Ticks
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,12 @@ class Calibration:
     cold_optics: bool
     unexcited_axes: tuple[CalibrationAxis, ...]
     needs: tuple[EpistemicNeed, ...]  # motion that would excite those axes
+    # The camera's height above the floor in action-seconds (kappa = h / s). Floor-range
+    # projection and the floor-plane homography need it. It couples to the speed gauge s, so it
+    # lives here rather than in Optics, and it stays left of the seam. Straight motion observes
+    # only focal length times kappa, so it is None until calibration has separated them; SLAM
+    # then abstains on floor geometry instead of assuming a constant.
+    camera_height_tau: ActionSeconds | None = None
 
 
 @dataclass(frozen=True)

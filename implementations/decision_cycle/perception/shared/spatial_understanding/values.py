@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from implementations.decision_cycle.shared.units import (
-    ActionSeconds,
     LogOdds,
     Milliseconds,
     Pixels,
@@ -29,11 +28,6 @@ class Optics:
     roll: Radians
     covariance: tuple[float, ...]  # row-major 4x4 over (focal, distortion, pitch, roll)
     epoch: int  # increments with each optics update, so stored rays know to re-project
-    # The camera's height above the floor in action-seconds (kappa). Floor-plane geometry needs it:
-    # the floor homography and a column prior's elevation-to-range conversion. Straight motion
-    # observes only focal times kappa, so it stays None until motion has separated them.
-    height: ActionSeconds | None = None
-    height_sigma: ActionSeconds | None = None
 
 
 @dataclass(frozen=True)

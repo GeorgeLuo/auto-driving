@@ -4,8 +4,12 @@ Every quantity is in action-seconds, turn radii, radians or a probability.
 Nothing here names a pixel, a focal length or a metre, so a plugin that reads
 only the contract cannot depend on the camera. Tier 1, the place graph, is for
 choosing where to go. Tier 2, the clearance envelope with the body's
-kinematics, contacts and epistemic flags, is for choosing how to move. Poses
-are in the frame of place 0.
+kinematics, contacts and epistemic flags, is for choosing how to move.
+
+Positions and headings are in the frame of place 0: x along its heading, z to
+its left, headings counterclockwise. A bearing in the envelope is relative to
+the body's heading and a portal's or frontier's bearing to its anchor place's
+heading; both are counterclockwise, so positive is to the left.
 """
 
 from __future__ import annotations
@@ -64,7 +68,7 @@ class Portal:
     places: tuple[str, str]
     width: TurnRadii
     width_sigma: TurnRadii
-    bearing: Radians
+    bearing: Radians  # from the first place toward the second
     passability: Probability  # lowered online when an attempted passage pinches
     attempts: int
     pinch_events: int
@@ -78,8 +82,10 @@ class Frontier:
     """An unvisited continuation of free space from a place, ranked by gain and reach."""
 
     frontier_id: str
-    anchor: str  # the place it extends
-    bearing: Radians
+    anchor: str  # the place it extends, which a route reaches it through
+    x: ActionSeconds  # where to drive to: its reachable point nearest the body
+    z: ActionSeconds
+    bearing: Radians  # of that point from the anchor
     kind: FrontierKind
     expected_gain: Nats
     reach_cost: ActionSeconds
@@ -105,7 +111,9 @@ class PlaceGraph:
 class ClearanceEnvelope:
     """Free space around the body, by bearing. Empty means unknown in every direction.
 
-    Plan on ``tau`` minus a multiple of ``sigma``, never on ``tau`` alone. A thin
+    ``tau`` is how far the body, footprint included, can travel straight along
+    a bearing before it would touch a boundary. Plan on ``tau`` minus a
+    multiple of ``sigma``, never on ``tau`` alone. A thin
     hazard is a narrow persistent obstacle, such as a furniture leg, kept at its
     own bearing rather than smoothed away.
     """
@@ -121,7 +129,11 @@ class ClearanceEnvelope:
 
 @dataclass(frozen=True)
 class Kinematics:
-    """The body's live control-to-motion response, for prediction and steering inversion."""
+    """The body's live control-to-motion response, for prediction and steering inversion.
+
+    Yaw rates are magnitudes at full lock. Commands use the harness's signs:
+    steering -1 is full left (counterclockwise) and +1 full right.
+    """
 
     forward_gain: Ratio  # 1 at nominal full throttle on good traction: the gauge of an action-second
     reverse_gain: Ratio

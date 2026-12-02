@@ -10,11 +10,85 @@ from __future__ import annotations
 
 import heapq
 import math
+from collections.abc import Iterator
+from dataclasses import dataclass
 
-from implementations.decision_cycle.memory.shared.spatial_contract.values import PlaceGraph, Portal, SpatialContract
+from implementations.decision_cycle.memory.shared.spatial_contract.values import (
+    ClearanceEnvelope, PlaceGraph, Portal, SpatialContract,
+)
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import MARGIN, body_point, lower_bound
 
 WAYPOINT_REACHED = 0.15  # action-seconds
+JAMB_DROP = 0.22  # clearance gained when the bearing moves from a jamb into the opening
+
+
+@dataclass(frozen=True)
+class Opening:
+    """A local estimate in the frame of place 0 from two returns on the near side of an opening."""
+
+    x: float
+    z: float
+    heading: float  # normal pointing through the opening
+
+
+def opening_toward(contract: SpatialContract, target: tuple[float, float], z_score: float) -> Opening | None:
+    """Find a gap into the target's side of a wall, bounded by seen jambs."""
+    fix, kinematics = contract.origin_fix, contract.kinematics
+    if fix is None or kinematics is None:
+        return None
+    envelope = contract.envelope
+    tx, ty = body_point(fix, *target)
+    options = []
+    for first, last in _jamb_pairs(envelope, z_score):
+        x, y = (first[0] + last[0]) / 2, (first[1] + last[1]) / 2
+        if x * tx + y * ty <= 0:
+            continue
+        heading = math.atan2(first[0] - last[0], last[1] - first[1])
+        if x * math.cos(heading) + y * math.sin(heading) < 0:
+            heading += math.pi
+        if not _beyond_opening(tx - x, ty - y, heading, kinematics.turn_radius):
+            continue
+        travel = math.hypot(x, y)
+        angle = math.atan2(y, x)
+        if lower_bound(envelope, angle, z_score) < travel + 0.10:
+            continue
+        opening = Opening(fix.x + travel * math.cos(angle + fix.heading),
+                          fix.z + travel * math.sin(angle + fix.heading), heading + fix.heading)
+        options.append((travel + math.hypot(tx - x, ty - y), opening))
+    return min(options, key=lambda option: option[0])[1] if options else None
+
+
+def _beyond_opening(dx: float, dy: float, heading: float, radius: float) -> bool:
+    """Reserve staging for destinations deep on the far side and in the direction the opening leads."""
+    cos, sin = math.cos(heading), math.sin(heading)
+    depth = dx * cos + dy * sin
+    lateral = dy * cos - dx * sin
+    return depth >= max(2 * radius, abs(lateral))
+
+
+def _jamb_pairs(envelope: ClearanceEnvelope, z_score: float
+                ) -> Iterator[tuple[tuple[float, float], tuple[float, float]]]:
+    """Each pair has short obstacle returns flanking a continuous stretch of longer clearance."""
+    bearings = sorted(zip(envelope.bearings, envelope.tau, envelope.sigma, envelope.provenance, strict=True))
+    if len(bearings) < 3:
+        return
+    bounds = [tau - z_score * sigma for _, tau, sigma, _ in bearings]
+    count = len(bounds)
+    for start, (bearing, _, _, source) in enumerate(bearings):
+        if source == "abstain" or bounds[(start + 1) % count] < bounds[start] + JAMB_DROP:
+            continue
+        for width in range(3, min(12, count)):
+            end = (start + width) % count
+            if bearings[end][3] == "abstain" or bounds[(end - 1) % count] < bounds[end] + JAMB_DROP:
+                continue
+            interior = (bounds[(start + step) % count] for step in range(1, width))
+            if min(interior) < max(bounds[start], bounds[end]) + JAMB_DROP / 2:
+                continue
+            other = bearings[end][0]
+            first = bounds[start] * math.cos(bearing), bounds[start] * math.sin(bearing)
+            last = bounds[end] * math.cos(other), bounds[end] * math.sin(other)
+            if 0.10 <= math.dist(first, last) <= 0.85:
+                yield first, last
 
 
 def edge_cost(portal: Portal, length: float, *, beta_sigma: float, beta_p: float, beta_b: float) -> float:

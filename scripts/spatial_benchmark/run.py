@@ -198,7 +198,7 @@ def run_trial(trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_eve
     open_frontiers = 0 if contract is None else sum(1 for item in contract.graph.frontiers if item.status == "open")
     summary = {
         "trial": trial.trial_id, "map": trial.map_name, "seed": trial.seed, "termination": termination,
-        "spec": spec_grade(trajectory, samples, open_frontiers=open_frontiers, budget=trial.budget),
+        "spec": spec_grade(trajectory, samples, open_frontiers=open_frontiers, budget=trial.budget, stopped=stopped),
         "legacy": None if layout is None else legacy_grade(layout, samples, trajectory, budget=trial.budget),
         "trial_definition": asdict(trial),
     }
@@ -236,6 +236,7 @@ def _sample(decision: int, frame: int, trajectory: Trajectory, control: Autonomy
 
 def _trace_line(sample: DecisionSample, shared: dict[str, object]) -> dict[str, Any]:
     contract = SEAM.read(shared)
+    mission = MISSION.read(shared)
     graph = None if contract is None else contract.graph
     frontier = None if graph is None or sample.target is None else next(
         (item for item in graph.frontiers if item.frontier_id == sample.target), None,
@@ -248,7 +249,12 @@ def _trace_line(sample: DecisionSample, shared: dict[str, object]) -> dict[str, 
         "target_view": None if frontier is None else {
             "x": round(frontier.x, 4), "z": round(frontier.z, 4), "facing": round(frontier.facing, 4),
             "anchor": frontier.anchor, "gain": round(frontier.expected_gain, 2), "reach": round(frontier.reach_cost, 4),
+            "failed_attempts": frontier.failed_attempts,
         },
         "places": 0 if graph is None else len(graph.places),
         "frontiers_open": 0 if graph is None else sum(1 for item in graph.frontiers if item.status == "open"),
+        "frontiers_unresolved": [] if graph is None else [
+            item.frontier_id for item in graph.frontiers if item.status == "unresolved"
+        ],
+        "sweep_bearing": None if mission is None or mission.serving is None else mission.serving.bearing,
     }

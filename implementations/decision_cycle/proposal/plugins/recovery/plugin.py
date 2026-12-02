@@ -74,7 +74,7 @@ class Recovery:
         self.t_rec_max_ticks = t_rec_max_ticks
         self.rung_ticks = rung_ticks
         self.creep = creep
-        self.driving = Driving(cruise=creep)
+        self.driving = Driving(cruise=creep, reverse_cruise=creep)
 
     def propose(self, context: DecisionFrameContext) -> ActionProposal:
         shared_memory = context.shared_memory
@@ -181,5 +181,10 @@ class Recovery:
             return ProposedVehicleCommand(steering=0.0, throttle=0.0)
         candidates = arcs(kinematics, contract.envelope, horizon=0.3, count=5,
                           z_score=NormalDist().inv_cdf(1.0 - mission.eps), reverse=True, margin=MARGIN)
-        sweep = max(candidates, key=lambda arc: (abs(arc.end[2]), arc.travel))
+        # If a sweep must reverse, keep turning the camera toward the side
+        # with room. Maximizing unsigned yaw can undo the last step exactly.
+        left = lower_bound(contract.envelope, math.pi / 2, 0.0)
+        right = lower_bound(contract.envelope, -math.pi / 2, 0.0)
+        side = 1 if left >= right else -1
+        sweep = max(candidates, key=lambda arc: (side * arc.end[2], arc.travel))
         return command(sweep, kinematics, mission.creep_speed if sweep.travel > 0.0 else 0.0)

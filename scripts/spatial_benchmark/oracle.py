@@ -21,6 +21,7 @@ import numpy as np
 from implementations.decision_cycle.memory.shared.spatial_contract.values import (
     ClearanceEnvelope,
     ContactEvent,
+    EpistemicNeed,
     Frontier,
     Kinematics,
     OriginFix,
@@ -67,13 +68,13 @@ PROGRESS_WINDOW = 25  # ticks
 STUCK_COMMANDED = 0.5  # action-seconds commanded over the window before progress is judged
 STUCK_RATIO = 0.15  # net displacement below this share of the commanded travel suggests being stuck
 VIEW_CACHE_SIZE = 512
-FOOTPRINT_SUPPORT_CELLS = 2
 
 
 @dataclass
 class SlamState:
     observed: np.ndarray
     inferred_clear: np.ndarray
+    next_footprint_frame: int = 0
     places: list[tuple[str, float, float, float]] = field(default_factory=list)  # id, world x, z, heading
     surveys: dict[str, tuple[float, ...]] = field(default_factory=dict)
     portals: dict[tuple[str, str], int] = field(default_factory=dict)  # traversals
@@ -83,7 +84,8 @@ class SlamState:
     next_frontier: int = 1
     failed: dict[str, int] = field(default_factory=dict)
     blacklist: dict[str, int] = field(default_factory=dict)
-    handled_episodes: set[tuple[str, str]] = field(default_factory=set)
+    handled_episodes: set[str] = field(default_factory=set)
+    previous_target: str | None = None
     view_rays: dict[tuple[tuple[int, int], float], np.ndarray] = field(default_factory=dict)
 
 
@@ -96,6 +98,10 @@ class OracleSlam:
         self.grid = g.floor_grid(scene)
         self.occluders = g.rasterize(scene, self.grid, colliding_only=False)
         self.edges = g.inside_edges(self.grid, scene.radius)
+        # Use the same obstacle clearance for viewpoint reachability and motion.
+        # Native boxes grow along both local axes, including at rotated corners.
+        self.obstacle_radius = math.sqrt(2) * scene.radius + self.grid.resolution * math.sqrt(0.5)
+        self.unknown_radius = scene.radius
         self.thin = self._thin_cells()
         self.centres = self.grid.centres()
 
@@ -121,8 +127,8 @@ class OracleSlam:
             x, z, heading, (0.0,) * 9,
             source="ray_registration" if math.hypot(x, z) <= CAPTURE_RADIUS else "graph", age=0, valid=True,
         )
-        envelope = self._envelope(supported, pose)
-        return state, SlamEstimate(graph=graph, envelope=envelope, origin_fix=fix, needs=(), aperture_limited=False)
+        envelope, needs = self._envelope(supported, pose, inputs.frame_index)
+        return state, SlamEstimate(graph=graph, envelope=envelope, origin_fix=fix, needs=needs, aperture_limited=False)
 
     # Observation ---------------------------------------------------------------
 
@@ -130,11 +136,16 @@ class OracleSlam:
         scene = self.trajectory.scene
         floor, walls = g.visible(scene, self.grid, self.occluders, pose, VIEW_RANGE * scene.full_speed,
                                  clear_prefix=state.inferred_clear)
-        # Bridge discretization holes between the floor rays and the footprint
-        # of poses already occupied. Keep this inference separate from camera
-        # observations and let every occupied observation override it.
-        support = scene.radius + FOOTPRINT_SUPPORT_CELLS * self.grid.resolution
-        state.inferred_clear |= self._near(pose, support)
+        # A cell is supported by a collision-free footprint only if the
+        # whole square was inside it at an actual simulator frame.
+        frames = self.trajectory.frames
+        xs, zs = self.centres
+        half = self.grid.resolution / 2
+        for frame in frames[state.next_footprint_frame:]:
+            if not frame.contact:
+                state.inferred_clear |= (np.hypot(abs(xs - frame.pose.x) + half,
+                                                  abs(zs - frame.pose.z) + half) <= scene.radius)
+        state.next_footprint_frame = len(frames)
         observed = state.observed
         if (walls & (observed != g.OCCUPIED)).any():
             state.view_rays.clear()
@@ -143,9 +154,8 @@ class OracleSlam:
 
     def _footprint(self, observed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Cells where the disk is known to fit, and cells where it might once more is seen."""
-        radius = self.trajectory.scene.radius
-        blocked = g.within_radius(observed == g.OCCUPIED, radius) | ~self.edges
-        unknown = g.within_radius(observed == g.UNKNOWN, radius)
+        blocked = g.within_radius(observed == g.OCCUPIED, self.obstacle_radius) | ~self.edges
+        unknown = g.within_radius(observed == g.UNKNOWN, self.unknown_radius)
         return ~blocked & ~unknown, ~blocked & unknown
 
     def _seed(self, standable: np.ndarray, pose: SimPose) -> tuple[int, int]:
@@ -341,11 +351,18 @@ class OracleSlam:
         return NATS_PER_CELL * int(unknown.ravel()[rays].sum())
 
     def _apply_recovery(self, state: SlamState, inputs: UnderstandingInputs) -> None:
-        """A failed approach strategy reported on the previous tick counts against its target."""
+        """Count a released approach or an escalated recovery once against its frontier."""
+        mission = inputs.mission
+        if mission is not None:
+            previous, state.previous_target = state.previous_target, mission.target
+            if previous is not None and mission.target is None and mission.phase in (
+                "explore", "epistemic_probe", "loop_close",
+            ):
+                state.failed[previous] = state.failed.get(previous, 0) + 1
         outcome = inputs.recovery
         if outcome is None or outcome.blamed is None or outcome.status not in ("escalated", "stuck"):
             return
-        episode = (outcome.episode_id, outcome.status)
+        episode = outcome.episode_id
         if episode in state.handled_episodes:
             return
         state.handled_episodes.add(episode)
@@ -355,35 +372,57 @@ class OracleSlam:
 
     # Tier 2 --------------------------------------------------------------------
 
-    def _envelope(self, observed: np.ndarray, pose: SimPose) -> ClearanceEnvelope:
+    def _envelope(self, observed: np.ndarray, pose: SimPose, tick: int
+                  ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
         """How far the disk can travel along each bearing before touching an obstacle or unknown space."""
         scene = self.trajectory.scene
         reach = VIEW_RANGE * scene.full_speed
-        radius = scene.radius + self.grid.resolution / 2
-        # Native contact expands a box along both local axes. The diagonal
-        # bounds that expansion at a corner, regardless of the box's angle.
-        obstacle_radius = math.sqrt(2) * scene.radius + self.grid.resolution * math.sqrt(0.5)
         bearings = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)
         headings = pose.heading - bearings
         directions = np.stack((np.cos(headings), np.sin(headings)), axis=1)
         normals = np.stack((-np.sin(headings), np.cos(headings)), axis=1)
-        nearby = self._near(pose, reach + obstacle_radius)
+        nearby = self._near(pose, reach + self.obstacle_radius)
         occupied = observed == g.OCCUPIED
         boundary = (observed == g.UNKNOWN) & g.within_radius(observed == g.FREE, 1.5 * self.grid.resolution)
+        # The occupied pose rules out obstacle points inside its actual disk,
+        # even where the grid square straddles the footprint and is unknown.
+        boundary &= ~self._near(pose, scene.radius)
         to_obstacle, nearest = self._travel(np.argwhere(occupied & nearby), pose, directions, normals,
-                                            obstacle_radius, reach)
-        to_unknown, _ = self._travel(np.argwhere(boundary & nearby), pose, directions, normals, radius, reach)
-        to_unknown = np.minimum(to_unknown, self._to_edge(pose, directions, scene.radius, reach))
+                                            self.obstacle_radius, reach)
+        to_unknown, _ = self._travel(np.argwhere(boundary & nearby), pose, directions, normals,
+                                     self.unknown_radius, reach)
+        edge = self._to_edge(pose, directions, scene.radius, reach)
+        to_unknown = np.minimum(to_unknown, edge)
         tau = np.minimum(to_obstacle, to_unknown)
         provenance = tuple("parallax_verified" if obstacle <= unknown else "abstain"
                            for obstacle, unknown in zip(to_obstacle, to_unknown, strict=True))
         thin = tuple(bool(cell is not None and self.thin[cell]) for cell in nearest)
-        return ClearanceEnvelope(
+        envelope = ClearanceEnvelope(
             bearings=tuple(float(value) for value in bearings),
             tau=tuple(scene.action_seconds(float(value)) for value in tau),
             sigma=(SIGMA,) * ENVELOPE_BEARINGS, provenance=provenance, thin_hazard=thin,
             zero_parallax=(False,) * ENVELOPE_BEARINGS,
         )
+        # Request a small heading change where the near field interrupts a
+        # survey. The reverse survey stays on a known centerline because the
+        # camera cannot look into that motion. The envelope still abstains
+        # where the flank of either motion has not been seen.
+        needs = []
+        for bearing in (0.0, math.pi):
+            sector = np.cos(bearings - bearing) >= math.cos(math.pi / 12)
+            room = np.minimum(to_obstacle, edge)[sector].min()
+            gap = (to_unknown < to_obstacle) & (tau < 0.12 * scene.full_speed)
+            if not (gap & sector).any() or room < 0.08 * scene.full_speed:
+                continue
+            if bearing != 0.0:
+                back = 0.08 * scene.full_speed
+                a = pose.x, pose.z
+                b = pose.x - back * math.cos(pose.heading), pose.z - back * math.sin(pose.heading)
+                if not g.segment_clear(observed == g.FREE, self.grid, a, b):
+                    continue
+            needs.append(EpistemicNeed("parallax_at", "rotational_sweep", bearing, NATS_PER_CELL,
+                                       "moderate_speed", tick, 0.15))
+        return envelope, tuple(needs)
 
     def _travel(self, cells: np.ndarray, pose: SimPose, directions: np.ndarray, normals: np.ndarray,
                 radius: float, reach: float) -> tuple[np.ndarray, list[tuple[int, int] | None]]:
@@ -450,6 +489,7 @@ class ContactState:
     next_frame: int = 1
     events: int = 0
     contacts: int = 0
+    probes: int = 0
     travelled: float = 0.0  # action-seconds
     window: deque = field(default_factory=lambda: deque(maxlen=PROGRESS_WINDOW))  # (commanded, pose before)
 
@@ -473,7 +513,9 @@ class OracleContacts:
             if frame.contact and not frames[index - 1].contact:
                 state.events += 1
                 state.contacts += 1
-                events.append(self._event(state.events, frame, inputs))
+                event = self._event(state.events, frame, inputs)
+                events.append(event)
+                state.probes += int(event.probe)
         state.next_frame = len(frames)
         window_commanded = sum(item[0] for item in state.window)
         start = state.window[0][1]
@@ -484,15 +526,19 @@ class OracleContacts:
         progress = Progress(PROGRESS_WINDOW, window_commanded, achieved,
                             stuck_suspected=window_commanded >= STUCK_COMMANDED
                             and max(achieved, yaw) < STUCK_RATIO * window_commanded)
-        rate = state.contacts / max(state.travelled, 1e-6)
-        risk = RiskBudget(rate, 0.0, rate, rate_budget=0.02, eps_explore=0.02, probe_allowance=0.25)
+        exposure = max(state.travelled, 1e-6)
+        risk = RiskBudget(state.contacts / exposure, state.probes / exposure,
+                          (state.contacts - state.probes) / exposure, rate_budget=0.02, eps_explore=0.02,
+                          probe_allowance=0.25)
         return state, Contacts(tuple(events), progress, risk, freeze_until=inputs.frame_index)
 
     def _event(self, number: int, frame: TruthFrame, inputs: UnderstandingInputs) -> ContactEvent:
         bearing, severity = contact_bearing_and_severity(self.trajectory.scene, frame)
+        need = None if inputs.mission is None else inputs.mission.serving
+        probe = need is not None and abs(frame.throttle) <= need.max_closing_speed
         return ContactEvent(
-            f"contact-{number}", inputs.frame_index, "confirmed", "bump", bearing, severity, 1.0,
-            None if inputs.mission is None else inputs.mission.target, probe=False, duration=1,
+            f"contact-{number}", inputs.frame_index, "confirmed", "probe_contact" if probe else "bump",
+            bearing, severity, 1.0, None if inputs.mission is None else inputs.mission.target, probe=probe, duration=1,
         )
 
 

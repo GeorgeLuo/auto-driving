@@ -11,6 +11,7 @@ envelope nearest the point, lined up with it, as through a doorway.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, replace
 from statistics import NormalDist
 
 from autonomy.decision_cycle.context import DecisionFrameContext
@@ -24,14 +25,26 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     moving_direction,
     occluded,
     open_bearing,
+    sweep_command,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
-from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import route_waypoint
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import Opening, opening_toward, route_waypoint
 
 GAP_DEPTH = 0.35  # action-seconds of clearance a bearing needs to count as a way through
 EDGE = 0.1  # action-seconds: an obstacle this close beyond a frontier's point does not hide it
 GAP_MARGIN = 0.15  # action-seconds kept short of the far side of a way through
+APPROACH_KEY = "proposal.frontier_explorer.opening"
+
+
+@dataclass(frozen=True)
+class OpeningApproach:
+    """Commit to aligning with the same opening while the view of its jambs changes."""
+
+    frontier_id: str
+    opening: Opening
+    until: int
+    crossing: bool = False
 
 
 class FrontierExplorer:
@@ -45,15 +58,59 @@ class FrontierExplorer:
         if contract is None or mission is None or mission.active_plugin != self.plugin_id:
             return inactive(self.plugin_id, context, "not in charge")
         frontier = next((item for item in contract.graph.frontiers if item.frontier_id == mission.target), None)
+        if mission.serving is not None and mission.serving.excitation == "rotational_sweep":
+            goal = None if frontier is None else goal_for(contract, frontier, mission.eps)[0]
+            command = sweep_command(contract, mission.serving, goal=goal, creep=mission.creep_speed)
+            return drive(self.plugin_id, context, command, f"{mission.phase}: near-field sweep", confidence=0.8)
         if frontier is None:
             return inactive(self.plugin_id, context, "no frontier to explore")
         goal, heading, via = goal_for(contract, frontier, mission.eps)
+        if frontier.failed_attempts > 0 and context.shared_memory is not None:
+            held = context.shared_memory.get(APPROACH_KEY)
+            approach = held if isinstance(held, OpeningApproach) else None
+            approach, staged = stage_opening(contract, frontier, approach, mission.eps)
+            context.shared_memory[APPROACH_KEY] = approach
+            if staged is not None:
+                goal, heading, via = staged
         command = drive_toward(contract, goal, self.driving, eps=mission.eps, heading=heading,
                                moving=moving_direction(context.shared_memory))
         if command is None:
             return inactive(self.plugin_id, context, f"no clear arc toward {frontier.frontier_id}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {frontier.frontier_id} via {via}",
                      confidence=0.8)
+
+
+def stage_opening(contract: SpatialContract, frontier: Frontier, approach: OpeningApproach | None, eps: float
+                  ) -> tuple[OpeningApproach | None, tuple[tuple[float, float], float, str] | None]:
+    """On a retry, aim a full turn radius before the jambs and cross on their normal."""
+    fix, kinematics = contract.origin_fix, contract.kinematics
+    if fix is None or kinematics is None:
+        return None, None
+    z_score = NormalDist().inv_cdf(1.0 - eps)
+    if approach is None or approach.frontier_id != frontier.frontier_id:
+        target = frontier.x, frontier.z
+        if not occluded(contract.envelope, body_point(fix, *target), z_score, slack=EDGE):
+            return None, None
+        opening = opening_toward(contract, target, z_score)
+        if opening is None:
+            return None, None
+        approach = OpeningApproach(frontier.frontier_id, opening, contract.frame_index + 45)
+    if contract.frame_index >= approach.until:
+        return approach, None
+    opening = approach.opening
+    nx, nz = math.cos(opening.heading), math.sin(opening.heading)
+    progress = (fix.x - opening.x) * nx + (fix.z - opening.z) * nz
+    if progress >= 0.16:
+        return replace(approach, until=contract.frame_index), None
+    stage = opening.x - nx * kinematics.turn_radius, opening.z - nz * kinematics.turn_radius
+    aligned = (math.hypot(fix.x - stage[0], fix.z - stage[1]) <= 0.12
+               and abs(math.remainder(fix.heading - opening.heading, math.tau)) <= 0.30)
+    if approach.crossing or aligned:
+        through = opening.x + nx * 0.22, opening.z + nz * 0.22
+        return replace(approach, crossing=True), (through, opening.heading, "aligned opening")
+    if occluded(contract.envelope, body_point(fix, *stage), z_score, slack=EDGE):
+        return approach, None
+    return approach, (stage, opening.heading, "opening staging pose")
 
 
 def goal_for(contract: SpatialContract, frontier: Frontier,

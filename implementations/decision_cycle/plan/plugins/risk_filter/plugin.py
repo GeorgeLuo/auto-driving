@@ -25,7 +25,9 @@ from implementations.decision_cycle.memory.shared.spatial_contract.publication i
 from implementations.decision_cycle.memory.shared.spatial_contract.values import SpatialContract
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome, FilterStatus
-from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import STEP, clear_travel, steering_curvature
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
+    STEP, clear_travel, steering_curvature, sweep_needs,
+)
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
 
@@ -90,11 +92,37 @@ class RiskFilter:
                                 z_score=NormalDist().inv_cdf(1.0 - mission.eps), margin=self.margin)
         barrier = bound - stopping
         if bound <= 0.0:
+            if self._allows_sweep(contract, mission, command.throttle, curvature, stopping):
+                return Verdict("feasible", command.throttle, barrier, "requested near-field sweep")
             return Verdict("rejected", 0.0, barrier, "no clear travel along the arc")
         cap = max(mission.creep_speed, min(1.0, bound / reaction))
         if abs(command.throttle) <= cap:
             return Verdict("feasible", command.throttle, barrier, "within the speed cap")
         return Verdict("filtered", direction * cap, barrier, f"capped at {cap:.2f}")
+
+    def _allows_sweep(self, contract: SpatialContract, mission: Mission, throttle: float,
+                      curvature: float, stopping: float) -> bool:
+        """An explicit sweep may probe unknown space at creep within the contact budget."""
+        need, risk = mission.serving, contract.risk
+        if need is None or need not in sweep_needs(contract) or risk is None:
+            return False
+        if risk.probe_rate >= risk.rate_budget * risk.probe_allowance:
+            return False
+        if not 0.0 < abs(throttle) <= min(mission.creep_speed, need.max_closing_speed):
+            return False
+        end = 0.0 if throttle > 0.0 else math.pi
+        chord = end + math.copysign(stopping, throttle) * curvature / 2
+        if abs(math.remainder(chord - need.bearing, math.tau)) >= math.pi / 12:
+            return False
+        envelope = contract.envelope
+        z_score = NormalDist().inv_cdf(1.0 - mission.eps)
+        nearby = [(tau, sigma, source) for bearing, tau, sigma, source in zip(
+            envelope.bearings, envelope.tau, envelope.sigma, envelope.provenance, strict=True,
+        ) if abs(math.remainder(bearing - chord, math.tau)) <= math.pi / 12]
+        return any(source == "abstain" for _, _, source in nearby) and all(
+            source == "abstain" or tau - z_score * sigma >= stopping + self.margin
+            for tau, sigma, source in nearby
+        )
 
     def _idle(self, context: DecisionFrameContext, candidates: tuple[ActionProposal, ...]) -> ActionPlan:
         return ActionPlan(frame_id=context.frame_id, timestamp_ms=context.timestamp_ms, status="idle",

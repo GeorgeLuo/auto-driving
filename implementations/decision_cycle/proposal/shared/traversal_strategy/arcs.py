@@ -24,6 +24,7 @@ from autonomy.decision_cycle.proposal.values import ProposedVehicleCommand
 from autonomy.shared_memory import SharedMemory
 from implementations.decision_cycle.memory.shared.spatial_contract.values import (
     ClearanceEnvelope,
+    EpistemicNeed,
     Kinematics,
     OriginFix,
     SpatialContract,
@@ -368,6 +369,32 @@ def moving_direction(shared_memory: SharedMemory | None) -> int:
         return 0
     throttle = applications[-1].control.throttle
     return 1 if throttle > 0 else -1 if throttle < 0 else 0
+
+
+def sweep_needs(contract: SpatialContract) -> tuple[EpistemicNeed, ...]:
+    """The unexpired local surveys that can be served by an Ackermann arc."""
+    return tuple(need for need in contract.needs if need.axis == "parallax_at"
+                 and need.excitation == "rotational_sweep" and need.expires_at >= contract.frame_index
+                 and need.max_closing_speed > 0.0 and abs(math.sin(need.bearing)) < 1e-6)
+
+
+def sweep_command(contract: SpatialContract, need: EpistemicNeed, *, goal: tuple[float, float] | None,
+                  creep: float) -> ProposedVehicleCommand:
+    """Creep toward the survey bearing while turning the camera toward the navigation goal."""
+    fix = contract.origin_fix
+    direction = 1 if math.cos(need.bearing) > 0 else -1
+    aim = (0.0, 0.0) if goal is None or fix is None else body_point(fix, *goal)
+    if math.hypot(*aim) < STEP:
+        # Turn into an observed flank when the axial ray is incomplete. If
+        # both flanks are unknown, first extend the camera's central sightline.
+        flank = max(((tau, bearing) for bearing, tau in zip(contract.envelope.bearings, contract.envelope.tau,
+                                                           strict=True) if 0.0 < abs(bearing) < math.pi / 12),
+                    default=(0.0, 0.0))
+        steering = -math.copysign(1.0, flank[1]) if flank[0] >= 0.1 else 0.0
+    else:
+        error = math.remainder(math.atan2(aim[1], aim[0]) - need.bearing, math.tau)
+        steering = -direction * max(-1.0, min(1.0, error / 0.5))
+    return ProposedVehicleCommand(steering=steering, throttle=direction * min(creep, need.max_closing_speed))
 
 
 def drive_toward(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,

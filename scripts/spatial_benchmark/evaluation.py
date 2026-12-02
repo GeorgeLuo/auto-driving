@@ -108,13 +108,13 @@ class Layout:
 
 
 def spec_grade(trajectory: Trajectory, samples: list[DecisionSample], *, open_frontiers: int, budget: int,
-               criteria: Criteria = CRITERIA) -> dict[str, Any]:
+               stopped: int, criteria: Criteria = CRITERIA) -> dict[str, Any]:
+    """Grade the trial using the stop that the runner confirmed on every native frame."""
     scene = trajectory.scene
     coverage = observed_reachable(trajectory, samples)
     contacts = contact_events(trajectory)
     final = samples[-1].pose
     x, z, heading = relative_pose(trajectory.origin, final, scene.full_speed)
-    stopped = trailing_stop(samples)
     stuck = any(sample.phase == "stuck_reported" for sample in samples)
     checks = {
         "coverage": coverage >= criteria.coverage,
@@ -208,17 +208,6 @@ def contact_events(trajectory: Trajectory) -> list[dict[str, Any]]:
             events.append({"frame": frames[index].pose.frame, "bearing": round(bearing, 3),
                            "severity": round(severity, 3)})
     return events
-
-
-def trailing_stop(samples: list[DecisionSample]) -> int:
-    """Trailing decisions with zero throttle over which the body did not move."""
-    count = 0
-    for before, after in zip(reversed(samples[:-1]), reversed(samples[1:]), strict=False):
-        moved = math.hypot(after.pose.x - before.pose.x, after.pose.z - before.pose.z) > 1e-4
-        if after.throttle != 0 or moved:
-            break
-        count += 1
-    return count
 
 
 def legacy_stop(samples: list[DecisionSample]) -> int:

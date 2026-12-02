@@ -20,6 +20,7 @@ from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import (
     MissionConfig,
     PhaseState,
     advance,
+    survey_need,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
@@ -51,7 +52,9 @@ class MissionFsm:
         exploring = state.phase in EXPLORING or (state.phase in ("recover", "safe_hold") and state.resume in EXPLORING)
         MISSION.write(shared_memory, Mission(
             frame_index=context.frame_index, phase=state.phase, active_plugin=IN_CHARGE[state.phase],
-            target=state.target if exploring else None, serving=None,
+            target=state.target if exploring else None,
+            serving=survey_need(state, contract) if state.phase in ("cold_start", "epistemic_probe")
+            or (homing and state.idle) else None,
             eps=self.config.eps_home if homing else self.config.eps_explore, creep_speed=self.config.creep_speed,
         ))
         return inactive(self.plugin_id, context, f"phase {state.phase}")

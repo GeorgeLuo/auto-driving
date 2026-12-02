@@ -12,15 +12,17 @@ import math
 from dataclasses import dataclass, replace
 from statistics import NormalDist
 
-from implementations.decision_cycle.memory.shared.spatial_contract.values import Frontier, SpatialContract
+from implementations.decision_cycle.memory.shared.spatial_contract.values import EpistemicNeed, Frontier, SpatialContract
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
-from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import body_point, lower_bound, occluded
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
+    body_point, lower_bound, occluded, sweep_needs,
+)
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Phase, RecoveryOutcome
 
 EXPLORING = frozenset({"explore", "epistemic_probe", "loop_close"})
 MOVING = EXPLORING | {"home", "dock"}
 IN_CHARGE: dict[Phase, str | None] = {
-    "cold_start": None, "explore": "frontier_explorer", "epistemic_probe": "frontier_explorer",
+    "cold_start": "frontier_explorer", "explore": "frontier_explorer", "epistemic_probe": "frontier_explorer",
     "loop_close": "frontier_explorer", "recover": "recovery", "safe_hold": "recovery",
     "home": "homing", "dock": "homing", "stop": "homing", "stuck_reported": None,
 }
@@ -40,7 +42,7 @@ class MissionConfig:
     dock_radius: float = 0.6  # action-seconds from place 0 where homing turns into docking
     dock_position: float = 0.15  # action-seconds
     dock_heading: float = 0.35  # radians
-    clear_tau: float = 0.3  # action-seconds of clearance ahead that ends a safe hold
+    clear_tau: float = 0.18  # room to resume normal planning after a safe-hold sweep
     clear_ticks: int = 3
     creep_speed: float = 0.15
     arrived: float = 0.1  # action-seconds from a frontier's point that count as having reached it
@@ -81,17 +83,15 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
     state = replace(state, handled_contact=max(state.handled_contact, latest_contact))
     stalled = (contract.progress is not None and contract.progress.stuck_suspected
                and tick - state.since >= config.stall_after)
-    if state.phase in MOVING and (fresh_contact or stalled):
-        if stalled and not fresh_contact and state.phase in EXPLORING and state.target is not None:
-            state = _defer_target(state, config, tick)
+    if (state.phase in MOVING and (fresh_contact or stalled)) or (state.phase == "cold_start" and fresh_contact):
         return _enter(state, "recover", tick, resume=state.phase)
     if state.phase == "recover":
-        return _after_recovery(state, outcome, tick)
+        return _after_recovery(state, outcome, config, tick)
     if state.phase in MOVING and verdict is not None and verdict.frame_index == tick - 1:
         if verdict.status == "rejected":
             return _enter(state, "safe_hold", tick, resume=state.phase)
         idle = state.idle + 1 if verdict.status == "no_candidate" else 0
-        if idle >= config.idle_ticks:
+        if idle >= config.idle_ticks and survey_need(state, contract) is None:
             return _enter(state, "recover", tick, resume=state.phase)
         state = replace(state, idle=idle)
     if state.phase == "safe_hold":
@@ -102,19 +102,15 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
 def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
     fix = contract.origin_fix
     if state.phase == "cold_start":
+        if survey_need(state, contract) is not None and not sweep_clear(contract, config):
+            return state
         return _enter(state, "explore", tick) if contract.kinematics is not None and fix is not None else state
     if state.phase in EXPLORING:
-        state = _note_arrival(state, contract, config, tick)
-        resting, given_up = _waiting(state, config, tick)
-        target = choose_target(contract, state.target, config, tick, resting=resting, given_up=given_up)
-        if target is not None and target != state.target:
-            chosen = next(item for item in contract.graph.frontiers if item.frontier_id == target)
-            budget = tick + config.approach_ticks + round(config.approach_per_reach * chosen.reach_cost)
-            return replace(state, target=target, target_since=tick, target_budget=budget, empty=0)
-        if target is not None:
-            return replace(state, empty=0)
-        empty = state.empty + 1
-        return _enter(state, "home", tick) if empty >= config.empty_ticks else replace(state, empty=empty)
+        return _explore(state, contract, config, tick)
+    if state.phase in ("home", "dock") and choose_target(contract, None, config, tick) is not None:
+        # A new view on the return leg can open a previously unreachable
+        # frontier. Finish exploring before committing to a stop.
+        return _explore(_enter(state, "explore", tick), contract, config, tick)
     if (state.phase == "home" and fix is not None and math.hypot(fix.x, fix.z) <= config.dock_radius
             and not occluded(contract.envelope, body_point(fix, 0.0, 0.0),
                              NormalDist().inv_cdf(1.0 - config.eps_home), slack=0.03)):
@@ -123,6 +119,28 @@ def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfi
             and abs(fix.heading) <= config.dock_heading):
         return _enter(state, "stop", tick)
     return state
+
+
+def _explore(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
+    if state.phase == "epistemic_probe" and (survey_need(state, contract) is None or tick - state.since >= 6):
+        state = _enter(state, "explore", tick)
+    elif state.phase == "explore" and state.idle and survey_need(state, contract) is not None:
+        return _enter(state, "epistemic_probe", tick)
+    noted = _note_arrival(state, contract, config, tick)
+    if noted.target != state.target:
+        # Publish the released target for one decision so memory can
+        # distinguish a failed approach from a change in utility.
+        return noted
+    resting, given_up = _waiting(state, config, tick)
+    target = choose_target(contract, state.target, config, tick, resting=resting, given_up=given_up)
+    if target is not None and target != state.target:
+        chosen = next(item for item in contract.graph.frontiers if item.frontier_id == target)
+        budget = tick + config.approach_ticks + round(config.approach_per_reach * chosen.reach_cost)
+        return replace(state, target=target, target_since=tick, target_budget=budget, empty=0)
+    if target is not None:
+        return replace(state, empty=0)
+    empty = state.empty + 1
+    return _enter(state, "home", tick) if empty >= config.empty_ticks else replace(state, empty=empty)
 
 
 def _note_arrival(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
@@ -159,13 +177,43 @@ def _waiting(state: PhaseState, config: MissionConfig, tick: int) -> tuple[froze
     return resting, given_up
 
 
-def _after_recovery(state: PhaseState, outcome: RecoveryOutcome | None, tick: int) -> PhaseState:
+def _after_recovery(state: PhaseState, outcome: RecoveryOutcome | None, config: MissionConfig, tick: int) -> PhaseState:
     if outcome is None or outcome.episode_id == state.handled_episode or outcome.status == "running":
         return state
     handled = replace(state, handled_episode=outcome.episode_id)
     if outcome.status == "recovered":
+        if state.resume in EXPLORING and state.target is not None:
+            handled = _defer_target(handled, config, tick)
         return _enter(handled, handled.resume, tick)
+    if outcome.status == "escalated" and state.target is not None:
+        handled = _defer_target(handled, config, tick)
     return _enter(handled, "safe_hold" if outcome.status == "escalated" else "stuck_reported", tick)
+
+
+def survey_need(state: PhaseState, contract: SpatialContract) -> EpistemicNeed | None:
+    """Prefer a survey in the direction of the navigation goal when both ends can move."""
+    needs = sweep_needs(contract)
+    fix = contract.origin_fix
+    if fix is None or not fix.valid or contract.kinematics is None:
+        return None
+    if not needs or contract.risk is None or contract.risk.probe_rate >= (
+        contract.risk.rate_budget * contract.risk.probe_allowance
+    ):
+        return None
+    frontier = next((item for item in contract.graph.frontiers if item.frontier_id == state.target), None)
+    if state.phase == "cold_start":
+        return needs[0]
+    if frontier is None and state.phase not in ("home", "dock"):
+        return needs[0]
+    goal = (0.0, 0.0) if frontier is None else (frontier.x, frontier.z)
+    x, y = body_point(fix, *goal)
+    aim = math.atan2(y, x)
+    return min(needs, key=lambda need: abs(math.remainder(need.bearing - aim, math.tau)))
+
+
+def sweep_clear(contract: SpatialContract, config: MissionConfig) -> bool:
+    """Once a forward arc fits, ordinary exploration can take over the survey."""
+    return lower_bound(contract.envelope, 0.0, NormalDist().inv_cdf(1.0 - config.eps_explore)) >= 0.10
 
 
 def _holding(state: PhaseState, contract: SpatialContract, outcome: RecoveryOutcome | None,

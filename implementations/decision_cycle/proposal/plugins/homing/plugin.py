@@ -8,6 +8,7 @@ throttle; the mission confirms the stop.
 
 from __future__ import annotations
 
+import math
 from statistics import NormalDist
 
 from autonomy.decision_cycle.context import DecisionFrameContext
@@ -20,6 +21,8 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     drive_toward,
     moving_direction,
     occluded,
+    open_bearing,
+    sweep_command,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
@@ -29,10 +32,11 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.routes im
 class Homing:
     plugin_id = "homing"
 
-    def __init__(self, *, dock_cruise: float = 0.3, **driving: float) -> None:
+    def __init__(self, *, dock_cruise: float = 0.4, **driving: float) -> None:
         self.driving = Driving(**driving)  # pyright: ignore[reportArgumentType]
         self.docking = Driving(  # pyright: ignore[reportArgumentType]
-            **{"position_tolerance": 0.14, **driving, "cruise": dock_cruise, "reverse_cruise": dock_cruise},
+            **{"position_tolerance": 0.14, "min_throttle": 0.15, **driving,
+               "cruise": dock_cruise, "reverse_cruise": dock_cruise},
         )
 
     def propose(self, context: DecisionFrameContext) -> ActionProposal:
@@ -49,6 +53,9 @@ class Homing:
         command = drive_toward(contract, goal, self.docking if mission.phase == "dock" else self.driving,
                                eps=mission.eps, heading=heading,
                                moving=moving_direction(context.shared_memory))
+        if command is None and mission.serving is not None:
+            command = sweep_command(contract, mission.serving, goal=goal, creep=mission.creep_speed)
+            reason = "near-field sweep"
         if command is None:
             return inactive(self.plugin_id, context, f"no clear arc toward {reason}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
@@ -64,5 +71,15 @@ def home_goal(contract: SpatialContract, eps: float) -> tuple[tuple[float, float
     if occluded(contract.envelope, body_point(fix, origin.x, origin.z), z_score, slack=0.03):
         waypoint = route_waypoint(contract, origin.place_id, z_score)
         if waypoint is not None:
+            point = body_point(fix, *waypoint[0])
+            if occluded(contract.envelope, point, z_score, slack=0.03):
+                # A portal may have been traversed along a curve. Its end
+                # point can be behind a jamb from a different arrival angle.
+                gap = open_bearing(contract.envelope, point, z_score, depth=0.35, inset=1)
+                if gap is not None:
+                    bearing, travel = gap
+                    heading = fix.heading + bearing
+                    reach = min(travel - 0.12, max(0.35, math.hypot(*point)))
+                    return (fix.x + reach * math.cos(heading), fix.z + reach * math.sin(heading)), "portal opening"
             return waypoint
     return (origin.x, origin.z), origin.place_id

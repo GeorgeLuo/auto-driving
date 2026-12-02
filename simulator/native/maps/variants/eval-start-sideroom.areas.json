@@ -1,0 +1,85 @@
+{
+  "start_area": "start_room",
+  "start_pose": {
+    "x": 1.0,
+    "z": 3.7,
+    "headingRadians": 1.5707963267948966
+  },
+  "budget_decisions": 1100,
+  "areas": {
+    "start_room": [
+      -3,
+      3,
+      3,
+      6.4
+    ],
+    "hall": [
+      -3,
+      0.5,
+      3,
+      3
+    ],
+    "left": [
+      -3,
+      -3,
+      0,
+      0.5
+    ],
+    "right": [
+      0,
+      -3,
+      3,
+      0.5
+    ]
+  },
+  "doorways": {
+    "hall": {
+      "areas": [
+        "start_room",
+        "hall"
+      ],
+      "segment": [
+        [
+          0.6,
+          3.0
+        ],
+        [
+          1.45,
+          3.0
+        ]
+      ]
+    },
+    "left": {
+      "areas": [
+        "hall",
+        "left"
+      ],
+      "segment": [
+        [
+          -1.9,
+          0.5
+        ],
+        [
+          -1.1,
+          0.5
+        ]
+      ]
+    },
+    "right": {
+      "areas": [
+        "hall",
+        "right"
+      ],
+      "segment": [
+        [
+          1.1,
+          0.5
+        ],
+        [
+          1.9,
+          0.5
+        ]
+      ]
+    }
+  }
+}

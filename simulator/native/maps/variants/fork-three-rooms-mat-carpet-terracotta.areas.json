@@ -1,0 +1,85 @@
+{
+  "start_area": "hall",
+  "start_pose": {
+    "x": 0.0,
+    "z": 3.05,
+    "headingRadians": -1.5707963267948966
+  },
+  "budget_decisions": 2200,
+  "areas": {
+    "hall": [
+      -4.2,
+      0,
+      4.2,
+      3.6
+    ],
+    "left": [
+      -4.2,
+      -3.6,
+      -1.4,
+      0
+    ],
+    "middle": [
+      -1.4,
+      -3.6,
+      1.4,
+      0
+    ],
+    "right": [
+      1.4,
+      -3.6,
+      4.2,
+      0
+    ]
+  },
+  "doorways": {
+    "left": {
+      "areas": [
+        "hall",
+        "left"
+      ],
+      "segment": [
+        [
+          -3.2,
+          0
+        ],
+        [
+          -2.4,
+          0
+        ]
+      ]
+    },
+    "middle": {
+      "areas": [
+        "hall",
+        "middle"
+      ],
+      "segment": [
+        [
+          -0.4,
+          0
+        ],
+        [
+          0.4,
+          0
+        ]
+      ]
+    },
+    "right": {
+      "areas": [
+        "hall",
+        "right"
+      ],
+      "segment": [
+        [
+          2.4,
+          0
+        ],
+        [
+          3.2,
+          0
+        ]
+      ]
+    }
+  }
+}

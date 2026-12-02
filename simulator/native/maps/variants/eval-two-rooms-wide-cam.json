@@ -1,0 +1,162 @@
+{
+  "scenarioId": "eval-two-rooms-wide-cam",
+  "map": {
+    "columns": 6.0,
+    "rows": 6.0,
+    "obstacles": [
+      {
+        "id": "outer-far",
+        "x": 0.0,
+        "z": -3.0,
+        "width": 6.14,
+        "depth": 0.14,
+        "height": 2.4,
+        "rotationRadians": 0,
+        "boundary": true
+      },
+      {
+        "id": "outer-near",
+        "x": 0.0,
+        "z": 3.0,
+        "width": 6.14,
+        "depth": 0.14,
+        "height": 2.4,
+        "rotationRadians": 0,
+        "boundary": true
+      },
+      {
+        "id": "outer-left",
+        "x": -3.0,
+        "z": 0.0,
+        "width": 0.14,
+        "depth": 6.14,
+        "height": 2.4,
+        "rotationRadians": 0,
+        "boundary": true
+      },
+      {
+        "id": "outer-right",
+        "x": 3.0,
+        "z": 0.0,
+        "width": 0.14,
+        "depth": 6.14,
+        "height": 2.4,
+        "rotationRadians": 0,
+        "boundary": true
+      },
+      {
+        "id": "front-1",
+        "x": -2.45,
+        "z": 0.5,
+        "width": 1.1,
+        "depth": 0.14,
+        "height": 2.4,
+        "rotationRadians": 0,
+        "boundary": false
+      },
+      {
+        "id": "front-2",
+        "x": 0.0,
+        "z": 0.5,
+        "width": 2.2,
+        "depth": 0.14,
+        "height": 2.4,
+        "rotationRadians": 0,
+        "boundary": false
+      },
+      {
+        "id": "front-3",
+        "x": 2.45,
+        "z": 0.5,
+        "width": 1.1,
+        "depth": 0.14,
+        "height": 2.4,
+        "rotationRadians": 0,
+        "boundary": false
+      },
+      {
+        "id": "room-divider",
+        "x": 0.0,
+        "z": -1.25,
+        "width": 0.14,
+        "depth": 3.5,
+        "height": 2.4,
+        "rotationRadians": 0,
+        "boundary": false
+      }
+    ],
+    "floorMaterial": "shag-carpet",
+    "light": {
+      "ambient": 0.5,
+      "directionals": [
+        {
+          "direction": {
+            "x": 0.2,
+            "y": 1.6,
+            "z": -0.5
+          },
+          "intensity": 0.28,
+          "shadowStrength": 0.55,
+          "shadowSoftness": 0.09
+        },
+        {
+          "direction": {
+            "x": 0.2,
+            "y": 0.35,
+            "z": 1.0
+          },
+          "intensity": 0.55,
+          "shadowStrength": 0.2,
+          "shadowSoftness": 0.06
+        }
+      ]
+    },
+    "instances": []
+  },
+  "spawn": {
+    "x": 0.0,
+    "z": 2.2,
+    "headingRadians": -1.5707963267948966
+  },
+  "tour": {
+    "x": 0.0,
+    "z": 2.2,
+    "headingRadians": -1.5707963267948966,
+    "steering": 0
+  },
+  "vehicle": {
+    "speedUnitsPerFrame": 0.037,
+    "wheelbase": 0.46,
+    "radius": 0.046,
+    "maxSteeringAngleRadians": 0.6457718232379019
+  },
+  "fps": 60,
+  "camera": {
+    "height": 0.09,
+    "pitchDownRadians": 0.135,
+    "verticalFovDegrees": 90.0,
+    "near": 0.012,
+    "far": 14,
+    "barrelDistortion": 0.44,
+    "vignette": 0.14
+  },
+  "materials": {
+    "floor": [
+      214,
+      206,
+      194
+    ],
+    "obstacle": [
+      38,
+      88,
+      169
+    ],
+    "wall": [
+      38,
+      88,
+      169
+    ],
+    "seed": 0,
+    "textureScale": 1.25
+  }
+}

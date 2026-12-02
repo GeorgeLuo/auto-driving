@@ -75,6 +75,11 @@ class PhaseState:
     target_budget: int = 0  # the tick by which it should have been reached
     abandoned: str | None = None  # this tick's failed approach
 
+    def risk_eps(self, config: MissionConfig) -> float:
+        """Keep the same clearance quantile through recovery, safe hold and resumption."""
+        phase = self.resume if self.phase in ("recover", "safe_hold") else self.phase
+        return config.eps_home if phase in ("home", "dock", "stop") else config.eps_explore
+
 
 def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome | None,
             outcome: RecoveryOutcome | None, config: MissionConfig, *, tick: int) -> PhaseState:
@@ -259,7 +264,7 @@ def _holding(state: PhaseState, contract: SpatialContract, outcome: RecoveryOutc
              config: MissionConfig, tick: int) -> PhaseState:
     if outcome is not None and outcome.status == "stuck" and outcome.episode_id != state.handled_episode:
         return _enter(replace(state, handled_episode=outcome.episode_id), "stuck_reported", tick)
-    z_score = NormalDist().inv_cdf(1.0 - config.eps_explore)
+    z_score = NormalDist().inv_cdf(1.0 - state.risk_eps(config))
     room = max(lower_bound(contract.envelope, bearing, z_score) for bearing in (0.0, math.pi))
     clear = state.clear + 1 if room >= config.clear_tau else 0
     if clear >= config.clear_ticks:

@@ -96,6 +96,27 @@ class MissionTests(unittest.TestCase):
             self.assertEqual(self.decide(tick, certain).phase, "safe_hold")
         self.assertEqual(self.decide(7, certain).phase, "explore")
 
+    def test_safe_hold_resuming_home_waits_for_homing_clearance(self):
+        self.shared[STATE_KEY] = PhaseState(phase="safe_hold", resume="home")
+        # The exploration bound exceeds clear_tau, but the homing bound falls short.
+        uncertain = contract(envelope=envelope(0.30, sigma=0.05))
+        for tick in range(1, 5):
+            self.assertEqual(self.decide(tick, uncertain).phase, "safe_hold")
+        clear = replace(uncertain, envelope=envelope(0.34, sigma=0.05))
+        for tick in (5, 6):
+            self.assertEqual(self.decide(tick, clear).phase, "safe_hold")
+        self.assertEqual(self.decide(7, clear).phase, "home")
+
+    def test_recovery_and_safe_hold_publish_the_resumed_phases_risk_budget(self):
+        config = self.plugin.config
+        seam = contract(envelope=envelope(0.30, sigma=0.05))
+        for phase in ("recover", "safe_hold"):
+            for resume, eps in (("explore", config.eps_explore), ("home", config.eps_home), ("dock", config.eps_home)):
+                with self.subTest(phase=phase, resume=resume):
+                    self.shared[STATE_KEY] = PhaseState(phase=phase, resume=resume)
+                    decision = self.decide(1, seam)
+                    self.assertEqual((decision.phase, decision.eps), (phase, eps))
+
     def test_home_and_dock_wait_for_a_valid_recent_ray_registration(self):
         self.plugin = MissionFsm(fix_max_age=2)
         for bad_fix in (None, replace(fix(), valid=False), replace(fix(), age=3), replace(fix(), source="graph")):

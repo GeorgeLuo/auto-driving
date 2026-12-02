@@ -59,7 +59,7 @@ class MissionFsm:
             target=state.target if exploring else None,
             serving=survey_need(state, contract) if state.phase in ("cold_start", "epistemic_probe", "safe_hold")
             or (homing and state.idle) else None,
-            eps=self.config.eps_home if homing else self.config.eps_explore, creep_speed=self.config.creep_speed,
+            eps=state.risk_eps(self.config), creep_speed=self.config.creep_speed,
             abandoned=state.abandoned,
         ))
         return inactive(self.plugin_id, context, f"phase {state.phase}")

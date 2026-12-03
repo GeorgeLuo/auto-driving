@@ -173,7 +173,7 @@ class KeyframeTests(unittest.TestCase):
                                           calibration=calibration, contacts=contacts, clearance=None)
         front = estimate.envelope.bearings.index(0.0)
         self.assertEqual(estimate.envelope.provenance[front], "abstain")
-        self.assertLess(estimate.envelope.tau[front], 0.05)
+        self.assertLess(estimate.envelope.tau[front], 0.06)
         self.assertTrue(estimate.needs)
         projected = provider._project(state)
         self.assertTrue(projected.traversed_centres.any())

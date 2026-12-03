@@ -349,6 +349,13 @@ class _FloorBounds:
     limits: np.ndarray
     position: float
     heading: float
+    minima: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if self.minima is None and len(self.bearings) and (self.position or self.heading):
+            columns = np.arange(len(self.bearings))
+            minima = np.minimum.accumulate(np.where(columns >= columns[:, None], self.limits, np.inf), axis=1)
+            object.__setattr__(self, "minima", minima)
 
     def supported(self, angle: np.ndarray, distance: np.ndarray, far_corner: np.ndarray) -> np.ndarray:
         if not len(self.bearings):
@@ -372,9 +379,8 @@ class _FloorBounds:
     def _nearby_limit(self, lower: np.ndarray, upper: np.ndarray) -> np.ndarray:
         left = np.searchsorted(self.bearings, lower, side="right") - 1
         right = np.searchsorted(self.bearings, upper)
-        columns = np.arange(len(self.bearings))
-        minima = np.minimum.accumulate(np.where(columns >= columns[:, None], self.limits, np.inf), axis=1)
-        return minima[left.clip(0, len(columns) - 1), right.clip(0, len(columns) - 1)]
+        last = len(self.bearings) - 1
+        return self.minima[left.clip(0, last), right.clip(0, last)]
 
 
 def floor_contributions(

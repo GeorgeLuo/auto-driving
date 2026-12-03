@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
@@ -18,12 +19,14 @@ from .raster import (
 )
 
 ENVELOPE_BEARINGS = 72
-SIGMA, MAX_VERIFIED_SIGMA = 0.01, 0.10
+SIGMA, MAX_VERIFIED_SIGMA = 0.01, 0.15
 POLAR_RADIAL_BIN = 0.05
-VIS_POS_DEDUP, VIS_YAW_DEDUP = 0.03, 0.04
+VIS_POS_DEDUP, VIS_YAW_DEDUP = 0.20, 0.45
+MAX_VIS_VIEWS, MAX_FLOOR_TRACK_SCANS = 16, 8
+FOOTPRINT_BIN = 0.02
 SWEEP_GAP_TAU, SWEEP_ROOM_TAU, SWEEP_SECTOR = 0.12, 0.08, math.pi / 12
 OBSTACLE_PAD = 0.025 * math.sqrt(0.5)
-FLOOR_PAD = 0.0125
+FLOOR_PAD = OBSTACLE_PAD
 
 BEARINGS = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)
 DIRECTIONS = np.column_stack((np.cos(BEARINGS), np.sin(BEARINGS)))
@@ -31,33 +34,101 @@ NORMALS = np.column_stack((-DIRECTIONS[:, 1], DIRECTIONS[:, 0]))
 REVERSE_PROBE = np.column_stack((-np.linspace(0.02, 0.08, 4), np.zeros(4)))
 
 
+def _pose_duplicate(positions: list[tuple[float, float, float]], accepted: list[int], index: int) -> bool:
+    x, z, heading = positions[index]
+    limit2 = VIS_POS_DEDUP ** 2
+    for other in accepted:
+        ox, oz, oheading = positions[other]
+        if (x - ox) ** 2 + (z - oz) ** 2 > limit2:
+            continue
+        yaw = abs(math.remainder(heading - oheading, math.tau))
+        if yaw <= VIS_YAW_DEDUP:
+            return True
+    return False
+
+
+def _visible_scans(nearby: list[tuple[Pose, Scan]], *, cap: int = MAX_VIS_VIEWS, keep_contacts: bool = True,
+) -> list[tuple[Pose, Scan]]:
+    """Keep a pose-diverse obstacle window, including the newest scan and contacts."""
+    if not nearby:
+        return []
+    positions = [(point.x, point.z, point.heading) for point, _ in nearby]
+    selected: list[tuple[Pose, Scan]] = []
+    accepted: list[int] = []
+    for index, item in enumerate(nearby):
+        forced = index == 0 or (keep_contacts and bool(item[1].contacts))
+        if not forced and (len(selected) >= cap or _pose_duplicate(positions, accepted, index)):
+            continue
+        selected.append(item)
+        accepted.append(index)
+    if len(selected) <= cap:
+        return selected
+    forced = [item for index, item in enumerate(selected) if index == 0 or item[1].contacts]
+    optional = [item for index, item in enumerate(selected) if index and not item[1].contacts]
+    kept = forced[:cap]
+    return kept + optional[:cap - len(kept)]
+
+
+def _world_pose(origin: Pose, scan: Scan) -> Pose:
+    cached = getattr(scan, "_polar_pose", None)
+    if cached is not None and cached[0] == origin:
+        return cached[1]
+    local = scan.pose
+    cosine, sine = math.cos(origin.heading), math.sin(origin.heading)
+    point = Pose(
+        origin.x + local.x * cosine - local.z * sine,
+        origin.z + local.x * sine + local.z * cosine,
+        math.remainder(origin.heading + local.heading, math.tau),
+    )
+    object.__setattr__(scan, "_polar_pose", (origin, point))
+    return point
+
+
+def _footprint_cells(point: Pose, scan: Scan) -> np.ndarray | None:
+    if not scan.footprint:
+        return None
+    token = (point.x, point.z, point.heading)
+    cached = getattr(scan, "_polar_cells", None)
+    if cached is not None and cached[0] == token:
+        return cached[1]
+    local = np.frombuffer(scan.footprint, dtype="<i2").reshape(-1, 2) / SCALE
+    cosine, sine = math.cos(point.heading), math.sin(point.heading)
+    bias, span = 1 << 20, 1 << 21
+    ix = np.rint((point.x + local[:, 0] * cosine - local[:, 1] * sine) / FOOTPRINT_BIN).astype(np.int64)
+    iz = np.rint((point.z + local[:, 0] * sine + local[:, 1] * cosine) / FOOTPRINT_BIN).astype(np.int64)
+    packed = (ix + bias) * span + (iz + bias)
+    object.__setattr__(scan, "_polar_cells", (token, packed))
+    return packed
+
+
+def _binned_footprint(nearby: list[tuple[Pose, Scan]], pose: Pose | None, far: float, radius: float) -> np.ndarray:
+    cells = [packed for point, scan in nearby if (packed := _footprint_cells(point, scan)) is not None]
+    if not cells:
+        return np.empty((0, 2))
+    bias, span = 1 << 20, 1 << 21
+    packed = np.unique(np.concatenate(cells))
+    footprint = np.column_stack((packed // span - bias, packed % span - bias)) * FOOTPRINT_BIN
+    if pose is not None and len(footprint):
+        footprint = footprint[np.hypot(footprint[:, 0] - pose.x, footprint[:, 1] - pose.z) <= far + radius]
+    return footprint
+
+
 def _scan_window(
     pose: Pose | None, places: tuple[Keyframe, ...], far: float, radius: float,
-) -> tuple[list[tuple[Pose, Scan]], np.ndarray]:
-    nearby = [(place.pose.compose(scan.pose), scan) for place in places for scan in place.scans]
-    nearby = [(point, scan) for point, scan in nearby
-              if pose is None or math.hypot(point.x - pose.x, point.z - pose.z) <= 2 * far]
-    nearby.sort(key=lambda item: item[1].tick, reverse=True)
-    positions = np.array([(point.x, point.z, point.heading) for point, _ in nearby]).reshape(-1, 3)
-    selected = []
-    accepted = np.zeros(len(nearby), dtype=bool)
-    for index, (point, scan) in enumerate(nearby):
-        if not scan.contacts and not scan.floor_rays and index:
-            difference = positions[:index] - positions[index]
-            yaw = np.abs(np.remainder(difference[:, 2] + math.pi, math.tau) - math.pi)
-            distance2 = np.square(difference[:, 0]) + np.square(difference[:, 1])
-            nearby_position = distance2 <= VIS_POS_DEDUP**2
-            similar_heading = yaw <= VIS_YAW_DEDUP
-            if np.any(accepted[:index] & nearby_position & similar_heading):
+) -> tuple[list[tuple[Pose, Scan]], list[tuple[Pose, Scan]], np.ndarray]:
+    limit = None if pose is None else 2 * far
+    nearby = []
+    for place in places:
+        for scan in place.scans:
+            point = _world_pose(place.pose, scan)
+            if limit is not None and math.hypot(point.x - pose.x, point.z - pose.z) > limit:
                 continue
-        accepted[index] = True
-        selected.append((point, scan))
-    paths = [point.points(np.frombuffer(scan.footprint, dtype="<i2").reshape(-1, 2) / SCALE)
-             for point, scan in nearby if scan.footprint]
-    footprint = np.unique(np.concatenate(paths), axis=0) if paths else np.empty((0, 2))
-    if pose is not None:
-        footprint = footprint[np.hypot(footprint[:, 0] - pose.x, footprint[:, 1] - pose.z) <= far + radius]
-    return selected, footprint
+            nearby.append((point, scan))
+    nearby.sort(key=lambda item: item[1].tick, reverse=True)
+    visible = _visible_scans(nearby)
+    tracks = _visible_scans([item for item in nearby if item[1].floor_rays], cap=MAX_FLOOR_TRACK_SCANS,
+                            keep_contacts=False)
+    return visible, tracks, _binned_footprint(nearby, pose, far, radius)
 
 
 @dataclass(frozen=True, eq=False)
@@ -126,46 +197,135 @@ def _view(pose: Pose, scan: Scan, *, height: float, optics: Optics, far: float, 
                  track_bearings, distance[retained], track_near, half_width, height)
 
 
-def _footprint_mask(points: np.ndarray, footprint: np.ndarray, radius: float) -> np.ndarray:
-    covered = np.zeros(len(points), dtype=bool)
-    # Chunk spatial comparisons to keep peak memory independent of path length.
-    for centres in np.array_split(footprint, max(1, math.ceil(len(footprint) / 32))):
-        if len(centres):
-            todo = np.flatnonzero(~covered)
-            x = points[todo, 0, None] - centres[:, 0]
-            z = points[todo, 1, None] - centres[:, 1]
-            covered[todo] = np.any(x * x + z * z <= radius**2, axis=1)
+_DISK_OFFSETS: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _disk_offsets(radius: float) -> tuple[np.ndarray, np.ndarray]:
+    cached = _DISK_OFFSETS.get(radius)
+    if cached is not None:
+        return cached
+    limit = radius / FOOTPRINT_BIN + math.sqrt(2) / 2 + 1e-9
+    span = int(math.floor(limit))
+    axis = np.arange(-span, span + 1, dtype=np.int32)
+    ox, oz = np.meshgrid(axis, axis, indexing="ij")
+    keep = np.hypot(ox, oz) <= limit
+    cached = (np.ascontiguousarray(ox[keep], dtype=np.int32), np.ascontiguousarray(oz[keep], dtype=np.int32))
+    _DISK_OFFSETS[radius] = cached
+    return cached
+
+
+def _occupancy_grid(footprint: np.ndarray, span: int) -> tuple[np.ndarray, int, int, int]:
+    ix = np.rint(footprint[:, 0] / FOOTPRINT_BIN).astype(np.int32)
+    iz = np.rint(footprint[:, 1] / FOOTPRINT_BIN).astype(np.int32)
+    # Allow for both the query's distance outside the footprint and its neighbor offsets.
+    padding = 2 * span + 2
+    min_ix = int(ix.min()) - padding
+    min_iz = int(iz.min()) - padding
+    width = int(ix.max()) - min_ix + padding + 1
+    height = int(iz.max()) - min_iz + padding + 1
+    grid = np.zeros(width * height, dtype=np.bool_)
+    grid[(ix - min_ix) * height + (iz - min_iz)] = True
+    return grid, min_ix, min_iz, height
+
+
+def _near_footprint(points: np.ndarray, grid: np.ndarray, origin: tuple[int, int, int], radius: float,
+                    offsets: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    min_ix, min_iz, height = origin
+    base = np.rint(points / FOOTPRINT_BIN).astype(np.int32)
+    flat = (base[:, 0] - min_ix) * height + base[:, 1] - min_iz
+    relative = points - base * FOOTPRINT_BIN
+    covered = grid[flat] & (np.sum(relative * relative, axis=1) <= radius * radius)
+
+    todo = np.flatnonzero(~covered)
+    ox, oz = offsets
+    i, j = np.nonzero(grid[flat[todo, None] + ox * height + oz])
+    candidates = todo[i]
+    dx = points[candidates, 0] - (base[candidates, 0] + ox[j]) * FOOTPRINT_BIN
+    dz = points[candidates, 1] - (base[candidates, 1] + oz[j]) * FOOTPRINT_BIN
+    covered[candidates[dx * dx + dz * dz <= radius * radius]] = True
     return covered
 
 
+def _footprint_mask(points: np.ndarray, footprint: np.ndarray, radius: float) -> np.ndarray:
+    """Mark samples within ``radius`` of a binned footprint cell."""
+    covered = np.zeros(len(points), dtype=bool)
+    if not len(footprint) or not len(points):
+        return covered
+    ox, oz = _disk_offsets(radius)
+    span = int(max(abs(int(ox.min())), int(ox.max()), abs(int(oz.min())), int(oz.max())))
+    grid, min_ix, min_iz, height = _occupancy_grid(footprint, span)
+    lower = footprint.min(axis=0) - radius
+    upper = footprint.max(axis=0) + radius
+    inside = np.flatnonzero(np.all((points >= lower) & (points <= upper), axis=1))
+    if len(inside):
+        covered[inside] = _near_footprint(points[inside], grid, (min_ix, min_iz, height), radius, (ox, oz))
+    return covered
+
+
+def _body_offsets(points: np.ndarray, pose: Pose) -> tuple[np.ndarray, np.ndarray]:
+    dx = points[:, 0] - pose.x
+    dz = points[:, 1] - pose.z
+    cosine, sine = math.cos(pose.heading), math.sin(pose.heading)
+    return dx * cosine + dz * sine, -dx * sine + dz * cosine
+
+
+def _floor_candidates(
+    points: np.ndarray, indices: np.ndarray, pose: Pose, limit: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    forward, left = _body_offsets(points[indices], pose)
+    distance2 = forward * forward + left * left
+    in_range = (forward > 0) & (distance2 <= limit * limit)
+    return indices[in_range], np.arctan2(left[in_range], forward[in_range]), np.sqrt(distance2[in_range])
+
+
+def _track_evidence(view: _View, points: np.ndarray, todo: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    chosen, angles, distances = _floor_candidates(points, todo, view.pose, float(view.track_ranges.max()))
+    bearings = view.track_bearings
+    columns = _nearest_column(angles, bearings) if len(bearings) > 1 else np.zeros(len(angles), dtype=int)
+    hit = np.abs(angles - bearings[columns]) <= view.track_half_width
+    hit &= (distances >= view.track_near[columns]) & (distances + FLOOR_PAD <= view.track_ranges[columns])
+    visible, _ = view.support(angles[hit], distances[hit])
+    return chosen[hit][visible], view.tracks[columns[hit][visible]]
+
+
+def _faces_bounds(pose: Pose, lower: np.ndarray, upper: np.ndarray) -> bool:
+    cosine, sine = math.cos(pose.heading), math.sin(pose.heading)
+    x = upper[0] if cosine >= 0 else lower[0]
+    z = upper[1] if sine >= 0 else lower[1]
+    return (x - pose.x) * cosine + (z - pose.z) * sine > 0
+
+
 def _floor_mask(
-    points: np.ndarray, footprint: np.ndarray, views: list[_View], radius: float,
+    points: np.ndarray, footprint: np.ndarray, vis_views: list[_View], track_views: list[_View], radius: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     verified = _footprint_mask(points, footprint, radius)
     imaged = verified.copy()
+    if not len(points):
+        return verified, imaged
+    lower, upper = points.min(axis=0), points.max(axis=0)
+    for view in vis_views:
+        if view.max_safe <= 0 or not _faces_bounds(view.pose, lower, upper):
+            continue
+        todo = np.flatnonzero(~imaged)
+        if not todo.size:
+            break
+        chosen, angles, distances = _floor_candidates(points, todo, view.pose, view.max_safe)
+        if chosen.size:
+            supported, _ = view.support(angles, distances)
+            imaged[chosen[supported]] = True
+
     odds = np.zeros(len(points), np.float32)
     weight = np.zeros(len(points), np.float32)
-    for view in views:
-        todo = np.flatnonzero(~imaged)
-        todo = _within(points, todo, view.pose, view.max_safe)
-        angles, distances = view.relative(points[todo])
-        supported, _ = view.support(angles, distances)
-        imaged[todo[supported]] = True
-        if not len(view.tracks):
+    for view in track_views:
+        if not view.tracks.size or not _faces_bounds(view.pose, lower, upper):
             continue
-        todo = _within(points, np.flatnonzero(~verified), view.pose, float(view.track_ranges.max()))
-        angles, distances = view.relative(points[todo])
-        bearings = view.track_bearings
-        columns = (_nearest_column(angles, bearings) if len(bearings) > 1 else np.zeros(len(angles), dtype=int))
-        hit = (np.abs(angles - bearings[columns]) <= view.track_half_width)
-        hit &= (distances >= view.track_near[columns]) & (distances + FLOOR_PAD <= view.track_ranges[columns])
-        visible, _ = view.support(angles[hit], distances[hit])
-        indices = todo[hit][visible]
-        tracks = view.tracks[columns[hit][visible]]
-        odds[indices] += tracks["odds"] / EVIDENCE_SCALE
-        weight[indices] += tracks["weight"] / EVIDENCE_SCALE
+        todo = np.flatnonzero(imaged & ~verified)
+        if not todo.size:
+            break
+        indices, evidence = _track_evidence(view, points, todo)
+        odds[indices] += evidence["odds"] / EVIDENCE_SCALE
+        weight[indices] += evidence["weight"] / EVIDENCE_SCALE
         verified[indices] = (odds[indices] < B) & (weight[indices] > W_min)
-        imaged[indices] |= verified[indices]
     return verified, imaged
 
 
@@ -180,8 +340,9 @@ def polar_floor_mask(
     far: float, radius: float, scale: float, pose: Pose | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Evaluate the production floor predicate at arbitrary points in the place-0 frame."""
-    selected, footprint = _scan_window(pose, places, far, radius)
-    return _floor_mask(points_world, footprint, _views(selected, height, optics, far, scale), radius)
+    visible, tracks, footprint = _scan_window(pose, places, far, radius)
+    return _floor_mask(points_world, footprint, _views(visible, height, optics, far, scale),
+                       _views(tracks, height, optics, far, scale), radius)
 
 
 def _views(
@@ -189,7 +350,38 @@ def _views(
 ) -> list[_View]:
     if height is None or optics is None:
         return []
-    return [_view(point, scan, height=height, optics=optics, far=far, scale=scale) for point, scan in selected if scan.rays]
+    built = []
+    for point, scan in selected:
+        if not scan.rays:
+            continue
+        token = (point.x, point.z, point.heading, height, optics.epoch, far, scale)
+        cached = getattr(scan, "_polar_view", None)
+        if cached is not None and cached[0] == token:
+            built.append(cached[1])
+            continue
+        view = _view(point, scan, height=height, optics=optics, far=far, scale=scale)
+        object.__setattr__(scan, "_polar_view", (token, view))
+        built.append(view)
+    return built
+
+
+def _world_endpoints(point: Pose, scan: Scan, height: float, optics: Optics, far: float):
+    token = (point.x, point.z, point.heading, height, optics.epoch, far)
+    cached = getattr(scan, "_polar_world", None)
+    if cached is not None and cached[0] == token:
+        return cached[1]
+    ends_token = (height, optics.epoch, far)
+    cached_ends = getattr(scan, "_polar_ends", None)
+    if cached_ends is not None and cached_ends[0] == ends_token:
+        ends = cached_ends[1]
+    else:
+        ends = endpoints(scan, height, optics, far=far)
+        object.__setattr__(scan, "_polar_ends", (ends_token, ends))
+    raw = np.frombuffer(scan.rays, dtype=RAY)[ends.indices]
+    keep = raw["kind"] != FLAT
+    packed = (point.points(ends.points[keep]), ends.sigma[keep], raw[keep])
+    object.__setattr__(scan, "_polar_world", (token, packed))
+    return packed
 
 
 def _endpoint_batch(
@@ -201,14 +393,14 @@ def _endpoint_batch(
         for index, (point, scan) in enumerate(selected):
             if not scan.rays:
                 continue
-            ends = endpoints(scan, height, optics, far=far)
-            raw = np.frombuffer(scan.rays, dtype=RAY)[ends.indices]
-            world = point.points(ends.points)
-            keep = _within(world, np.flatnonzero(raw["kind"] != FLAT), pose, far + radius)
-            rows.append(world[keep])
-            uncertainty.append(ends.sigma[keep])
-            raw_rows.append(raw[keep])
-            scans.append(np.full(len(keep), index, dtype=int))
+            world, sigma, raw = _world_endpoints(point, scan, height, optics, far)
+            distance2 = np.square(world[:, 0] - pose.x) + np.square(world[:, 1] - pose.z)
+            keep = np.flatnonzero(distance2 <= (far + radius)**2)
+            if keep.size:
+                rows.append(world[keep])
+                uncertainty.append(sigma[keep])
+                raw_rows.append(raw[keep])
+                scans.append(np.full(keep.size, index, dtype=int))
     if not rows:
         return np.empty((0, 2)), np.empty(0), np.empty(0, dtype=RAY), np.empty(0, dtype=int)
     return np.concatenate(rows), np.concatenate(uncertainty), np.concatenate(raw_rows), np.concatenate(scans)
@@ -237,13 +429,15 @@ def _verified_hits(body: np.ndarray, sigma: np.ndarray, raw: np.ndarray, scans: 
 def _attenuate(points: np.ndarray, sigma: np.ndarray, views: list[_View], prior: np.ndarray) -> np.ndarray:
     prior = prior.copy()
     for view in views:
-        todo = _within(points, np.flatnonzero(prior), view.pose, view.max_safe)
-        if not len(todo):
+        todo = np.flatnonzero(prior)
+        if not todo.size:
+            break
+        chosen, angles, distances = _floor_candidates(points, todo, view.pose, view.max_safe)
+        if not chosen.size:
             continue
-        angles, distances = view.relative(points[todo])
         supported, columns = view.support(angles, distances)
-        uncertainty = view.angular_sigma[columns] * (view.height**2 + distances**2) / view.height
-        prior[todo[supported & (uncertainty < 0.75 * sigma[todo])]] = False
+        uncertainty = view.angular_sigma[columns] * (view.height ** 2 + distances ** 2) / view.height
+        prior[chosen[supported & (uncertainty < 0.75 * sigma[chosen])]] = False
     return prior
 
 
@@ -269,7 +463,9 @@ def _travel(points: np.ndarray, radius: float, far: float) -> tuple[np.ndarray, 
         along = batch @ DIRECTIONS.T
         across = batch @ NORMALS.T
         arc = np.sqrt(np.maximum(radius**2 - across**2, 0.0))
-        hit = (np.abs(across) <= radius) & (along + arc >= 0)
+        # A point already touching the disk only blocks directions that move into it.
+        overlap = np.sum(batch * batch, axis=1) < radius**2 - 1e-12
+        hit = (np.abs(across) <= radius) & ((along > 1e-12) | overlap[:, None])
         travel = np.where(hit, np.maximum(0.0, along - arc), np.inf)
         choice = np.argmin(travel, axis=0)
         distance = travel[choice, np.arange(ENVELOPE_BEARINGS)]
@@ -278,9 +474,40 @@ def _travel(points: np.ndarray, radius: float, far: float) -> tuple[np.ndarray, 
     return reach, nearest
 
 
+def _wall_matches(angles: np.ndarray, candidate_angles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Enumerate pairs within one bearing step, including the wrap at pi."""
+    order = np.argsort(candidate_angles)
+    sorted_angles = candidate_angles[order]
+    periodic = np.concatenate((sorted_angles - math.tau, sorted_angles, sorted_angles + math.tau))
+    width = math.tau / ENVELOPE_BEARINGS
+    start = np.searchsorted(periodic, angles - width)
+    count = np.searchsorted(periodic, angles + width, side="right") - start
+    source = np.repeat(np.arange(len(angles)), count)
+    offset = np.arange(len(source)) - np.repeat(np.cumsum(count) - count, count)
+    return source, order[(start[source] + offset) % len(order)]
+
+
+def _same_wall(prior: np.ndarray, verified: np.ndarray, sigma: np.ndarray, scale: float) -> np.ndarray:
+    """Prefer verified or sharper endpoints behind a prior within its uncertainty band."""
+    if not len(prior):
+        return np.empty(0, dtype=bool)
+    candidates = np.concatenate((prior, verified))
+    angles = np.arctan2(candidates[:, 1], candidates[:, 0])
+    ranges = np.hypot(candidates[:, 0], candidates[:, 1])
+    source, alternative = _wall_matches(angles[:len(prior)], angles)
+    candidate_sigma = np.concatenate((sigma, np.zeros(len(verified))))
+    sharper = candidate_sigma[alternative] < 0.75 * sigma[source]
+    delta = ranges[alternative] - ranges[source]
+    same_surface = (ranges[source] > 1e-9) & (delta >= 0) & (delta <= 2 * scale * sigma[source])
+    superseded = same_surface & ((alternative >= len(prior)) | sharper)
+    keep = np.ones(len(prior), dtype=bool)
+    keep[source[superseded]] = False
+    return keep
+
+
 def _rings(far: float) -> np.ndarray:
-    return np.concatenate((np.arange(0.025, min(far, 0.5) + 1e-9, 0.025),
-                           np.arange(0.55, far + 1e-9, POLAR_RADIAL_BIN)))
+    return np.concatenate((np.arange(0.05, min(far, 0.5) + 1e-9, 0.05),
+                           np.arange(0.60, far + 1e-9, 0.10)))
 
 
 def _unknown_boundary(known: np.ndarray, rings: np.ndarray, radius: float) -> np.ndarray:
@@ -292,25 +519,47 @@ def _unknown_boundary(known: np.ndarray, rings: np.ndarray, radius: float) -> np
     return ~known & outside & (first | adjacent)
 
 
+def _prior_limits(body: np.ndarray, sigma: np.ndarray, raw: np.ndarray, verified: np.ndarray, prior: np.ndarray, *,
+                  scale: float, far: float, radius: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    survivors = _same_wall(body[prior], body[verified], sigma[prior], scale)
+    reach, choice = _travel(body[prior][survivors], radius, far)
+    if not survivors.any():
+        return reach, np.full(ENVELOPE_BEARINGS, SIGMA), np.zeros(ENVELOPE_BEARINGS, dtype=bool)
+    chosen_sigma = sigma[prior][survivors][choice]
+    chosen_weight = raw["weight"][prior][survivors][choice]
+    hit = reach < far
+    return reach, np.where(hit, chosen_sigma, SIGMA), hit & (chosen_weight == 0)
+
+
+class _ObstacleLimits(NamedTuple):
+    verified: np.ndarray
+    contact: np.ndarray
+    prior: np.ndarray
+    prior_sigma: np.ndarray
+    prior_zero: np.ndarray
+    verified_sigma: np.ndarray
+
+
+def _verified_limits(body: np.ndarray, sigma: np.ndarray, radius: float, far: float) -> tuple[np.ndarray, np.ndarray]:
+    reach, choice = _travel(body, radius, far)
+    return reach, np.where(reach < far, sigma[choice], SIGMA) if len(sigma) else np.full(len(reach), SIGMA)
+
+
 def _obstacle_clearance(
     pose: Pose, selected: list[tuple[Pose, Scan]], views: list[_View], *,
     height: float | None, optics: Optics | None, far: float, radius: float, scale: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> _ObstacleLimits:
     obstacle_radius = math.sqrt(2) * radius + OBSTACLE_PAD
     world, sigma, raw, scans = _endpoint_batch(selected, pose, height=height, optics=optics, far=far, radius=obstacle_radius)
     body = (world - (pose.x, pose.z)) @ rotation(pose.heading)
     verified = _verified_hits(body, sigma, raw, scans, far=far, scale=scale)
     prior = _attenuate(world, sigma, views, ~verified & (raw["prior"] > 0))
-    to_verified, _ = _travel(body[verified], obstacle_radius, far)
-    to_contact, _ = _travel(_contact_points(selected, pose, far, radius, obstacle_radius), obstacle_radius, far)
-    to_prior, choice = _travel(body[prior], obstacle_radius, far)
-    if prior.any():
-        prior_sigma = np.where(to_prior < far, sigma[prior][choice], SIGMA)
-        prior_zero = (to_prior < far) & (raw["weight"][prior][choice] == 0)
-    else:
-        prior_sigma = np.full(ENVELOPE_BEARINGS, SIGMA)
-        prior_zero = np.zeros(ENVELOPE_BEARINGS, dtype=bool)
-    return to_verified, to_contact, to_prior, prior_sigma, prior_zero
+    to_verified, verified_sigma = _verified_limits(body[verified], sigma[verified], obstacle_radius, far)
+    to_contact = _travel(_contact_points(selected, pose, far, radius, obstacle_radius), obstacle_radius, far)[0]
+    to_prior, prior_sigma, prior_zero = _prior_limits(
+        body, sigma, raw, verified, prior, scale=scale, far=far, radius=obstacle_radius,
+    )
+    return _ObstacleLimits(to_verified, to_contact, to_prior, prior_sigma, prior_zero, verified_sigma)
 
 
 @dataclass(frozen=True, eq=False)
@@ -319,51 +568,67 @@ class _PolarFloor:
     unknown: np.ndarray
     unverified: np.ndarray
     reverse_known: bool
+    known: np.ndarray
 
 
-def _polar_floor(pose: Pose, footprint: np.ndarray, views: list[_View], *, far: float, radius: float) -> _PolarFloor:
+def _polar_floor(
+    pose: Pose, footprint: np.ndarray, vis_views: list[_View], track_views: list[_View], *, far: float, radius: float,
+) -> _PolarFloor:
     rings = _rings(far)
     samples = DIRECTIONS[:, None, :] * rings[None, :, None]
     world = pose.points(np.concatenate((samples.reshape(-1, 2), REVERSE_PROBE)))
-    verified, imaged = _floor_mask(world, footprint, views, radius)
+    verified, imaged = _floor_mask(world, footprint, vis_views, track_views, radius)
     known = imaged[:-len(REVERSE_PROBE)].reshape(samples.shape[:2])
     unverified = known & ~verified[:-len(REVERSE_PROBE)].reshape(known.shape)
     boundary = _unknown_boundary(known, rings, radius)
-    unknown, _ = _travel(samples[boundary], radius, far)
-    return _PolarFloor(rings, unknown, unverified, bool(imaged[-len(REVERSE_PROBE):].all()))
+    directions, radial = np.nonzero(boundary)
+    edge = rings[radial]
+    half_step = np.where(edge <= 0.5 + 1e-9, 0.025, 0.05)
+    barrier = DIRECTIONS[directions] * np.maximum(radius, edge - half_step)[:, None]
+    unknown, _ = _travel(barrier, radius, far)
+    return _PolarFloor(rings, unknown, unverified, bool(imaged[-len(REVERSE_PROBE):].all()), known)
 
 
 def _without_wall_moat(
-    floor: _PolarFloor, prior: np.ndarray, sigma: np.ndarray, *, far: float, radius: float, scale: float,
+    floor: _PolarFloor, limits: _ObstacleLimits, *,
+    far: float, radius: float, scale: float,
 ) -> np.ndarray:
-    imaged_to_unknown = np.any(floor.unverified & (floor.rings <= floor.unknown[:, None]), axis=1)
+    verified, contact, prior, prior_sigma, _, verified_sigma = limits
+    obstacle = np.minimum(np.minimum(verified, contact), prior)
+    nearer_prior = (prior == obstacle) & (prior < np.minimum(verified, contact))
+    nearer_verified = (verified == obstacle) & (verified < contact)
+    obs_sigma = np.where(nearer_prior, prior_sigma, np.where(nearer_verified, verified_sigma, SIGMA))
+    has_floor = np.any(floor.known & (floor.rings <= floor.unknown[:, None]), axis=1)
     obstacle_radius = math.sqrt(2) * radius + OBSTACLE_PAD
-    moat = ((prior < far) & (floor.unknown < prior) & imaged_to_unknown
-            & (floor.unknown >= prior - 2 * scale * sigma - obstacle_radius))
+    # Bridge only the gap explained by the limiting obstacle and floor pad.
+    slack = np.maximum(2 * scale * obs_sigma, 2 * FLOOR_PAD) + obstacle_radius
+    moat = ((obstacle < far) & (floor.unknown < obstacle) & has_floor
+            & (floor.unknown >= obstacle - slack))
     return np.where(moat, far, floor.unknown)
 
 
 def _publish(
-    limits: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    limits: _ObstacleLimits,
     floor: _PolarFloor, unknown: np.ndarray, *, far: float,
 ) -> tuple[ClearanceEnvelope, np.ndarray, np.ndarray]:
-    verified, contact, prior, prior_sigma, prior_zero = limits
-    obstacle = np.minimum(np.minimum(verified, contact), prior)
+    obstacle = np.minimum(np.minimum(limits.verified, limits.contact), limits.prior)
     tau = np.minimum(obstacle, unknown)
-    contact_limit = (contact == tau) & (tau < far)
-    verified_limit = ((verified == tau) & (tau < far)) | contact_limit
+    contact_limit = (limits.contact == tau) & (tau < far)
+    verified_limit = ((limits.verified == tau) & (tau < far)) | contact_limit
     unknown_limited = (unknown < obstacle) & (unknown < far)
     crosses_unverified = np.any(floor.unverified & (floor.rings <= tau[:, None]), axis=1)
-    prior_only = ~verified_limit & ~unknown_limited & (prior == tau) & (tau < far)
+    prior_only = ~verified_limit & ~unknown_limited & (limits.prior == tau) & (tau < far)
     prior_limited = ~verified_limit & ~unknown_limited & (prior_only | (crosses_unverified & (tau < far)))
     provenance = np.where(contact_limit, "contact_verified", np.where(
         verified_limit, "parallax_verified", np.where(prior_limited, "prior_only", "abstain"),
     ))
+    sigma = np.where(contact_limit, SIGMA, np.where(verified_limit, np.maximum(SIGMA, limits.verified_sigma),
+                                                   np.where(prior_only, limits.prior_sigma, SIGMA)))
     envelope = ClearanceEnvelope(
         bearings=tuple(map(float, BEARINGS)), tau=tuple(map(float, tau)),
-        sigma=tuple(map(float, np.where(prior_only, prior_sigma, SIGMA))),
+        sigma=tuple(map(float, sigma)),
         provenance=tuple(provenance), thin_hazard=(False,) * ENVELOPE_BEARINGS,
-        zero_parallax=tuple(map(bool, (prior_only & prior_zero) | crosses_unverified)),
+        zero_parallax=tuple(map(bool, (prior_only & limits.prior_zero) | crosses_unverified)),
     )
     return envelope, obstacle, unknown_limited & (tau < SWEEP_GAP_TAU)
 
@@ -384,10 +649,13 @@ def build_polar_envelope(
     far: float, radius: float, scale: float, tick: int,
 ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
     """Fuse local obstacles and floor support in the current counterclockwise body frame."""
-    selected, footprint = _scan_window(pose, places, far, radius)
-    views = _views(selected, height, optics, far, scale)
-    limits = _obstacle_clearance(pose, selected, views, height=height, optics=optics, far=far, radius=radius, scale=scale)
-    floor = _polar_floor(pose, footprint, views, far=far, radius=radius)
-    unknown = _without_wall_moat(floor, limits[2], limits[3], far=far, radius=radius, scale=scale)
+    visible, tracks, footprint = _scan_window(pose, places, far, radius)
+    vis_views = _views(visible, height, optics, far, scale)
+    track_views = _views(tracks, height, optics, far, scale)
+    limits = _obstacle_clearance(
+        pose, visible, vis_views, height=height, optics=optics, far=far, radius=radius, scale=scale,
+    )
+    floor = _polar_floor(pose, footprint, vis_views, track_views, far=far, radius=radius)
+    unknown = _without_wall_moat(floor, limits, far=far, radius=radius, scale=scale)
     envelope, obstacle, gap = _publish(limits, floor, unknown, far=far)
     return envelope, _sweep_needs(obstacle, gap, reverse_known=floor.reverse_known, tick=tick)

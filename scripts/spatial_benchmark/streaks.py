@@ -6,6 +6,7 @@ import json
 import math
 from collections import Counter
 from dataclasses import dataclass
+from statistics import NormalDist
 from typing import TextIO
 
 import numpy as np
@@ -25,6 +26,7 @@ from scripts.spatial_benchmark.truth import Trajectory, world_point
 
 LABELS = {MISSING: "MISSING", FLAT: "FLAT", PRIOR: "PRIOR", VERIFIED: "VERIFIED", FLOOR: "FLOOR", CAPPED: "CAPPED"}
 CAUSES = ("visible", "flat_extension", "cap_overshoot", "range_or_raster", "pose", "reprojection")
+EXPLORE_Z = NormalDist().inv_cdf(1.0 - 0.05)
 
 
 def wall_ranges(trajectory: Trajectory, pose: Pose, bearings: np.ndarray) -> np.ndarray:
@@ -45,6 +47,24 @@ def wall_ranges(trajectory: Trajectory, pose: Pose, bearings: np.ndarray) -> np.
     return first / trajectory.scene.full_speed
 
 
+def _expanded_box(first: np.ndarray, local: np.ndarray, offset: np.ndarray, half: np.ndarray, radius: float) -> np.ndarray:
+    # The Minkowski sum is two edge rectangles and four round corners.
+    for pad in ((radius, 0), (0, radius)):
+        x, z = half + pad
+        x_enter, x_exit = _slab(local[:, 0], offset[0], x)
+        z_enter, z_exit = _slab(local[:, 1], offset[1], z)
+        enter = np.maximum(0, np.maximum(x_enter, z_enter))
+        first = np.minimum(first, np.where(enter <= np.minimum(x_exit, z_exit), enter, np.inf))
+    for corner in half * np.array(((-1, -1), (-1, 1), (1, -1), (1, 1))):
+        delta = corner - offset
+        along = local @ delta
+        across = local[:, 0] * delta[1] - local[:, 1] * delta[0]
+        arc = np.sqrt(np.maximum(radius**2 - across**2, 0.0))
+        hit = (np.abs(across) <= radius) & (along + arc >= 0)
+        first = np.minimum(first, np.where(hit, np.maximum(0.0, along - arc), np.inf))
+    return first
+
+
 def swept_wall_ranges(trajectory: Trajectory, bearings: np.ndarray) -> np.ndarray:
     """Raycast the actual disk centre against oriented boxes expanded by the vehicle radius."""
     scene, pose = trajectory.scene, trajectory.latest.pose
@@ -55,23 +75,31 @@ def swept_wall_ranges(trajectory: Trajectory, bearings: np.ndarray) -> np.ndarra
     for box in scene.boxes:
         axes = rotation(box.rotation)
         offset = (origin - (box.x, box.z)) @ axes.T
-        local = directions @ axes.T
         half = np.array((box.width, box.depth)) / 2
-        # The Minkowski sum is two edge rectangles and four round corners.
-        for pad in ((scene.radius, 0), (0, scene.radius)):
-            x, z = half + pad
-            x_enter, x_exit = _slab(local[:, 0], offset[0], x)
-            z_enter, z_exit = _slab(local[:, 1], offset[1], z)
-            enter = np.maximum(0, np.maximum(x_enter, z_enter))
-            first = np.minimum(first, np.where(enter <= np.minimum(x_exit, z_exit), enter, np.inf))
-        for corner in half * np.array(((-1, -1), (-1, 1), (1, -1), (1, 1))):
-            delta = corner - offset
-            along = local @ delta
-            across = local[:, 0] * delta[1] - local[:, 1] * delta[0]
-            arc = np.sqrt(np.maximum(scene.radius**2 - across**2, 0.0))
-            hit = (np.abs(across) <= scene.radius) & (along + arc >= 0)
-            first = np.minimum(first, np.where(hit, np.maximum(0.0, along - arc), np.inf))
+        first = _expanded_box(first, directions @ axes.T, offset, half, scene.radius)
     return first / scene.full_speed
+
+
+def _convention_a_overshoots(envelope, trajectory: Trajectory) -> tuple[dict[str, int], list[dict[str, float | str]]]:
+    """Audit monocular confidence bounds and raw contact or unknown clearance."""
+    tau = np.asarray(envelope.tau)
+    sigma = np.asarray(envelope.sigma)
+    provenance = np.asarray(envelope.provenance)
+    wall = swept_wall_ranges(trajectory, np.asarray(envelope.bearings))
+    past_mean = tau > wall + OBSTACLE_PAD
+    past_lower = tau - EXPLORE_Z * sigma > wall + OBSTACLE_PAD
+    monocular = (provenance == "prior_only") | (provenance == "parallax_verified")
+    raw_gate = ((provenance == "abstain") | (provenance == "contact_verified")) & past_mean
+    lower_gate = monocular & past_lower
+    gate = np.flatnonzero(raw_gate | lower_gate)
+    counts = {
+        "polar_abstain_contact_overshoots": int(np.count_nonzero(raw_gate)),
+        "polar_monocular_lower_overshoots": int(np.count_nonzero(lower_gate)),
+        "polar_monocular_mean_overshoots": int(np.count_nonzero(monocular & past_mean)),
+    }
+    details = [{"bearing": envelope.bearings[i], "tau": envelope.tau[i], "sigma": envelope.sigma[i],
+                "truth": float(wall[i]), "provenance": envelope.provenance[i]} for i in gate]
+    return counts, details
 
 
 def _slab(direction: np.ndarray, coordinate: float, half: float) -> tuple[np.ndarray, np.ndarray]:
@@ -196,18 +224,14 @@ class StreakSlam(KeyframeTopometricSlam):
         attributed = leaks & (self.votes[1:] > 0).any(axis=0)
         counts["verified_floor_leaks"] = int((attributed & observations.free).sum())
         counts["prior_floor_leaks"] = int((attributed & observations.prior_free).sum())
-        envelope = estimate.envelope
-        wall = swept_wall_ranges(self.trajectory, np.asarray(envelope.bearings))
-        overshoots = np.flatnonzero(np.asarray(envelope.tau) > wall + OBSTACLE_PAD)
-        counts["polar_clearance_overshoots"] = int(overshoots.size)
+        overshoots, details = _convention_a_overshoots(estimate.envelope, self.trajectory)
+        counts.update(overshoots)
         counts.update(self._polar_floor_leaks(state))
         self.totals.update(counts)
         counts.update(columns=len(self.rows), true_wall_columns=len(walls), flat_wall_columns=flat_walls,
                       flat_extensions=len(excess), unexplained_scan_free=int(attributed.sum()))
         self.totals.update({key: counts[key] for key in
                             ("columns", "true_wall_columns", "flat_wall_columns", "flat_extensions", "unexplained_scan_free")})
-        details = [{"bearing": envelope.bearings[i], "tau": envelope.tau[i], "truth": float(wall[i]),
-                    "provenance": envelope.provenance[i]} for i in overshoots]
         self.trace.write(json.dumps({"decision": inputs.frame_index, "counts": counts, "columns": self.rows,
                                      "polar_overshoots": details}) + "\n")
         return state, estimate

@@ -33,6 +33,8 @@ from implementations.decision_cycle.memory.shared.spatial_contract.values import
 STEP = 0.05  # action-seconds between rollout samples
 MIN_TRAVEL = 0.05  # action-seconds an arc must stay clear to be driven at all
 MARGIN = 0.02  # action-seconds kept between the footprint and a boundary, as the risk filter keeps
+ZERO_PARALLAX_MARGIN = 0.06  # action-seconds reserved for braking on unverified floor
+ZERO_PARALLAX_CAP = 0.5
 REVERSE_THROTTLE = 0.65
 
 Pose = tuple[float, float, float]
@@ -70,7 +72,7 @@ def body_point(fix: OriginFix, x: float, z: float) -> tuple[float, float]:
 
 
 def lower_bound(envelope: ClearanceEnvelope, bearing: float, z_score: float) -> float:
-    """Clearance to plan on along ``bearing``: the smaller lower bound of its two nearest bins."""
+    """Clearance to plan on along a bearing, using the smaller of the nearest bounds."""
     return min((envelope.tau[index] - z_score * envelope.sigma[index]
                 for index in _nearest_bearings(envelope, bearing)), default=0.0)
 
@@ -96,10 +98,13 @@ class PolarClearance:
     def allows(self, x: float, y: float) -> bool:
         if not self.bearings:
             return False
-        bearing = math.atan2(y, x) % math.tau
-        index = bisect_left(self.bearings, bearing)
-        limit = min(self.bounds[index - 1], self.bounds[index % len(self.bounds)])
-        return math.hypot(x, y) <= limit
+        before, after = _bracket(self.bearings, math.atan2(y, x))
+        return math.hypot(x, y) <= min(self.bounds[before], self.bounds[after])
+
+
+def _bracket(bearings: tuple[float, ...], angle: float) -> tuple[int, int]:
+    index = bisect_left(bearings, angle % math.tau)
+    return index - 1, index % len(bearings)
 
 
 def occluded(envelope: ClearanceEnvelope, point: tuple[float, float], z_score: float, *, slack: float) -> bool:
@@ -166,6 +171,22 @@ def _clear_travel(clearance: PolarClearance, curvature: float, direction: int, l
             break
         travel, end = sample * STEP, pose
     return travel, end
+
+
+def crosses_zero_parallax(envelope: ClearanceEnvelope, curvature: float, direction: int, travel: float) -> bool:
+    """Check the same polar bins used to clear samples along a commanded arc."""
+    if travel <= 0 or not any(envelope.zero_parallax):
+        return False
+    pairs = sorted((bearing % math.tau, flag) for bearing, flag in zip(
+        envelope.bearings, envelope.zero_parallax, strict=True,
+    ))
+    bearings, flags = zip(*pairs, strict=True)
+    for sample in range(1, math.ceil(travel / STEP) + 1):
+        x, y, _ = pose_on_arc(curvature, direction * min(sample * STEP, travel))
+        before, after = _bracket(bearings, math.atan2(y, x))
+        if flags[before] or flags[after]:
+            return True
+    return False
 
 
 def arcs(kinematics: Kinematics, envelope: ClearanceEnvelope, *, horizon: float, count: int,
@@ -420,6 +441,8 @@ def drive_toward(contract: SpatialContract, goal: tuple[float, float], driving: 
     remaining = to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight)
     cruise = driving.cruise if arc.direction > 0 else driving.reverse_cruise
     throttle = min(cruise, max(driving.min_throttle, cruise * remaining / driving.slow_within))
+    if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
+        throttle = min(throttle, ZERO_PARALLAX_CAP)
     return command(arc, kinematics, throttle)
 
 

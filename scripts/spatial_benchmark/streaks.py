@@ -14,7 +14,7 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe impo
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose, rotation
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import FLAT, PRIOR, VERIFIED
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
-    CAPPED, FLOOR, FLOOR_RAY, MISSING, RAY, Columns, Scan, endpoints, ray_angles,
+    CAPPED, FLOOR, MISSING, RAY, Columns, Scan, floor_contributions,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import Optics
@@ -78,27 +78,22 @@ def _relative_cells(points: np.ndarray, pose: Pose) -> tuple[np.ndarray, np.ndar
 
 def cell_causes(
     grid: g.FloorGrid, trajectory: Trajectory, scan: Scan, pose: Pose, acquisition: Acquisition, *,
-    height: float, optics: Optics,
+    height: float, optics: Optics, scale: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Trace each floor contribution back through its ray and the two acquisition poses."""
-    cells = _floor_cells(grid, scan, pose, height=height, optics=optics)
+    cells = _floor_cells(grid, scan, pose, height=height, optics=optics, scale=scale)
     points = (np.column_stack(np.unravel_index(cells, grid.shape)) - np.array(grid.shape) / 2 + 0.5) * grid.resolution
     return cells, _occlusion_causes(trajectory, pose, acquisition, points, margin=grid.resolution * math.sqrt(0.5))
 
 
-def _floor_cells(grid: g.FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics) -> np.ndarray:
-    """Find this scan's cells with a negative parallax likelihood."""
-    raw = np.frombuffer(scan.rays, dtype=RAY)
-    ends = endpoints(scan, height, optics, far=VIEW_RANGE)
-    floor = np.frombuffer(scan.floor_rays, dtype=FLOOR_RAY)
-    bearing, elevation = ray_angles(floor, scan.floor_optics, optics)
-    distance = height / np.maximum(np.tan(elevation), 1e-6)
-    use_floor = (elevation > 0) & (distance <= VIEW_RANGE) & (floor["odds"] < 0)
-    marks = ends.points[raw["odds"][ends.indices] < 0]
-    patches = np.column_stack((np.cos(bearing[use_floor]), np.sin(bearing[use_floor]))) * distance[use_floor, None]
-    xy = pose.points(np.concatenate((marks, patches)))
-    i, j, inside = grid.cells(*xy.T)
-    return np.unique(np.ravel_multi_index((i[inside], j[inside]), grid.shape))
+def _floor_cells(
+    grid: g.FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, scale: float = 1.0,
+) -> np.ndarray:
+    """Audit both floor sources at the same confidence and geometry used by fusion."""
+    prior, _, parallax, _, _ = floor_contributions(
+        grid, scan, pose, height=height, optics=optics, far=VIEW_RANGE, scale=scale,
+    )
+    return np.unique(np.concatenate((parallax, prior)))
 
 
 def _occlusion_causes(
@@ -156,8 +151,8 @@ class StreakSlam(KeyframeTopometricSlam):
         self.rows = []
         state, estimate = super().update(state, inputs, **upstream)
         self._update_votes(state)
-        belief = self.belief_raster(state)
-        free = belief.observed == g.FREE
+        observations = self._project(state)
+        free = observations.free | observations.prior_free | observations.footprint
         leaks = free & (self.votes[0] == 0)
         counts = {cause: int((leaks & (votes > 0)).sum())
                   for cause, votes in zip(CAUSES[1:], self.votes[1:], strict=True)}
@@ -166,9 +161,12 @@ class StreakSlam(KeyframeTopometricSlam):
         excess = [row["flat_past_wall_tau"] for row in walls if row["flat_past_wall_tau"] > 0]
         self.flat_excess.extend(excess)
         counts["footprint_only_in_wall"] = int((leaks & self.solid & (self.votes[1:] == 0).all(axis=0)).sum())
+        attributed = leaks & (self.votes[1:] > 0).any(axis=0)
+        counts["verified_floor_leaks"] = int((attributed & observations.free).sum())
+        counts["prior_floor_leaks"] = int((attributed & observations.prior_free).sum())
         self.totals.update(counts)
         counts.update(columns=len(self.rows), true_wall_columns=len(walls), flat_wall_columns=flat_walls,
-                      flat_extensions=len(excess), unexplained_scan_free=int((leaks & (self.votes[1:] > 0).any(axis=0)).sum()))
+                      flat_extensions=len(excess), unexplained_scan_free=int(attributed.sum()))
         self.totals.update({key: counts[key] for key in
                             ("columns", "true_wall_columns", "flat_wall_columns", "flat_extensions", "unexplained_scan_free")})
         self.trace.write(json.dumps({"decision": inputs.frame_index, "counts": counts, "columns": self.rows}) + "\n")
@@ -179,15 +177,15 @@ class StreakSlam(KeyframeTopometricSlam):
                     for place in state.places for scan in place.scans if scan.rays}
         active = retained if state.height is not None else {}
         for tick, (signature, cells, causes) in tuple(self.cached.items()):
-            if tick not in active or signature != (*active[tick], state.height, state.optics):
+            if tick not in active or signature != (*active[tick], state.height, state.optics, state.prior_scale):
                 self.votes.reshape(len(CAUSES), -1)[causes, cells] -= 1
                 del self.cached[tick]
         for tick, (scan, pose) in active.items():
             if tick not in self.cached:
                 cells, causes = cell_causes(self.grid, self.trajectory, scan, pose, self.acquisitions[tick],
-                                            height=state.height, optics=state.optics)
+                                            height=state.height, optics=state.optics, scale=state.prior_scale)
                 self.votes.reshape(len(CAUSES), -1)[causes, cells] += 1
-                self.cached[tick] = ((scan, pose, state.height, state.optics), cells, causes)
+                self.cached[tick] = ((scan, pose, state.height, state.optics, state.prior_scale), cells, causes)
         self.acquisitions = {tick: item for tick, item in self.acquisitions.items() if tick in retained}
 
     def summary(self) -> dict:

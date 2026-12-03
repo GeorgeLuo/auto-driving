@@ -4,7 +4,7 @@ import unittest
 from implementations.decision_cycle.memory.shared.spatial_contract.values import ContactEvent, EpistemicNeed, Progress, RiskBudget
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
-from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState, sweep_clear
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import RecoveryOutcome
@@ -21,6 +21,12 @@ class MissionTests(unittest.TestCase):
             FILTER.write(self.shared, FilterOutcome(tick - 1, "feasible", None, None, "test plan"))
         self.plugin.propose(context(self.shared, tick, seam))
         return MISSION.read(self.shared)
+
+    def test_sweep_clear_uses_static_clearance_with_zero_parallax(self):
+        known = envelope(0.14)
+        uncertain = replace(known, zero_parallax=(True,) * len(known.bearings))
+        self.assertTrue(sweep_clear(contract(envelope=uncertain), MissionConfig()))
+        self.assertTrue(sweep_clear(contract(envelope=known), MissionConfig()))
 
     def test_cold_start_waits_for_calibration_then_explores_and_docks_when_done(self):
         seam = contract(origin_fix=fix(0.3))
@@ -84,7 +90,15 @@ class MissionTests(unittest.TestCase):
                     if frame_index is not None:
                         FILTER.write(self.shared, FilterOutcome(frame_index, "feasible", None, None, "wrong tick"))
                     self.assertEqual(self.decide(3, contract(), feasible=False).phase, "safe_hold")
-                    self.assertEqual(self.shared[STATE_KEY].resume, phase)
+                    self.assertEqual(self.shared[STATE_KEY].resume, "explore" if phase == "epistemic_probe" else phase)
+
+    def test_epistemic_probe_rejection_resumes_explore_not_epistemic_probe(self):
+        self.shared[STATE_KEY] = PhaseState(phase="epistemic_probe")
+        FILTER.write(self.shared, FilterOutcome(1, "rejected", None, None, "blocked probe"))
+        self.assertEqual(self.decide(2, contract(), feasible=False).phase, "safe_hold")
+        for tick in (3, 4):
+            self.assertEqual(self.decide(tick, contract()).phase, "safe_hold")
+        self.assertEqual(self.decide(5, contract()).phase, "explore")
 
     def test_safe_hold_waits_until_the_lower_bound_is_clear(self):
         self.shared[STATE_KEY] = PhaseState(phase="safe_hold")

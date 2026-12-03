@@ -111,10 +111,12 @@ class ReplaySlam:
         observations = self.keyframe._project(state)
         belief = self.keyframe._belief_raster(observations)
         supported = np.where(belief.observed == g.PRIOR, g.OCCUPIED, belief.observed)
-        standable, _ = self.mapper._footprint(supported, observations.traversed_centres)
         pose = state.pose
-        seed = self.mapper._seed(standable, MapPose(pose.x, pose.z, pose.heading))
-        return standable, g.wavefront(standable, seed, belief.grid.resolution)
+        search, _ = self.mapper._frontier_search(
+            supported, MapPose(pose.x, pose.z, pose.heading),
+            traversed=observations.traversed_centres, moat=observations.wall_moat,
+        )
+        return search.standable, search.distance
 
     def _oracle_footprint(self, state: SlamState) -> np.ndarray:
         supported = state.mapping.observed.copy()

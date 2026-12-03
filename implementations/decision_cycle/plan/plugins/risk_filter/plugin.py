@@ -26,7 +26,7 @@ from implementations.decision_cycle.memory.shared.spatial_contract.values import
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome, FilterStatus
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
-    STEP, clear_travel, steering_curvature, sweep_needs,
+    STEP, ZERO_PARALLAX_CAP, ZERO_PARALLAX_MARGIN, clear_travel, crosses_zero_parallax, steering_curvature, sweep_needs,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
@@ -45,9 +45,14 @@ class Verdict:
 class RiskFilter:
     plugin_id = "risk_filter"
 
-    def __init__(self, *, margin: float = 0.02, horizon_s: float = 0.1) -> None:
+    def __init__(
+        self, *, margin: float = 0.02, horizon_s: float = 0.1,
+        zero_parallax_margin: float = ZERO_PARALLAX_MARGIN, zero_parallax_cap: float = ZERO_PARALLAX_CAP,
+    ) -> None:
         self.margin = margin  # action-seconds kept between the stopped body and a boundary
         self.horizon_s = horizon_s  # seconds until the next decision can change the command
+        self.zero_parallax_margin = zero_parallax_margin
+        self.zero_parallax_cap = zero_parallax_cap
 
     def plan(self, context: DecisionFrameContext, candidates: tuple[ActionProposal, ...]) -> ActionPlan:
         shared_memory = context.shared_memory
@@ -100,6 +105,9 @@ class RiskFilter:
                 return Verdict("feasible", command.throttle, barrier, "requested near-field sweep")
             return Verdict("rejected", 0.0, barrier, "no clear travel along the arc")
         cap = max(mission.creep_speed, min(1.0, bound / reaction))
+        if crosses_zero_parallax(contract.envelope, curvature, direction, min(stopping, bound)):
+            braking_cap = max(mission.creep_speed, (bound - self.zero_parallax_margin) / reaction)
+            cap = min(cap, self.zero_parallax_cap, braking_cap)
         if abs(command.throttle) <= cap:
             return Verdict("feasible", command.throttle, barrier, "within the speed cap")
         return Verdict("filtered", direction * cap, barrier, f"capped at {cap:.2f}")

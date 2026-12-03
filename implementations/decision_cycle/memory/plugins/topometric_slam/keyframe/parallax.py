@@ -31,6 +31,7 @@ class Samples:
 
     odds: np.ndarray
     weight: np.ndarray
+    elevated: np.ndarray | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -132,7 +133,8 @@ def _floor_samples(
     floor_distinguishable = np.linalg.norm(model.elevated - model.floor, axis=1) >= TRACK_NOISE
     floor_llr = _llr(error_floor, error_elevated)
     floor_w = w * (floor_distinguishable & (tracks.current[:, 2] < 0) & (error_floor <= 2 * TRACK_NOISE))
-    return Samples(np.minimum(floor_llr, 0) * floor_w, floor_w * (floor_llr < 0)), floor_w
+    elevated = floor_distinguishable & (w > 0) & (floor_llr > 0) & (error_elevated <= 2 * TRACK_NOISE)
+    return Samples(np.minimum(floor_llr, 0) * floor_w, floor_w * (floor_llr < 0), elevated), floor_w
 
 
 def _departure_samples(

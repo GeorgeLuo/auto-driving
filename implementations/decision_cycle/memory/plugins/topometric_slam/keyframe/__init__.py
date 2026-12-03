@@ -108,6 +108,7 @@ class KeyframeTopometricSlam:
             {place.place_id: _map_pose(place.pose, place.covariance) for place in state.places},
             {(a, b): count for a, b, count in state.portals}, state.current, state.last_safe,
             observations.zero_parallax[:, ::-1], observations.traversed_centres[:, ::-1],
+            prior_free=observations.prior_free[:, ::-1], wall_moat=observations.wall_moat[:, ::-1],
         )
         history, mapped = mapper.update_rays(state.history, _map_pose(state.pose, _covariance(state.covariance)), inputs, rays)
         return replace(state, history=history), SlamEstimate(
@@ -139,7 +140,7 @@ class KeyframeTopometricSlam:
         scan = Scan(Pose(), inputs.frame_index)
         if columns is not None:
             scan = replace(scan, rays=encode_columns(columns, np.zeros(len(columns.ranges), np.int8)),
-                           epoch=columns.epoch, optics=acquisition_optics)
+                           epoch=columns.epoch, optics=acquisition_optics, image_size=image_size)
 
         anchor = next(place for place in state.places if place.place_id == state.current)
         localization = self._register(state, odometry, scan, anchor, height=height, optics=optics)
@@ -180,10 +181,13 @@ class KeyframeTopometricSlam:
         if reference is None:
             return _Localization(prediction, accumulated + np.diag(variance), 0.0)
         fit = register(contour(scan, height, optics, far=VIEW_RANGE), reference, local, odometry_variance=variance)
-        local_noise = fit.covariance if fit.covariance.any() else np.diag(variance)
+        if not fit.valid:
+            return _Localization(prediction, accumulated + np.diag(variance), fit.overlap)
+        anchor_covariance = np.asarray(anchor.covariance).reshape(3, 3)
         rotate = np.eye(3)
         rotate[:2, :2] = rotation(anchor.pose.heading)
-        return _Localization(anchor.pose.compose(fit.pose), accumulated + rotate @ local_noise @ rotate.T, fit.overlap)
+        return _Localization(anchor.pose.compose(fit.pose), anchor_covariance + rotate @ fit.covariance @ rotate.T,
+                             fit.overlap)
 
     @staticmethod
     def _origin_fix(
@@ -202,8 +206,8 @@ class KeyframeTopometricSlam:
             return OriginFix(fit.pose.x, fit.pose.z, fit.pose.heading, _covariance(fit.covariance),
                              "ray_registration", 0, True), tick
         age = tick if state.last_registration is None else tick - state.last_registration
-        return OriginFix(pose.x, pose.z, pose.heading, _covariance(covariance), "ray_registration",
-                         max(1, age), False), state.last_registration
+        return OriginFix(pose.x, pose.z, pose.heading, _covariance(covariance), "graph",
+                         max(1, age), True), state.last_registration
 
     def _record(
         self, state: TopometricState, pose: Pose, covariance: np.ndarray, scan: Scan, overlap: float,
@@ -224,7 +228,11 @@ class KeyframeTopometricSlam:
             _traversed(links, current.place_id, new.place_id)
             current = new
 
-        scan = replace(scan, pose=pose.relative_to(current.pose))
+        scan = replace(
+            scan, pose=pose.relative_to(current.pose),
+            floor_position_margin=2 * math.sqrt(max(0.0, float(np.linalg.eigvalsh(covariance[:2, :2])[-1]))),
+            floor_heading_margin=2 * math.sqrt(max(0.0, float(covariance[2, 2]))),
+        )
         latest = current.scans[-1] if current.scans else None
         if _new_acquisition(scan, latest):
             current = replace(current, scans=(*current.scans, scan))
@@ -263,7 +271,7 @@ class KeyframeTopometricSlam:
 
     def _belief_raster(self, observations: Observations) -> g.BeliefRaster:
         observed = np.full(self.grid.shape, g.UNKNOWN, np.int8)
-        observed[observations.free | observations.footprint] = g.FREE
+        observed[observations.free | observations.footprint | observations.prior_free] = g.FREE
         observed[np.isfinite(observations.prior_sigma)] = g.PRIOR
         observed[observations.verified] = g.OCCUPIED
         return g.BeliefRaster(self.grid, observed)

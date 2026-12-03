@@ -28,6 +28,15 @@ class RiskFilterTests(unittest.TestCase):
                 self.assertEqual((plan.status, publication.status), (status, verdict))
                 self.assertEqual(None if plan.command is None else plan.command.throttle, throttle)
 
+    def test_zero_parallax_flag_moderates_speed_without_freezing(self):
+        clearance = envelope(1)
+        clearance = replace(clearance, zero_parallax=tuple(bearing == 0 for bearing in clearance.bearings))
+        active = mission()
+        plan, verdict = self.plan(contract(envelope=clearance), active, 0.8)
+        self.assertEqual(verdict.status, "filtered")
+        self.assertLessEqual(plan.command.throttle, RiskFilter().zero_parallax_cap)
+        self.assertGreater(plan.command.throttle, active.creep_speed)
+
     def test_sweep_requires_matching_need_unused_allowance_and_creep(self):
         need = EpistemicNeed("parallax_at", "rotational_sweep", 0, 1, "moderate_speed", 1, 0.15)
         risk = RiskBudget(0, 0, 0, 0.02, 0.02, 0.25)

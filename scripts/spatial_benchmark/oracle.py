@@ -79,6 +79,7 @@ class OracleSlam:
             self.grid, _map_pose(trajectory.origin),
             view=g.camera_view(scene, g.VIEW_RANGE * scene.full_speed),
             full_speed=scene.full_speed, radius=scene.radius, turn_radius=scene.turn_radius,
+            frontier_match=0.4, facing_radius=0.5, seed_margin=0.2,
         )
 
     def update(

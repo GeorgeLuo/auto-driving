@@ -34,12 +34,13 @@ NORMALS = np.column_stack((-DIRECTIONS[:, 1], DIRECTIONS[:, 0]))
 REVERSE_PROBE = np.column_stack((-np.linspace(0.02, 0.08, 4), np.zeros(4)))
 
 
-def _pose_duplicate(positions: list[tuple[float, float, float]], accepted: list[int], index: int) -> bool:
+def _pose_duplicate(
+    positions: list[tuple[float, float, float]], accepted: list[int], index: int, distance_squared: float,
+) -> bool:
     x, z, heading = positions[index]
-    limit2 = VIS_POS_DEDUP ** 2
     for other in accepted:
         ox, oz, oheading = positions[other]
-        if (x - ox) ** 2 + (z - oz) ** 2 > limit2:
+        if (x - ox) ** 2 + (z - oz) ** 2 > distance_squared:
             continue
         yaw = abs(math.remainder(heading - oheading, math.tau))
         if yaw <= VIS_YAW_DEDUP:
@@ -47,7 +48,8 @@ def _pose_duplicate(positions: list[tuple[float, float, float]], accepted: list[
     return False
 
 
-def _visible_scans(nearby: list[tuple[Pose, Scan]], *, cap: int = MAX_VIS_VIEWS, keep_contacts: bool = True,
+def _visible_scans(
+    nearby: list[tuple[Pose, Scan]], *, radius: float, cap: int = MAX_VIS_VIEWS, keep_contacts: bool = True,
 ) -> list[tuple[Pose, Scan]]:
     """Keep a pose-diverse obstacle window, including the newest scan and contacts."""
     if not nearby:
@@ -55,9 +57,12 @@ def _visible_scans(nearby: list[tuple[Pose, Scan]], *, cap: int = MAX_VIS_VIEWS,
     positions = [(point.x, point.z, point.heading) for point, _ in nearby]
     selected: list[tuple[Pose, Scan]] = []
     accepted: list[int] = []
+    # A translation larger than the swept body's radius can expose a different
+    # patch of near-field floor even when the two cameras face the same way.
+    distance_squared = min(radius, VIS_POS_DEDUP) ** 2
     for index, item in enumerate(nearby):
         forced = index == 0 or (keep_contacts and bool(item[1].contacts))
-        if not forced and (len(selected) >= cap or _pose_duplicate(positions, accepted, index)):
+        if not forced and (len(selected) >= cap or _pose_duplicate(positions, accepted, index, distance_squared)):
             continue
         selected.append(item)
         accepted.append(index)
@@ -125,8 +130,8 @@ def _scan_window(
                 continue
             nearby.append((point, scan))
     nearby.sort(key=lambda item: item[1].tick, reverse=True)
-    visible = _visible_scans(nearby)
-    tracks = _visible_scans([item for item in nearby if item[1].floor_rays], cap=MAX_FLOOR_TRACK_SCANS,
+    visible = _visible_scans(nearby, radius=radius)
+    tracks = _visible_scans([item for item in nearby if item[1].floor_rays], radius=radius, cap=MAX_FLOOR_TRACK_SCANS,
                             keep_contacts=False)
     return visible, tracks, _binned_footprint(nearby, pose, far, radius)
 

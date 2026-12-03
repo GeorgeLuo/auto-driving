@@ -169,6 +169,21 @@ class PolarEnvelopeTests(unittest.TestCase):
         self.assertEqual(result.provenance[FORWARD], "parallax_verified")
         self.assertAlmostEqual(result.sigma[FORWARD], 0.06, delta=0.002)
 
+    def test_translated_view_supports_only_the_floor_it_imaged(self):
+        angles = np.linspace(-0.9, 0.9, 65)
+        current = _view(angles, 1.6, 0.01, PRIOR, tick=3)
+        previous = _view(angles, 1.6, 0.01, PRIOR, pose=Pose(-0.13, 0, 0), tick=2)
+        occluded = _view(angles, 0.20, 0.005, PRIOR, pose=previous.pose, tick=2)
+        point = np.array([[0.105, 0.0]])  # in the current camera's blind band
+        for scans, expected in (((current,), False), ((previous, current), True), ((occluded, current), False)):
+            with self.subTest(expected=expected, prior_views=len(scans) - 1):
+                verified, imaged = envelope.polar_floor_mask(
+                    point, (_place(*scans),), height=HEIGHT, optics=OPTICS, far=FAR,
+                    radius=RADIUS, scale=1, pose=Pose(),
+                )
+                self.assertEqual(imaged.item(), expected)
+                self.assertFalse(verified.item())
+
     def test_turn_does_not_evict_blind_band_history(self):
         history = _view(np.linspace(-0.9, 0.9, 65), 1.0, 0.02, FLOOR, pose=Pose(-0.25, 0, 0))
         turn = [Scan(Pose(0, 0, yaw), tick) for tick, yaw in enumerate(

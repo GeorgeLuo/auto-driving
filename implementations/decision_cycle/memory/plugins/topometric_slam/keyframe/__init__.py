@@ -9,17 +9,22 @@ import numpy as np
 
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
-from implementations.decision_cycle.memory.shared.spatial_contract.values import ContactEvent, OriginFix
+from implementations.decision_cycle.memory.shared.spatial_contract.values import ClearanceEnvelope, ContactEvent, OriginFix, PlaceGraph
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import (
     MapHistory, MapPipeline, MapPose, RayMap,
 )
-from implementations.decision_cycle.memory.shared.spatial_understanding.values import Calibration, ClearanceScale, Contacts, SlamEstimate
+from implementations.decision_cycle.memory.shared.spatial_understanding.values import (
+    Calibration, ClearanceScale, Contacts, SlamEstimate,
+)
+from implementations.decision_cycle.perception.shared.spatial_understanding.values import Optics
 
 from .motion import Odometry, Pose, bearings_from_tracks, integrate, rotation
 from .parallax import BearingEvidence, arbitrate
-from .raster import SCALE, Columns, Keyframe, Scan, contour, encode_columns, encode_path, floor_columns, project
+from .raster import (
+    SCALE, Columns, Keyframe, Observations, Scan, contour, encode_columns, encode_floor, encode_path, floor_columns, project,
+)
 from .registration import Contour, register
 
 VIEW_RANGE = 3.0
@@ -47,6 +52,8 @@ class TopometricState:
     evidence: BearingEvidence | None = None
     last_registration: int | None = None
     height: float | None = None
+    optics: Optics | None = None
+    prior_scale: float = 1.0
 
 
 @dataclass(frozen=True, eq=False)
@@ -59,7 +66,11 @@ class _Localization:
 
 
 class KeyframeTopometricSlam:
-    """Keep visual evidence and graph pose estimation behind the SLAM provider boundary."""
+    """Keep visual evidence and graph pose estimation behind the SLAM provider boundary.
+
+    Local registration uses departure contours; persistent landmark matching,
+    global loop closure and Place pose-graph optimization are deferred.
+    """
 
     def __init__(self, *, footprint_radius: float, max_map_bytes: int = 512 * 1024,
                  frame_end_delivery: bool = False) -> None:
@@ -74,8 +85,14 @@ class KeyframeTopometricSlam:
 
     def update(
         self, state: TopometricState | None, inputs: UnderstandingInputs, *,
-        calibration: Calibration, contacts: Contacts, clearance: ClearanceScale | None,
+        calibration: Calibration | None, contacts: Contacts, clearance: ClearanceScale | None,
     ) -> tuple[TopometricState, SlamEstimate]:
+        if calibration is None:
+            state = state or _initial_state(inputs)
+            # The command interval cannot be integrated without calibrated kinematics.
+            state = replace(state, timestamp_ms=inputs.timestamp_ms, frame_index=inputs.frame_index,
+                            command=None, pending=(), evidence=None, height=None, optics=None)
+            return state, SlamEstimate(PlaceGraph(), ClearanceEnvelope(), None, (), True)
         state, columns, scan, overlap = self._observe_tick(
             state, inputs, calibration=calibration, contacts=contacts, clearance=clearance,
         )
@@ -84,12 +101,13 @@ class KeyframeTopometricSlam:
         view = self._view(columns)
         mapper = MapPipeline(self.grid, MapPose(0, 0, 0), view=view, full_speed=1.0,
                              radius=self.radius, turn_radius=calibration.kinematics.turn_radius)
-        observations = project(self.grid, state.places, height=state.height, radius=self.radius)
+        observations = self._project(state)
         rays = RayMap(
             observations.free[:, ::-1], observations.verified[:, ::-1],
             observations.prior_sigma[:, ::-1], observations.footprint[:, ::-1],
             {place.place_id: _map_pose(place.pose, place.covariance) for place in state.places},
             {(a, b): count for a, b, count in state.portals}, state.current, state.last_safe,
+            observations.zero_parallax[:, ::-1], observations.traversed_centres[:, ::-1],
         )
         history, mapped = mapper.update_rays(state.history, _map_pose(state.pose, _covariance(state.covariance)), inputs, rays)
         return replace(state, history=history), SlamEstimate(
@@ -100,39 +118,45 @@ class KeyframeTopometricSlam:
         self, state: TopometricState | None, inputs: UnderstandingInputs, *,
         calibration: Calibration, contacts: Contacts, clearance: ClearanceScale | None,
     ) -> tuple[TopometricState, Columns | None, Scan, float]:
-        optics, kinematics = calibration.optics, calibration.kinematics
+        optics = calibration.optics
         initial = state is None
-        if state is None:
-            origin = Keyframe("place-0", Pose(), (0.0,) * 9)
-            state = TopometricState(inputs.timestamp_ms, inputs.frame_index, Pose(), np.zeros((3, 3)),
-                                    None, (), (origin,), origin.place_id, origin.place_id, (), MapHistory())
+        state = state or _initial_state(inputs)
+        height = calibration.camera_height_tau
+        if height is not None and (not math.isfinite(height) or height <= 0):
+            height = None
         known_contacts = tuple(event for event in contacts.events if event.status == "confirmed")
         clamped = any(event.tick >= state.frame_index and event.tick - event.duration <= inputs.frame_index
                       for event in known_contacts)
         odometry = integrate(
-            state.pose, state.timestamp_ms, inputs.timestamp_ms, kinematics, applications=inputs.controls,
+            state.pose, state.timestamp_ms, inputs.timestamp_ms, calibration.kinematics, applications=inputs.controls,
             command=state.command, pending=state.pending, clamped=clamped, frame_end_delivery=self.frame_end_delivery,
         )
         image_size = None if inputs.tracks is None else inputs.tracks.image_size
-        columns = floor_columns(inputs.boundary, optics, far=VIEW_RANGE, image_size=image_size)
+        acquisition_optics = _column_optics(inputs, state, optics)
+        columns = None if acquisition_optics is None else floor_columns(
+            inputs.boundary, acquisition_optics, far=VIEW_RANGE, height=height, image_size=image_size,
+        )
         scan = Scan(Pose(), inputs.frame_index)
         if columns is not None:
-            scan = replace(scan, rays=encode_columns(columns, np.zeros(len(columns.ranges), np.int8), columns.ranges),
-                           epoch=columns.epoch, height=columns.height)
+            scan = replace(scan, rays=encode_columns(columns, np.zeros(len(columns.ranges), np.int8)),
+                           epoch=columns.epoch, optics=acquisition_optics)
 
         anchor = next(place for place in state.places if place.place_id == state.current)
-        localization = self._register(state, odometry, scan, anchor, optics.height)
+        localization = self._register(state, odometry, scan, anchor, height=height, optics=optics)
         pose = localization.pose
-        evidence = state.evidence
+        evidence = None
         if columns is not None:
-            evidence, scan = _arbitrate_scan(state, inputs, scan, columns, pose=pose, calibration=calibration,
-                                             clearance=clearance, clamped=clamped)
+            evidence, scan = _arbitrate_scan(
+                state, inputs, scan, columns, pose=pose, motion=odometry.pose.relative_to(state.pose),
+                clearance=clearance, clamped=clamped, resolution=self.grid.resolution,
+            )
 
         scan = _record_motion(scan, pose, odometry, known_contacts, certify_start=initial and not clamped)
         state = self._record(state, pose, localization.covariance, scan, localization.overlap)
         state = replace(state, pose=pose, covariance=localization.covariance, timestamp_ms=inputs.timestamp_ms,
                         frame_index=inputs.frame_index, command=odometry.command, pending=odometry.pending,
-                        evidence=evidence, height=optics.height)
+                        evidence=evidence, height=height, optics=optics,
+                        prior_scale=1.0 if clearance is None else clearance.quantile)
         return state, columns, scan, localization.overlap
 
     @staticmethod
@@ -143,7 +167,7 @@ class KeyframeTopometricSlam:
 
     @staticmethod
     def _register(
-        state: TopometricState, odometry: Odometry, scan: Scan, anchor: Keyframe, height: float | None,
+        state: TopometricState, odometry: Odometry, scan: Scan, anchor: Keyframe, *, height: float | None, optics: Optics,
     ) -> _Localization:
         prediction, variance = odometry.pose, odometry.variance
         delta = prediction.relative_to(state.pose)
@@ -152,10 +176,10 @@ class KeyframeTopometricSlam:
         jacobian = np.array(((1, 0, -dz), (0, 1, dx), (0, 0, 1)))
         accumulated = jacobian @ state.covariance @ jacobian.T
         local = prediction.relative_to(anchor.pose)
-        reference = _reference(anchor, Pose(), height)
+        reference = _reference(anchor, Pose(), height, optics)
         if reference is None:
             return _Localization(prediction, accumulated + np.diag(variance), 0.0)
-        fit = register(contour(scan, height), reference, local, odometry_variance=variance)
+        fit = register(contour(scan, height, optics, far=VIEW_RANGE), reference, local, odometry_variance=variance)
         local_noise = fit.covariance if fit.covariance.any() else np.diag(variance)
         rotate = np.eye(3)
         rotate[:2, :2] = rotation(anchor.pose.heading)
@@ -166,12 +190,13 @@ class KeyframeTopometricSlam:
         state: TopometricState, scan: Scan, tick: int,
     ) -> tuple[OriginFix, int | None]:
         pose, covariance, height = state.pose, state.covariance, state.height
+        optics = state.optics
         if math.hypot(pose.x, pose.z) > CAPTURE_RADIUS:
             return OriginFix(pose.x, pose.z, pose.heading, _covariance(covariance), "graph", 0, True), state.last_registration
         origin = state.places[0]
-        estimation = contour(scan, height)
+        estimation = contour(scan, height, optics, far=VIEW_RANGE)
         # A newly collected scan cannot independently corroborate its own pose.
-        reference = _reference(origin, pose, height, before_tick=tick)
+        reference = _reference(origin, pose, height, optics, before_tick=tick)
         fit = None if reference is None else register(estimation, reference, pose)
         if fit is not None and fit.valid:
             return OriginFix(fit.pose.x, fit.pose.z, fit.pose.heading, _covariance(fit.covariance),
@@ -229,8 +254,14 @@ class KeyframeTopometricSlam:
         return tuple(replace(place, scans=tuple(scan for i, scan in enumerate(place.scans)
                                                 if (place.place_id, i) not in remove)) for place in places)
 
+    def _project(self, state: TopometricState) -> Observations:
+        return project(self.grid, state.places, height=state.height, optics=state.optics,
+                       far=VIEW_RANGE, radius=self.radius, scale=state.prior_scale)
+
     def belief_raster(self, state: TopometricState) -> g.BeliefRaster:
-        observations = project(self.grid, state.places, height=state.height, radius=self.radius)
+        return self._belief_raster(self._project(state))
+
+    def _belief_raster(self, observations: Observations) -> g.BeliefRaster:
         observed = np.full(self.grid.shape, g.UNKNOWN, np.int8)
         observed[observations.free | observations.footprint] = g.FREE
         observed[np.isfinite(observations.prior_sigma)] = g.PRIOR
@@ -238,10 +269,16 @@ class KeyframeTopometricSlam:
         return g.BeliefRaster(self.grid, observed)
 
 
+def _initial_state(inputs: UnderstandingInputs) -> TopometricState:
+    origin = Keyframe("place-0", Pose(), (0.0,) * 9)
+    return TopometricState(inputs.timestamp_ms, inputs.frame_index, Pose(), np.zeros((3, 3)),
+                           None, (), (origin,), origin.place_id, origin.place_id, (), MapHistory())
+
+
 def _record_motion(
     scan: Scan, pose: Pose, odometry: Odometry, known_contacts: tuple[ContactEvent, ...], *, certify_start: bool,
 ) -> Scan:
-    bearings = [event.bearing for event in known_contacts if event.bearing is not None]
+    bearings = [(event.bearing, event.confidence) for event in known_contacts if event.bearing is not None]
     path = (pose,) if certify_start else odometry.path
     if path and pose != odometry.pose and not certify_start:
         path = tuple(pose.compose(point.relative_to(odometry.pose)) for point in path)
@@ -251,19 +288,37 @@ def _record_motion(
 
 def _arbitrate_scan(
     state: TopometricState, inputs: UnderstandingInputs, scan: Scan, columns: Columns, *,
-    pose: Pose, calibration: Calibration, clearance: ClearanceScale | None, clamped: bool,
+    pose: Pose, motion: Pose, clearance: ClearanceScale | None, clamped: bool, resolution: float,
 ) -> tuple[BearingEvidence, Scan]:
     tracks = inputs.tracks
     rays = None
     if (tracks is not None and tracks.previous_captured_at_ms == state.timestamp_ms
             and tracks.captured_at_ms == inputs.timestamp_ms and not clamped):
-        rays = bearings_from_tracks(tracks, calibration.optics)
-    evidence, labels, extent = arbitrate(
-        columns.bearings, columns.ranges, columns.sigma, columns.stops, pose=pose, previous=state.pose,
-        height=columns.height, tracks=rays, evidence=state.evidence,
-        clearance_scale=1.0 if clearance is None else clearance.quantile,
+        rays = bearings_from_tracks(tracks, scan.optics)
+    scale = 1.0 if clearance is None else clearance.quantile
+    # Only carry a bearing's sequential score while its acquisition geometry
+    # is comparable. Stored raw rays are independently reprojected below.
+    comparable = state.optics == scan.optics and state.height == columns.height
+    result = arbitrate(
+        columns.bearings, columns.ranges, columns.sigma, columns.stops, pose=pose, motion=motion,
+        height=columns.height, tracks=rays, evidence=state.evidence if comparable else None,
+        clearance_scale=scale,
     )
-    return evidence, replace(scan, rays=encode_columns(columns, labels, np.minimum(extent, VIEW_RANGE)))
+    floor = b"" if rays is None else encode_floor(columns, rays, result.floor, far=VIEW_RANGE, scale=scale, resolution=resolution)
+    return result.evidence, replace(scan, rays=encode_columns(columns, result.labels, result.boundary),
+                                    floor_rays=floor, floor_optics=scan.optics)
+
+
+def _column_optics(inputs: UnderstandingInputs, state: TopometricState, optics: Optics) -> Optics | None:
+    """Match the resampler epoch, using the first calibration for the cold-start epoch."""
+    if inputs.boundary is None:
+        return None
+    epoch = inputs.boundary.optics_epoch
+    if epoch == optics.epoch or (epoch == 0 and state.optics is None):
+        return optics
+    if state.optics is not None and epoch == state.optics.epoch:
+        return state.optics
+    return None
 
 
 def _covariance(value: np.ndarray) -> tuple[float, ...]:
@@ -275,14 +330,18 @@ def _map_pose(pose: Pose, covariance: tuple[float, ...]) -> MapPose:
     return MapPose(pose.x, -pose.z, -pose.heading, covariance)
 
 
-def _reference(place: Keyframe, pose: Pose, height: float | None, *, before_tick: int | None = None) -> Contour | None:
+def _reference(
+    place: Keyframe, pose: Pose, height: float | None, optics: Optics | None, *, before_tick: int | None = None,
+) -> Contour | None:
+    if height is None:
+        return None
     scans = (scan for scan in place.scans if scan.rays and (before_tick is None or scan.tick < before_tick))
     # Prefer observations with overlapping frusta; avoid amplifying duplicate
     # points from a long series of nearly identical views.
     nearest = sorted(scans, key=lambda scan: math.hypot(scan.pose.x - pose.x, scan.pose.z - pose.z)
                      + 0.5 * abs(math.remainder(scan.pose.heading - pose.heading, math.tau)))
     for scan in nearest[:3]:
-        rays = contour(scan, height)
+        rays = contour(scan, height, optics, far=VIEW_RANGE)
         if len(rays.points) >= 6 and rays.connected.sum() >= 2:
             return rays
     return None
@@ -291,11 +350,11 @@ def _reference(place: Keyframe, pose: Pose, height: float | None, *, before_tick
 def _new_acquisition(scan: Scan, latest: Scan | None) -> bool:
     if not (scan.rays or scan.footprint or scan.contacts):
         return False
-    if latest is None or scan.contacts or scan.epoch != latest.epoch:
+    if latest is None or scan.contacts or scan.floor_rays or scan.epoch != latest.epoch:
         return True
     motion = scan.pose.relative_to(latest.pose)
     return (math.hypot(motion.x, motion.z) >= 0.008 or abs(motion.heading) >= 0.008
-            or scan.rays != latest.rays or (scan.footprint and not latest.footprint))
+            or scan.rays != latest.rays or scan.floor_rays != latest.floor_rays or scan.floor_rays or (scan.footprint and not latest.footprint))
 
 
 def _traversed(links: dict[tuple[str, str], int], a: str, b: str) -> None:

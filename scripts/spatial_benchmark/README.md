@@ -185,6 +185,41 @@ for benchmark rendering.
 provider. Keyframe SLAM needs the installed vehicle's footprint radius in
 action-seconds. The benchmark uses the map's vehicle settings for this
 installation parameter and marks application timestamps as ends of native
-motion samples. The provider keeps the quantized rays in their acquisition
-poses and regenerates the raster for the shared mapper. Loop recognition
-and pose-graph optimization are deferred.
+motion samples. The provider keeps quantized angles, acquisition optics and local poses and
+regenerates the raster for the shared mapper. A column prior can propose an
+uncertain stop. Floor requires ground-speed parallax or contact-free traversal,
+and confirmed contacts can verify an occupied limit. Loop recognition and
+pose-graph optimization are deferred.
+
+## Measure the SLAM replacement
+
+Use the native simulator and the same trial IDs to repeat the diagnostics.
+
+```sh
+python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam keyframe \
+  --diagnostic streaks --trial V1 --trial V2 --trial C1 --out /tmp/spatial-streaks
+python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam oracle \
+  --diagnostic replay --trial V1 --trial V2 --trial C1 --out /tmp/spatial-replay
+python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam keyframe \
+  --strict --out /tmp/spatial-strict
+```
+
+- `streaks.jsonl` records the column labels and exact first box-face ranges
+  before each command. The leakage counts are cell-decisions. A floor cell
+  counts if it falls beyond a contributing scan's first true wall by more
+  than half a cell diagonal and no retained scan saw it unobstructed. Causes
+  can overlap across scans. Range/raster error survives replacing the
+  acquisition pose with truth. Pose error disappears under that replacement.
+  Reprojection isolates movement of a scan after acquisition. The fused
+  estimator has no FLAT extension or cap-to-floor painting.
+- `replay.jsonl` compares both seams before the oracle's command is applied.
+  Both SLAM providers receive the same inputs and previous oracle strategy
+  publications. The shadow reads the resulting perception and controls, and
+  the trace records the co-timed truth pose for comparison. The oracle alone
+  drives. The envelope comparison uses the explore risk quantile. Target
+  choice calls the production ranker without a previous target and compares
+  viewpoints using the mission's position and heading arrival tolerances.
+  Each doorway is sampled along its opening at truth-reachable points. First
+  seen and first standable mean any such sample is seen or standable.
+- Each diagnostic has a per-trial summary beside its trace. `--strict` ends
+  at the original grading window, so drift also uses that window.

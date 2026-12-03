@@ -159,3 +159,14 @@ def _advance(
         pose = pose.compose(step)
         path.append(pose)
     return pose, distance, yaw
+
+
+def relevel(rays: np.ndarray, source: Optics, target: Optics) -> np.ndarray:
+    """Reinterpret an acquisition ray via its focal-centred distorted image coordinates."""
+    forward, left, up = rays.T
+    cp, sp = math.cos(source.pitch), math.sin(source.pitch)
+    depth = forward * cp - up * sp
+    down = -forward * sp - up * cp
+    ideal = (np.column_stack((-left, down)) @ rotation(source.roll)) / depth[:, None]
+    distorted = source.focal * ideal / (1 + source.distortion * np.sum(ideal ** 2, axis=1))[:, None]
+    return level_rays(distorted, (1, 1), target)

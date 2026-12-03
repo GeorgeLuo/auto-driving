@@ -5,7 +5,7 @@ import unittest
 from autonomy.decision_cycle.context import DecisionFrameContext
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
-from implementations.decision_cycle.memory.shared.spatial_understanding.publication import CLEARANCE_SCALE
+from implementations.decision_cycle.memory.shared.spatial_understanding.publication import CALIBRATION, CLEARANCE_SCALE
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import UNKNOWN
 from scripts.spatial_benchmark.oracle import OracleContacts, OracleSlam
 from scripts.spatial_benchmark.run import build_cycle
@@ -68,6 +68,8 @@ class OracleTests(unittest.TestCase):
         for index, steering in ((0, -1), (25, -0.5), (50, 0), (75, 0.5), (100, 1)):
             self.assertAlmostEqual(curve[index], -scene.full_speed * tan(steering * 0.6) / 0.4)
         self.assertAlmostEqual(value.kinematics.lag, 1 / scene.fps)
+        self.assertEqual(CALIBRATION.read(shared).camera_height_tau, scene.action_seconds(scene.camera_height))
+        self.assertFalse(hasattr(value.kinematics, "camera_height_tau"))
         self.assertEqual(CLEARANCE_SCALE.read(shared).quantile, 1)
         self.assertEqual(value.envelope.sigma_scale, 1)
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -125,7 +125,8 @@ class OracleCalibration:
         turn_radius = scene.action_seconds(scene.turn_radius)
         lag = 1.0 / scene.fps  # a command takes effect at the next frame boundary
         self.calibration = Calibration(
-            optics=replace(oracle_optics(scene), height=scene.action_seconds(scene.camera_height), height_sigma=0.0005),
+            optics=oracle_optics(scene),
+            camera_height_tau=scene.action_seconds(scene.camera_height),
             kinematics=Kinematics(
                 1.0, 1.0, scene.curvature(-1.0), -scene.curvature(1.0), 0.0, lag, 1.0, turn_radius,
                 steering_curve=tuple(scene.curvature(float(s)) for s in np.linspace(-1.0, 1.0, STEERING_SAMPLES)),

@@ -126,6 +126,8 @@ class RayMap:
     portals: dict[tuple[str, str], int]
     current: str
     last_safe: str
+    zero_parallax: np.ndarray | None = None  # prior cells without observable parallax
+    traversed_centres: np.ndarray | None = None  # cells containing actual contact-free poses
 
 
 @dataclass(frozen=True, eq=False)
@@ -135,6 +137,7 @@ class _FrontierSearch:
     standable: np.ndarray
     unknown: np.ndarray
     distance: np.ndarray
+    traversed_centres: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -209,14 +212,15 @@ class MapPipeline:
     ) -> tuple[MapState, MapEstimate]:
         state = self._count_failed_approaches(state, inputs)
         supported = np.where((state.observed == g.UNKNOWN) & state.footprint_clear, g.FREE, state.observed)
-        standable, maybe = self._footprint(supported)
+        traversed = None if rays is None else rays.traversed_centres
+        standable, maybe = self._footprint(supported, traversed)
         if rays is None:
             state = self._anchor_places(state, pose, standable)
         else:
             state.surveys[state.current] = self._survey(state, state.current)
         distance = g.wavefront(standable, self._seed(standable, pose), self.grid.resolution)
         space = cv2.distanceTransform((state.observed != g.OCCUPIED).astype(np.uint8), cv2.DIST_L2, 5)
-        state, frontiers = self._frontiers(state, maybe, pose, _FrontierSearch(standable, supported == g.UNKNOWN, distance))
+        state, frontiers = self._frontiers(state, maybe, pose, _FrontierSearch(standable, supported == g.UNKNOWN, distance, traversed))
         graph = PlaceGraph(
             places=tuple(self._place(state, place_id) for place_id in state.places),
             portals=tuple(self._portal(state, space, pair, count) for pair, count in state.portals.items()),
@@ -225,7 +229,8 @@ class MapPipeline:
             accepted_closures=state.closures,
         )
         envelope, needs = (self._envelope(supported, pose, inputs.frame_index) if rays is None else
-                           self._ray_envelope(supported, pose, inputs.frame_index, rays.prior_sigma))
+                           self._ray_envelope(supported, pose, inputs.frame_index, rays.prior_sigma,
+                                              zero_parallax=rays.zero_parallax))
         return state, MapEstimate(graph, envelope, needs)
 
     @staticmethod
@@ -237,11 +242,14 @@ class MapPipeline:
         observed[free & (observed != g.OCCUPIED)] = g.FREE
         observed[occupied] = g.OCCUPIED
 
-    def _footprint(self, observed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _footprint(self, observed: np.ndarray, traversed: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
         """Cells where the disk is known to fit, and cells where it might once more is seen."""
         blocked = g.within_radius(observed == g.OCCUPIED, self.obstacle_radius, self.grid.resolution)
         unknown = g.within_radius(observed == g.UNKNOWN, self.radius, self.grid.resolution)
-        return ~blocked & ~unknown, ~blocked & unknown
+        # An actually occupied centre also certifies a stance. It does not
+        # classify any of the adjacent unknown cells as floor.
+        known = ~unknown if traversed is None else (~unknown | traversed)
+        return ~blocked & known, ~blocked & ~known
 
     def _seed(self, standable: np.ndarray, pose: MapPose) -> tuple[int, int]:
         """The body's cell, or the nearest standable cell when the body grazes an obstacle."""
@@ -325,7 +333,10 @@ class MapPipeline:
         found: list[tuple[str, float, float]] = []
         frontiers = []
         unmatched = list(state.frontiers)
-        for cells in g.clusters(edge, min_cells=MIN_FRONTIER_CELLS):
+        minimum = MIN_FRONTIER_CELLS if search.traversed_centres is None else 1
+        for cells in g.clusters(edge, min_cells=minimum):
+            if len(cells) < MIN_FRONTIER_CELLS and not search.traversed_centres[tuple(cells.T)].any():
+                continue
             cell = _edge_middle(cells, search.distance)
             wx, wz = self.grid.centre(*cell)
             state, frontier_id = self._identity(state, unmatched, wx, wz)
@@ -458,12 +469,13 @@ class MapPipeline:
         near_gap = (to_unknown < to_obstacle) & (tau < 0.12 * self.full_speed)
         return envelope, self._sweep_needs(observed, pose, tick, bearings, to_obstacle=to_obstacle, gap=near_gap)
 
-    def _ray_envelope(self, observed: np.ndarray, pose: MapPose, tick: int, prior_sigma: np.ndarray
+    def _ray_envelope(self, observed: np.ndarray, pose: MapPose, tick: int, prior_sigma: np.ndarray, *,
+                      zero_parallax: np.ndarray | None,
                       ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
         bearings = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)
         prior = np.isfinite(prior_sigma)
         to_verified, to_unknown = self._clearance_limits(observed, pose, bearings, prior=prior)
-        to_prior, prior_sigmas = self._prior_limits(pose, bearings, prior_sigma)
+        to_prior, prior_sigmas, prior_zero = self._prior_limits(pose, bearings, prior_sigma, zero_parallax)
         obstacle = np.minimum(to_verified, to_prior)
         tau = np.minimum(obstacle, to_unknown)
         verified = (to_verified == tau) & (tau < self.view.far)
@@ -473,22 +485,23 @@ class MapPipeline:
             bearings=tuple(map(float, bearings)), tau=tuple(map(float, tau / self.full_speed)),
             sigma=tuple(map(float, sigma)),
             provenance=tuple(np.where(verified, "parallax_verified", np.where(prior_only, "prior_only", "abstain"))),
-            thin_hazard=(False,) * len(bearings), zero_parallax=tuple(map(bool, prior_only)),
+            thin_hazard=(False,) * len(bearings), zero_parallax=tuple(map(bool, prior_only & prior_zero)),
         )
         gap = (to_unknown < obstacle) & (tau < 0.12 * self.full_speed)
         return envelope, self._sweep_needs(observed, pose, tick, bearings, to_obstacle=obstacle, gap=gap)
 
     def _prior_limits(
-        self, pose: MapPose, bearings: np.ndarray, prior_sigma: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray]:
+        self, pose: MapPose, bearings: np.ndarray, prior_sigma: np.ndarray, zero_parallax: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         directions, normals = self._directions(pose, bearings)
         nearby = self._near(pose, self.view.far + self.obstacle_radius)
         cells = np.argwhere(np.isfinite(prior_sigma) & nearby)
         to_prior, limiting = self._travel_with_indices(cells, pose, directions, normals, radius=self.obstacle_radius)
         if not len(cells):
-            return to_prior, np.full(len(bearings), SIGMA)
+            return to_prior, np.full(len(bearings), SIGMA), np.zeros(len(bearings), bool)
         i, j = cells[limiting].T
-        return to_prior, prior_sigma[i, j].astype(float) / self.full_speed
+        prior_zero = np.ones(len(bearings), bool) if zero_parallax is None else zero_parallax[i, j]
+        return to_prior, prior_sigma[i, j].astype(float) / self.full_speed, prior_zero
 
     @staticmethod
     def _directions(pose: MapPose, bearings: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -505,6 +518,10 @@ class MapPipeline:
         if prior is not None:
             occupied &= ~prior
         near_floor = g.within_radius(observed == g.FREE, 1.5 * self.grid.resolution, self.grid.resolution)
+        if prior is not None:
+            # Full-cell footprint evidence can end inside the physical disk.
+            # Still sample unseen cells just outside the body on a cold map.
+            near_floor |= self._near(pose, self.radius + 2 * self.grid.resolution)
         boundary = (observed == g.UNKNOWN) & near_floor
         # The occupied pose rules out obstacle points inside its actual disk,
         # even where the grid square straddles the footprint and is unknown.

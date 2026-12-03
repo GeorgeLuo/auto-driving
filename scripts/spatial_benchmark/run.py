@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import random
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from math import hypot, radians
 from pathlib import Path
@@ -169,11 +170,15 @@ def decision_sensor_frame(frame_id: str, stamp: int) -> SensorFrame:
 
 def run_trial(
     trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_every: int | None = None, slam_kind: str = "oracle",
+    instrument_slam: Callable[[SlamProvider, Trajectory, Layout | None], SlamProvider] | None = None,
+    strict_only: bool = False,
 ) -> dict[str, Any]:
     document, layout = _load_trial(trial)
     scene = Scene.from_map(document)
     trajectory = Trajectory(scene, sim.load(document))
     slam = _slam_provider(slam_kind, trajectory)
+    if instrument_slam is not None:
+        slam = instrument_slam(slam, trajectory, layout)
     cycle = build_cycle(trajectory, slam=slam)
     shared: dict[str, object] = {}
     applications: deque[ControlApplication] = deque(maxlen=APPLICATION_WINDOW)
@@ -184,15 +189,16 @@ def run_trial(
     samples = [DecisionSample(0, 0, trajectory.origin, 0.0, 0.0, None, None, None, False)]
     rooms: set[str] = set()
     last_new_room, stopped = 0, 0
-    slack_budget = SLACK_LIMIT_MULTIPLIER * trial.budget
-    slack_stall = None if trial.stall_no_new_room is None else SLACK_LIMIT_MULTIPLIER * trial.stall_no_new_room
+    limit = 1 if strict_only else SLACK_LIMIT_MULTIPLIER
+    run_budget = limit * trial.budget
+    run_stall = None if trial.stall_no_new_room is None else limit * trial.stall_no_new_room
     strict_window = None
     truth, estimated, exposure = [], [], []
     travelled_tau = 0.0
     perception_ms = 0.0
     out_dir.mkdir(parents=True, exist_ok=True)
     with (out_dir / "trace.jsonl").open("w", encoding="utf-8") as trace:
-        for decision in range(1, slack_budget + 1):
+        for decision in range(1, run_budget + 1):
             stamp = CLOCK_START_MS + round(1000 * sim.frame / scene.fps)
             write_host_inputs(shared, mode="autonomy", user_steering=None, user_throttle=None,
                               control_applications=tuple(applications))
@@ -246,11 +252,11 @@ def run_trial(
                                                missing_rooms=missing_rooms, last_new_room=last_new_room)
                 if strict_end is not None:
                     strict_window = GradeWindow(strict_end, trial.budget, open_frontiers, decision)
-            termination = trial_termination(decision=decision, stop=stop, budget=slack_budget,
-                                            stall_no_new_room=slack_stall,
+            termination = trial_termination(decision=decision, stop=stop, budget=run_budget,
+                                            stall_no_new_room=run_stall,
                                             missing_rooms=missing_rooms, last_new_room=last_new_room)
             if termination is not None:
-                slack_window = GradeWindow(termination, slack_budget, open_frontiers, decision)
+                run_window = GradeWindow(termination, run_budget, open_frontiers, decision)
                 break
     if render_every is not None:
         _render(out_dir / "final.png", slam, trajectory, shared, samples)
@@ -261,7 +267,7 @@ def run_trial(
         "trial": trial.trial_id, "map": trial.map_name, "seed": trial.seed, "termination": termination, "slam": slam_kind,
         "strict_termination": strict_window.termination,
         "spec": strict_window.grade(trajectory, samples, CRITERIA),
-        "slack": slack_window.grade(trajectory, samples, SLACK),
+        **({} if strict_only else {"slack": run_window.grade(trajectory, samples, SLACK)}),
         "legacy": None if layout is None else legacy_grade(layout, strict_samples, strict_trajectory, budget=trial.budget),
         "drift": drift_metrics(truth, estimated, exposure),
         "trial_definition": asdict(trial),

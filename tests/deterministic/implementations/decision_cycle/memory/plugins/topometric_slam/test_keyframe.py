@@ -1,0 +1,262 @@
+"""Exercise geometric estimation with synthetic bearings and timestamped controls."""
+
+from dataclasses import replace
+import math
+import unittest
+
+import numpy as np
+
+from autonomy.runtime.control import AutonomyControl
+from autonomy.runtime.execution import ControlApplication
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import (
+    Pose, TrackBearings, bearings_from_tracks, integrate, rotation,
+)
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import A, B, W_min, FLAT, PRIOR, VERIFIED, Samples, arbitrate
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
+    CAPPED, RAY, Fusion, Keyframe, Scan, encode_columns, encode_floor, endpoints, floor_columns, project,
+)
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import Contour, register
+from implementations.decision_cycle.memory.shared.spatial_contract.values import Kinematics, Progress, RiskBudget
+from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FloorGrid, GridView
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import (
+    MapHistory, MapPipeline, MapPose, RayMap,
+)
+from implementations.decision_cycle.memory.shared.spatial_understanding.values import Calibration, Contacts
+from implementations.decision_cycle.perception.shared.spatial_understanding.values import (
+    BoundaryPrior, ColumnPrior, FeatureTrack, FeatureTracks, Optics,
+)
+
+OPTICS = Optics(300, 0.06, 0.2, -0.17, (0.0,) * 16, 3)
+HEIGHT = 0.2
+KINEMATICS = Kinematics(2, 0.5, 2, 2, 0, 0.1, 1, 0.5, (2.0, 0.0, -2.0))
+IMAGE_SIZE = (640, 480)
+
+
+def pixels(ray, optics):
+    x, left, up = ray
+    depth = x * math.cos(optics.pitch) - up * math.sin(optics.pitch)
+    down = -x * math.sin(optics.pitch) - up * math.cos(optics.pitch)
+    ideal = rotation(-optics.roll) @ np.array((-left, down)) / depth
+    return tuple((np.array(IMAGE_SIZE) - 1) / 2 + optics.focal * ideal / (1 + optics.distortion * (ideal @ ideal)))
+
+
+def application(time, throttle, steering=0.0):
+    return ControlApplication(None, "autonomy", True, "applied",
+                              AutonomyControl(throttle=throttle, steering=steering), delivered_at_ms=time)
+
+
+def corner_prior(pose):
+    """Cast a synthetic bearing fan at a three-sided, asymmetric room."""
+    columns = []
+    for bearing in np.linspace(-0.95, 0.95, 65):
+        direction = bearing + pose.heading
+        dz = math.sin(direction)
+        side = ((0.40 if dz > 0 else -0.36) - pose.z) / dz if abs(dz) > 1e-8 else math.inf
+        distance = min(side, (0.85 - pose.x) / math.cos(direction))
+        columns.append(ColumnPrior(bearing, math.atan2(HEIGHT, distance), 0.001, 8, 0, False))
+    return BoundaryPrior(tuple(columns), (), (), OPTICS.epoch)
+
+
+class KeyframeTests(unittest.TestCase):
+    def test_round_trip_levels_pitch_roll_and_division_distortion(self):
+        before = np.array((0.8, -0.2, 0.14))
+        after = np.array((1.0, 0.26, -0.31))
+        tracks = FeatureTracks(100, 0, (FeatureTrack(pixels(before, OPTICS), pixels(after, OPTICS), 1),),
+                               image_size=IMAGE_SIZE)
+        rays = bearings_from_tracks(tracks, OPTICS)
+        np.testing.assert_allclose(rays.previous[0], before / np.linalg.norm(before[:2]), atol=1e-12)
+        np.testing.assert_allclose(rays.current[0], after / np.linalg.norm(after[:2]), atol=1e-12)
+        self.assertIsNone(bearings_from_tracks(replace(tracks, image_size=None), OPTICS))
+
+    def test_odometry_uses_gain_curve_lag_and_delayed_writes(self):
+        idle, left, reverse = application(-200, 0), application(100, 0.5, -1), application(600, -1)
+        first = integrate(Pose(), 0, 150, KINEMATICS, applications=(idle, left), command=None)
+        self.assertEqual(first.pose, Pose())
+        second = integrate(first.pose, 150, 1000, KINEMATICS, applications=(left, reverse), command=first.command,
+                           pending=first.pending)
+        expected = (math.sin(1) / 2 - 0.15 * math.cos(1), (1 - math.cos(1)) / 2 - 0.15 * math.sin(1), 1.0)
+        np.testing.assert_allclose((second.pose.x, second.pose.z, second.pose.heading), expected, atol=1e-12)
+        clamped = integrate(first.pose, 150, 1000, KINEMATICS, applications=(left, reverse), command=first.command,
+                            pending=first.pending, clamped=True)
+        self.assertEqual(clamped.pose, first.pose)
+        self.assertEqual(clamped.path, ())
+        self.assertGreater(clamped.variance[0], second.variance[0])
+
+    def test_robust_registration_recovers_an_se2_offset(self):
+        x = np.linspace(0, 0.8, 17)
+        points = np.vstack((np.column_stack((x, np.zeros_like(x))), np.column_stack((0.8 * np.ones(16), x[1:]))))
+        target = Contour(points, np.full(len(points), 0.01), np.ones(len(points) - 1, dtype=bool))
+        expected = Pose(0.046, -0.034, 0.065)
+        local = (points - (expected.x, expected.z)) @ rotation(expected.heading)
+        source = np.vstack((local, ((8, 10), (0.3, 0.13))))
+        scan = Contour(source, np.full(len(source), 0.01), np.zeros(len(source) - 1, dtype=bool))
+        fit = register(scan, target, Pose())
+        self.assertTrue(fit.valid)
+        np.testing.assert_allclose((fit.pose.x, fit.pose.z, fit.pose.heading),
+                                   (expected.x, expected.z, expected.heading), atol=0.001)
+        self.assertTrue((np.diag(fit.covariance) > 0).all())
+        wall = Contour(points[:17], target.sigma[:17], target.connected[:16])
+        self.assertFalse(register(wall, wall, Pose()).valid)
+
+    def test_sprt_requires_observable_motion_and_distinguishes_structure_from_floor(self):
+        motion = Pose(0.20, 0.055, 0.12)
+        angles = np.array((-0.019, -0.009, 0.0, 0.008, 0.019))
+        direction = np.column_stack((np.cos(angles), np.sin(angles)))
+        for elevation, expected in ((0.32, VERIFIED), (0.0, FLAT)):
+            with self.subTest(elevation=elevation):
+                current = np.column_stack((0.9 * direction, np.full(len(angles), elevation - HEIGHT)))
+                previous = np.column_stack((motion.points(current[:, :2]), current[:, 2]))
+                tracks = TrackBearings(previous / np.linalg.norm(previous[:, :2], axis=1)[:, None],
+                                       current / np.linalg.norm(current[:, :2], axis=1)[:, None], np.ones(len(angles)))
+                args = (np.array([0.0]), np.array([0.9]), np.array([0.01]), np.array([True]))
+                for baseline, sample in ((Pose(), tracks), (motion, replace(tracks, texture=np.zeros(len(angles)))),
+                                         (motion, None)):
+                    silent = arbitrate(*args, pose=motion, motion=baseline, height=HEIGHT, tracks=sample, evidence=None)
+                    self.assertEqual(silent.labels[0], PRIOR)
+                    self.assertEqual(silent.boundary.odds[0], 0)
+                    self.assertEqual(silent.boundary.weight[0], 0)
+                    self.assertFalse(silent.floor.weight.any())
+                observed = arbitrate(*args, pose=motion, motion=motion, height=HEIGHT, tracks=tracks, evidence=None)
+                self.assertEqual(observed.labels[0], expected)
+                self.assertGreater(observed.boundary.weight[0], W_min)
+
+    def test_place_ray_projection_moves_boundary_and_respects_the_blind_band(self):
+        grid = FloorGrid(4, 4, 0.025)
+        boundary = BoundaryPrior(tuple(ColumnPrior(a, math.atan2(HEIGHT, 0.75), 0.002, 5, 0, False)
+                                       for a in (-0.08, 0.0, 0.08)), (), (), OPTICS.epoch)
+        columns = floor_columns(boundary, OPTICS, far=3.0, height=HEIGHT, image_size=IMAGE_SIZE)
+        rays = encode_columns(columns, np.array([PRIOR, PRIOR, VERIFIED]), Samples(np.array([0.0, 0.0, A + 1]), np.array([0.0, 0.0, 1.0])))
+        place = Keyframe("place-0", Pose(), (0,) * 9, (Scan(Pose(), 1, rays, columns.epoch, OPTICS),))
+        before = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        self.assertTrue(np.isfinite(before.prior_sigma[grid.cell(0.749, 0.0)]))
+        self.assertFalse(before.free[grid.cell(0.5, 0.0)])
+        self.assertFalse(before.free[grid.cell(0.02, 0.0)])
+        moved = replace(place, pose=Pose(0.125, 0.125, math.pi / 2))
+        after = project(grid, (moved,), height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        self.assertTrue(np.isfinite(after.prior_sigma[grid.cell(0.125, 0.874)]))
+        self.assertFalse(np.isfinite(after.prior_sigma[grid.cell(0.75, 0.0)]))
+
+    def test_raw_rays_reproject_on_optics_epoch_change(self):
+        boundary = corner_prior(Pose())
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        scan = Scan(Pose(), 1, encode_columns(columns, np.zeros(len(columns.ranges))), columns.epoch, OPTICS)
+        before = endpoints(scan, HEIGHT, OPTICS, far=3)
+        shifted = replace(OPTICS, pitch=OPTICS.pitch + 0.07, epoch=OPTICS.epoch + 1)
+        after = endpoints(scan, HEIGHT, shifted, far=3)
+        i = len(before.points) // 2
+        self.assertLess(np.linalg.norm(after.points[i]), np.linalg.norm(before.points[i]))
+        scaled = endpoints(scan, 2 * HEIGHT, OPTICS, far=3)
+        np.testing.assert_allclose(scaled.points, 2 * before.points)
+
+    def test_stop_beyond_cap_keeps_the_uncertain_tail_unseen(self):
+        boundary = BoundaryPrior((ColumnPrior(0, math.atan2(HEIGHT, 3.05), 0.002, 8, 0, False),), (), (), OPTICS.epoch)
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        self.assertTrue(columns.over_cap[0])
+        self.assertFalse(columns.stops[0])
+        self.assertLess(columns.ranges[0], 3)
+        scan = Scan(Pose(), 1, encode_columns(columns, np.array([VERIFIED])), columns.epoch, OPTICS)
+        self.assertEqual(np.frombuffer(scan.rays, dtype=RAY)["kind"][0], CAPPED)
+        self.assertEqual(len(endpoints(scan, HEIGHT, OPTICS, far=3).points), 0)
+        ray = np.array([[1.0, 0.0, -HEIGHT / 2.96]])
+        samples = Samples(np.array([-2.0]), np.array([1.0]))
+        tracks = TrackBearings(ray, ray, np.ones(1))
+        self.assertEqual(encode_floor(columns, tracks, samples, far=3, scale=1, resolution=0.025), b"")
+
+    def test_cold_start_uses_footprint_without_certifying_blind_band(self):
+        calibration = Calibration(OPTICS, KINEMATICS, False, (), (), camera_height_tau=HEIGHT)
+        contacts = Contacts((), Progress(1, 0, 0, False), RiskBudget(0, 0, 0, 0, 0, 0), 0)
+        provider = KeyframeTopometricSlam(footprint_radius=0.1)
+        state, estimate = provider.update(None, UnderstandingInputs(1, 0, None, None, None, None, None),
+                                          calibration=calibration, contacts=contacts, clearance=None)
+        front = estimate.envelope.bearings.index(0.0)
+        self.assertEqual(estimate.envelope.provenance[front], "abstain")
+        self.assertLess(estimate.envelope.tau[front], 0.05)
+        self.assertTrue(estimate.needs)
+        projected = provider._project(state)
+        self.assertTrue(projected.traversed_centres.any())
+        self.assertFalse(projected.free.any())
+
+    def test_fusion_needs_observability_and_does_not_erase_verified_contact(self):
+        fusion = Fusion.empty((1, 4))
+        fusion.prior[0, :2] = 2
+        fusion.sigma[0, :2] = 0.04
+        fusion.parallax[0, 1] = 2 * B
+        fusion.weight[0, 1] = W_min
+        fusion.traversed[0, 2:] = True
+        fusion.contact[0, 3] = 1
+        observations = fusion.observations()
+        self.assertTrue(observations.zero_parallax[0, 0])
+        self.assertAlmostEqual(observations.prior_sigma[0, 0], 0.04)
+        self.assertFalse(observations.free.any())
+        self.assertTrue(observations.footprint[0, 2])
+        self.assertTrue(observations.verified[0, 3])
+        self.assertFalse(observations.footprint[0, 3])
+        fusion.weight[0, 1] += 1
+        self.assertTrue(fusion.observations().free[0, 1])
+
+    def test_kappa_abstention_suppresses_new_and_retained_visual_evidence(self):
+        calibration = Calibration(OPTICS, KINEMATICS, False, (), (), camera_height_tau=HEIGHT)
+        contacts = Contacts((), Progress(1, 0, 0, False), RiskBudget(0, 0, 0, 0, 0, 0), 0)
+        slam = KeyframeTopometricSlam(footprint_radius=0.1)
+        initial = UnderstandingInputs(1, 0, corner_prior(Pose()), None, None, None, None)
+        known, _ = slam.update(None, initial, calibration=calibration, contacts=contacts, clearance=None)
+        self.assertTrue(np.isfinite(slam._project(known).prior_sigma).any())
+        for missing in (None, replace(calibration, camera_height_tau=None)):
+            state, estimate = slam.update(known, replace(initial, frame_index=2, timestamp_ms=100),
+                                          calibration=missing, contacts=contacts, clearance=None)
+            self.assertIsNone(state.evidence)
+            projected = slam._project(state)
+            self.assertFalse(projected.free.any())
+            self.assertFalse(np.isfinite(projected.prior_sigma).any())
+            self.assertTrue(all(source == "abstain" for source in estimate.envelope.provenance))
+            self.assertTrue(estimate.aperture_limited)
+
+    def test_origin_fix_matches_place_zero_and_reports_freshness(self):
+        calib = Calibration(OPTICS, KINEMATICS, False, (), (), camera_height_tau=HEIGHT)
+        contacts = Contacts((), Progress(1, 0, 0, False), RiskBudget(0, 0, 0, 0, 0, 0), 0)
+        slam = KeyframeTopometricSlam(footprint_radius=0.1)
+        initial = UnderstandingInputs(1, 0, corner_prior(Pose()), None, None, None, None)
+        state, estimate = slam.update(None, initial, calibration=calib, contacts=contacts, clearance=None)
+        self.assertFalse(estimate.origin_fix.valid)
+        expected = Pose(0.023, 0.009, 0.026)
+        # Supply a nearby geometric view and an intentionally incomplete control interval.
+        step = replace(initial, frame_index=2, timestamp_ms=100, boundary=corner_prior(expected))
+        state, estimate = slam.update(state, step, calibration=calib, contacts=contacts, clearance=None)
+        fix = estimate.origin_fix
+        self.assertTrue(fix.valid)
+        self.assertEqual((fix.source, fix.age), ("ray_registration", 0))
+        np.testing.assert_allclose((fix.x, fix.z, fix.heading), (expected.x, expected.z, expected.heading), atol=0.008)
+        lost = replace(step, frame_index=3, timestamp_ms=200, boundary=None)
+        _, estimate = slam.update(state, lost, calibration=calib, contacts=contacts, clearance=None)
+        self.assertFalse(estimate.origin_fix.valid)
+        self.assertEqual(estimate.origin_fix.age, 1)
+
+    def test_ray_envelope_carries_prior_uncertainty_and_abstains_at_range_cap(self):
+        grid = FloorGrid(4, 4, 0.025)
+        pose = MapPose(0, 0, 0)
+        mapper = MapPipeline(grid, pose, view=GridView(1.6, 0.12, 1.5), full_speed=1, radius=0.06, turn_radius=0.3)
+        occupied = np.zeros(grid.shape, bool)
+        prior = np.full(grid.shape, np.nan)
+        hit = grid.cell(0.8, 0)
+        prior[hit] = 0.037
+        rays = RayMap(np.ones(grid.shape, bool), occupied, prior, occupied,
+                      {"place-0": pose}, {}, "place-0", "place-0")
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        _, estimate = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        front = estimate.envelope.bearings.index(0.0)
+        self.assertEqual(estimate.envelope.provenance[front], "prior_only")
+        self.assertAlmostEqual(estimate.envelope.sigma[front], 0.037)
+        self.assertTrue(estimate.envelope.zero_parallax[front])
+        partial = replace(rays, zero_parallax=np.zeros(grid.shape, bool))
+        _, estimate = mapper.update_rays(MapHistory(), pose, inputs, partial)
+        self.assertEqual(estimate.envelope.provenance[front], "prior_only")
+        self.assertFalse(estimate.envelope.zero_parallax[front])
+        self.assertEqual(estimate.envelope.provenance[0], "abstain")
+        self.assertEqual(estimate.envelope.tau[0], 1.5)
+
+        occupied[hit] = True
+        no_prior = np.full(grid.shape, np.nan)
+        _, estimate = mapper.update_rays(MapHistory(), pose, inputs, replace(rays, prior_sigma=no_prior))
+        self.assertEqual(estimate.envelope.provenance[front], "parallax_verified")

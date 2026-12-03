@@ -11,6 +11,7 @@ cycle's observation. The framework that runs them lives in
 | `catalog.json` | `plugins`: one entry per plugin, with its `spec`, description and default config. `presets`: named, ordered selections of those plugins. `default`: the preset `hosts update` stages. |
 | `plugins/` | One folder per plugin, named for its `plugin_id`. See `plugins/README.md`. |
 | `shared/` | Plain library code used by more than one plugin. See `shared/README.md`. |
+| [`shared/spatial_understanding/mapping/`](shared/spatial_understanding/mapping/) | Derives places, frontiers, clearance and sweep needs from an estimator's pose and cell observations. |
 
 ## Catalog and presets
 

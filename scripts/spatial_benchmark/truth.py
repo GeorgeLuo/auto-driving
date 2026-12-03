@@ -26,6 +26,7 @@ class Box:
     z: float
     width: float
     depth: float
+    height: float
     rotation: float
     collides: bool
 
@@ -53,7 +54,7 @@ class Scene:
         return cls(
             columns=float(area["columns"]), rows=float(area["rows"]),
             boxes=tuple(
-                Box(float(item["x"]), float(item["z"]), float(item["width"]), float(item["depth"]),
+                Box(float(item["x"]), float(item["z"]), float(item["width"]), float(item["depth"]), float(item["height"]),
                     float(item["rotationRadians"]), not item["boundary"])
                 for item in area["obstacles"]
             ),

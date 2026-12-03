@@ -1,7 +1,7 @@
 # Spatial traversal benchmark
 
-This benchmark runs the SPEC-2 traversal strategy through the production
-decision cycle with truth-backed understanding providers. It isolates failures
+This benchmark runs the SPEC-3 traversal strategy through the production
+decision cycle with truth-backed understanding providers by default. It isolates failures
 in exploration, collision avoidance, return and stop, exposes gaps in
 `SpatialContract`, and provides a reference for replacing one oracle provider
 at a time. Proposal and plan read the contract at `memory.seam`, their
@@ -18,7 +18,7 @@ suite and advance five native frames per decision.
 ```sh
 python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --out /tmp/spatial-eval
 python3 -B -m scripts.spatial_benchmark run --suite objects --out /tmp/spatial-objects
-python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --trial V1 \
+python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam keyframe --trial V1 \
   --render-every 50 --out /tmp/spatial-v1
 python3 -B tests/run.py --systems spatial_benchmark
 ```
@@ -27,8 +27,9 @@ Each trial writes `trace.jsonl` with decisions, targets, approach failures and
 plan verdicts, plus `summary.json` with the grades. The suite summary contains
 the same trial grades. Without `--out`, results go to
 `runtime/spatial_benchmark/<suite>/<stamp>/`. Rendering adds periodic PNGs and
-a final view of the map, route and frontier bearings. Purple obstacles are
-visible only in the debug rendering until the camera observes them.
+a final view of the belief map, truth route and frontier bearings in place 0.
+The orange boundary cells still depend on a column prior. Black cells are
+supported by parallax or confirmed contact. The estimated pose is cyan.
 
 ## Oracle assumptions
 
@@ -62,6 +63,50 @@ visible only in the debug rendering until the camera observes them.
   escape succeeds, the mission reports abandonment and can name a new target
   during the neutral handoff back to exploration.
 
+## Oracle perception
+
+The production d1 hosts receive a 4 × 3 RGB placeholder through the front
+camera feed on every decision. Its capture time is the decision timestamp,
+and its metadata names the decision. The providers use the pose at that
+paused decision boundary and ignore pixel content. `perception_summary`
+carries the boundary evidence to observation, and the tracker publishes its
+own typed record after the first pair. Trial summaries record the sum of the
+perception step's measured durations as `perception_seconds`.
+
+- The virtual image is 640 × 480 with square pixels, principal point
+  (319.5, 239.5), and the map's vertical field of view. The camera sits
+  over the body centre at the map's height and pitch with zero roll. The
+  division lens uses `p_distorted = p / (1 + k * |p|²)` on focal-normalized
+  rays. Its coefficient matches the native barrel warp at the image corner.
+  Oracle calibration publishes that coefficient with the same focal length
+  and pitch, and gives SLAM the camera height in action-seconds. Feature-tracks
+  records carry the virtual image dimensions.
+- The boundary oracle defaults to 65 equally spaced bearings across the
+  rectified horizontal field. It uses the same conservative 5 cm occluder
+  raster and half-cell sampling as the SLAM camera. The floor-level cast
+  ignores occluder height and clips at three action-seconds. A ray with no
+  hit, including a ray leaving an unmarked map edge, reports the range limit.
+  The departure at the base is rounded to the nearest virtual rectified row
+  along the bearing, including bases in the camera's blind band. Sigma is
+  one central row. Stop log-odds are +8 on a hit and −8 otherwise. Adjacent
+  bearings whose ranges differ by at least 0.25 action-seconds both score
+  0.95 for a jamb, with 0.05 elsewhere. The prior never abstains.
+- For each bearing the perspective field samples the rectified centre row.
+  Up is the clockwise angle from image up to projected gravity-up.
+  Latitude is positive above the horizon. Previous-tick focal length and
+  pitch define the rectified grid and quantization. Cold start uses the
+  virtual camera optics and epoch zero. Later priors carry the supplied
+  optics epoch.
+- Tracks use a seed of 3, 512 uniform floor landmarks and 12 uniform landmarks
+  per vertical face up to each box's height. A point must project in front
+  of the camera and inside the image on both decisions. Oriented 3D box
+  intersections block a point only when a hit precedes the point on its
+  sight line. The tracker applies a constant minimum eigenvalue of 1 and
+  independent 0.2 px Gaussian noise per coordinate after testing visibility.
+  The capture timestamp seeds the noise, so successive pairs share the same
+  measurement of their common image. The tracker omits shading and texture
+  strength.
+
 ## Grades
 
 The spec grade requires at least 95% of the reachable floor to have been
@@ -70,8 +115,18 @@ action-seconds and 0.5 radians of the spawn. The trailing ten decisions must
 command zero throttle and have unchanged position and heading on every
 native frame. The mission phase does not enter that stop count.
 `stuck_reported` and the decision budget are separate checks. The runner
-ends on confirmed mission stop, a stuck report, the suite's stall rule or
-the budget.
+runs to confirmed mission stop, a stuck report, or twice the suite's stall
+limit or decision budget. The strict grade (`spec`) uses the prefix ending
+at the first original limit, if reached. The slack grade uses the full run
+and relaxes coverage to 90%, return distance to 0.68 action-seconds and return
+heading to 1.0 radian. Both grades use the same stop and contact criteria.
+
+The drift record compares each decision's published origin fix with the
+co-timed native pose before the command is applied. Final and RMS ATE
+use a single rigid SE(2) alignment with fixed scale. RPE is RMS translational
+error in the local frame over one action-second of distance travelled,
+divided by that distance. Shorter runs use their available distance. A
+stationary run has no RPE. Drift does not affect either grade.
 
 The legacy grade is available where a map has a room sidecar. It checks room
 entry depth (0.4 m), a full survey turn per room, return to the start room
@@ -118,9 +173,53 @@ Implement its update protocol in
 The host keeps the returned state and passes the previous state, current
 understanding inputs and upstream estimates to the next update. Keep the
 other three providers, host order, seam publisher, strategy and grading
-constant for the comparison. For a replacement that consumes features or
-priors, capture the camera at the paused decision boundary with the native
-`atomic-evaluation-capture` query. Pass its sensor frame in the decision
-context and install the perception step that publishes the inputs. The
-oracle map rendering uses the oracle SLAM state. The truth trajectory stays
-available for grading after any replacement.
+constant for the comparison. A replacement SLAM provider receives the oracle
+boundary and tracks in `UnderstandingInputs`. It can pass free, occupied and
+certified footprint masks with its own estimated pose to
+[`MapPipeline`](../../implementations/decision_cycle/memory/shared/spatial_understanding/mapping/pipeline.py).
+The pipeline derives the place graph, clearance envelope and sweep needs.
+The estimator supplies its own origin fix and can expose a `belief_raster`
+for benchmark rendering.
+
+`--slam oracle` is the default. `--slam keyframe` replaces only the SLAM
+provider. Keyframe SLAM needs the installed vehicle's footprint radius in
+action-seconds. The benchmark uses the map's vehicle settings for this
+installation parameter and marks application timestamps as ends of native
+motion samples. The provider keeps quantized angles, acquisition optics and local poses and
+regenerates the raster for the shared mapper. A column prior can propose an
+uncertain stop. Floor requires ground-speed parallax or contact-free traversal,
+and confirmed contacts can verify an occupied limit. Loop recognition and
+pose-graph optimization are deferred.
+
+## Measure the SLAM replacement
+
+Use the native simulator and the same trial IDs to repeat the diagnostics.
+
+```sh
+python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam keyframe \
+  --diagnostic streaks --trial V1 --trial V2 --trial C1 --out /tmp/spatial-streaks
+python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam oracle \
+  --diagnostic replay --trial V1 --trial V2 --trial C1 --out /tmp/spatial-replay
+python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam keyframe \
+  --strict --out /tmp/spatial-strict
+```
+
+- `streaks.jsonl` records the column labels and exact first box-face ranges
+  before each command. The leakage counts are cell-decisions. A floor cell
+  counts if it falls beyond a contributing scan's first true wall by more
+  than half a cell diagonal and no retained scan saw it unobstructed. Causes
+  can overlap across scans. Range/raster error survives replacing the
+  acquisition pose with truth. Pose error disappears under that replacement.
+  Reprojection isolates movement of a scan after acquisition. The fused
+  estimator has no FLAT extension or cap-to-floor painting.
+- `replay.jsonl` compares both seams before the oracle's command is applied.
+  Both SLAM providers receive the same inputs and previous oracle strategy
+  publications. The shadow reads the resulting perception and controls, and
+  the trace records the co-timed truth pose for comparison. The oracle alone
+  drives. The envelope comparison uses the explore risk quantile. Target
+  choice calls the production ranker without a previous target and compares
+  viewpoints using the mission's position and heading arrival tolerances.
+  Each doorway is sampled along its opening at truth-reachable points. First
+  seen and first standable mean any such sample is seen or standable.
+- Each diagnostic has a per-trial summary beside its trace. `--strict` ends
+  at the original grading window, so drift also uses that window.

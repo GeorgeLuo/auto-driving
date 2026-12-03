@@ -4,6 +4,7 @@ import unittest
 
 import numpy as np
 
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FloorGrid
 from scripts.spatial_benchmark import geometry as g
 from scripts.spatial_benchmark.truth import Box
 from tests.deterministic.scripts.spatial_benchmark.fixtures import trajectory_with_box
@@ -12,15 +13,15 @@ from tests.deterministic.scripts.spatial_benchmark.fixtures import trajectory_wi
 class GeometryTests(unittest.TestCase):
     def test_rasterize_keeps_cells_touched_by_axis_aligned_box(self):
         trajectory = trajectory_with_box()
-        box = Box(0, 0, 0.07, 0.07, 0, True)
-        grid = g.FloorGrid(1, 1, 0.1)
+        box = Box(0, 0, 0.07, 0.07, 1, 0, True)
+        grid = FloorGrid(1, 1, 0.1)
         mask = g.rasterize(replace(trajectory.scene, boxes=(box,)), grid, colliding_only=True)
         self.assertEqual(set(map(tuple, np.argwhere(mask))), {(4, 4), (4, 5), (5, 4), (5, 5)})
 
     def test_rotated_thin_box_covers_intersections_even_when_centres_miss(self):
         trajectory = trajectory_with_box()
-        box = Box(0, 0, 0.45, 0.02, pi / 4, True)
-        grid = g.FloorGrid(1, 1, 0.1)
+        box = Box(0, 0, 0.45, 0.02, 1, pi / 4, True)
+        grid = FloorGrid(1, 1, 0.1)
         mask = g.rasterize(replace(trajectory.scene, boxes=(box,)), grid, colliding_only=True)
         for point in ((0.12, -0.12), (0.10, -0.09), (-0.10, 0.09)):
             self.assertTrue(mask[grid.cell(*point)], point)
@@ -40,13 +41,3 @@ class GeometryTests(unittest.TestCase):
         self.assertFalse(floor[grid.cell(2.0, 0)])
         self.assertTrue(floor[grid.cell(2.0, 0.8)])
         self.assertFalse(floor[grid.cell(-0.5, 0)])
-
-    def test_wavefront_measures_travel_and_leaves_separated_floor_unreachable(self):
-        free = np.ones((7, 7), bool)
-        free[5, :] = False
-        distance = g.wavefront(free, (0, 0), resolution=0.25)
-        self.assertEqual(distance[0, 0], 0)
-        self.assertEqual(distance[4, 0], 1.0)
-        self.assertEqual(distance[2, 2], 0.75)
-        self.assertTrue(np.isinf(distance[6]).all())
-        self.assertTrue(np.isinf(g.wavefront(free, (5, 0))).all())

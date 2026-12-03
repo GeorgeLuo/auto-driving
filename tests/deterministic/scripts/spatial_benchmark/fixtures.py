@@ -11,7 +11,7 @@ def trajectory_with_box() -> Trajectory:
             "columns": 8,
             "rows": 6,
             "obstacles": [
-                {"x": 1.5, "z": 0, "width": 0.1, "depth": 0.7, "rotationRadians": 0, "boundary": False},
+                {"x": 1.5, "z": 0, "width": 0.1, "depth": 0.7, "height": 1.0, "rotationRadians": 0, "boundary": False},
             ],
         },
         "vehicle": {"radius": 0.18, "speedUnitsPerFrame": 0.1, "wheelbase": 0.4, "maxSteeringAngleRadians": 0.6},

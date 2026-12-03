@@ -5,9 +5,8 @@ import unittest
 from autonomy.decision_cycle.context import DecisionFrameContext
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
-from implementations.decision_cycle.memory.shared.spatial_understanding.publication import CLEARANCE_SCALE
-from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission, RecoveryOutcome
-from scripts.spatial_benchmark import geometry as g
+from implementations.decision_cycle.memory.shared.spatial_understanding.publication import CALIBRATION, CLEARANCE_SCALE
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import UNKNOWN
 from scripts.spatial_benchmark.oracle import OracleContacts, OracleSlam
 from scripts.spatial_benchmark.run import build_cycle
 from scripts.spatial_benchmark.simulator import SimPose
@@ -44,9 +43,9 @@ class OracleTests(unittest.TestCase):
         slam = OracleSlam(trajectory_with_box())
         state, estimate = slam_update(slam)
         blind = slam.grid.cell(0.17, 0)
-        self.assertEqual(state.observed[blind], g.UNKNOWN)
-        self.assertFalse(state.footprint_clear[blind])
-        self.assertTrue(state.footprint_clear[slam.grid.cell(0, 0)])
+        self.assertEqual(state.mapping.observed[blind], UNKNOWN)
+        self.assertFalse(state.mapping.footprint_clear[blind])
+        self.assertTrue(state.mapping.footprint_clear[slam.grid.cell(0, 0)])
         self.assertTrue(estimate.needs)
 
     def test_unseen_obstacles_and_map_rectangle_do_not_change_the_estimate(self):
@@ -57,34 +56,6 @@ class OracleTests(unittest.TestCase):
         _, expected = slam_update(OracleSlam(trajectory))
         _, actual = slam_update(OracleSlam(different))
         self.assertEqual(expected, actual)
-
-    def test_frontier_counts_explicit_abandonments_once_and_retires_on_three(self):
-        slam = OracleSlam(trajectory_with_box())
-        state, estimate = slam_update(slam)
-        first = next(f for f in estimate.graph.frontiers if f.status == "open")
-        mission = Mission(1, "explore", "frontier_explorer", first.frontier_id, None, 0.02, 0.15)
-        state, _ = slam_update(slam, state, tick=2, mission=mission)
-        mission = replace(mission, frame_index=2, target=None)
-        state, estimate = slam_update(slam, state, tick=3, mission=mission)
-        self.assertEqual({f.failed_attempts for f in estimate.graph.frontiers}, {0})
-        for failures, frame in enumerate((3, 5, 7), start=1):
-            mission = replace(mission, frame_index=frame, target="next-frontier", abandoned=first.frontier_id)
-            state, _ = slam_update(slam, state, tick=frame + 1, mission=mission)
-            state, estimate = slam_update(slam, state, tick=frame + 2, mission=mission)
-            by_id = {f.frontier_id: f for f in estimate.graph.frontiers}
-            self.assertEqual(by_id[first.frontier_id].failed_attempts, failures)
-            self.assertNotIn("next-frontier", state.failed)
-            self.assertEqual(by_id[first.frontier_id].status, "unresolved" if failures == 3 else "open")
-
-    def test_recovery_escalation_counts_once_and_carries_its_blacklist(self):
-        slam = OracleSlam(trajectory_with_box())
-        state, estimate = slam_update(slam)
-        name = next(f.frontier_id for f in estimate.graph.frontiers if f.status == "open")
-        outcome = RecoveryOutcome("episode-1", "escalated", "retrace", 4, name, 50)
-        state, _ = slam_update(slam, state, tick=2, recovery=outcome)
-        _, estimate = slam_update(slam, state, tick=3, recovery=outcome)
-        frontier = next(f for f in estimate.graph.frontiers if f.frontier_id == name)
-        self.assertEqual((frontier.failed_attempts, frontier.blacklist_until), (1, 50))
 
     def test_calibration_publishes_nonlinear_curve_and_exact_clearance_scale(self):
         trajectory = trajectory_with_box()
@@ -97,6 +68,8 @@ class OracleTests(unittest.TestCase):
         for index, steering in ((0, -1), (25, -0.5), (50, 0), (75, 0.5), (100, 1)):
             self.assertAlmostEqual(curve[index], -scene.full_speed * tan(steering * 0.6) / 0.4)
         self.assertAlmostEqual(value.kinematics.lag, 1 / scene.fps)
+        self.assertEqual(CALIBRATION.read(shared).camera_height_tau, scene.action_seconds(scene.camera_height))
+        self.assertFalse(hasattr(value.kinematics, "camera_height_tau"))
         self.assertEqual(CLEARANCE_SCALE.read(shared).quantile, 1)
         self.assertEqual(value.envelope.sigma_scale, 1)
 

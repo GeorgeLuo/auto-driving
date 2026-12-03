@@ -2,14 +2,31 @@ from dataclasses import replace
 from math import pi
 import unittest
 
+from implementations.decision_cycle.memory.shared.spatial_contract.values import EpistemicNeed
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
-from implementations.decision_cycle.proposal.plugins.recovery.plugin import EPISODE_KEY, Recovery
+from implementations.decision_cycle.proposal.plugins.recovery.plugin import EPISODE_KEY, HOLD_KEY, Recovery
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import RECOVERY
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, frontier, mission
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_safe_hold_latches_sweep_side_across_ticks(self):
+        plugin, shared = Recovery(), {}
+        active = mission("safe_hold", "recovery")
+        clear = envelope(1.0)
+        left = replace(clear, tau=tuple(2.0 if angle > 0 else 1.0 for angle in clear.bearings))
+        right = replace(clear, tau=tuple(2.0 if angle < 0 else 1.0 for angle in clear.bearings))
+        forward = EpistemicNeed("parallax_at", "rotational_sweep", 0.0, 1.0, "moderate_speed", 2, 0.15)
+        first = plugin.propose(context(shared, 1, contract(envelope=left), active=replace(active, serving=forward)))
+        reverse = replace(forward, bearing=pi)
+        second = plugin.propose(context(shared, 2, contract(envelope=right), active=replace(active, serving=reverse)))
+        self.assertLess(first.command.steering * first.command.throttle, 0)
+        self.assertLess(second.command.steering * second.command.throttle, 0)
+        self.assertEqual(shared[HOLD_KEY].side, 1)
+        plugin.propose(context(shared, 3, contract(envelope=right), active=mission()))
+        self.assertNotIn(HOLD_KEY, shared)
+
     def test_retreat_with_uncertain_clearance_does_not_end_recovery(self):
         plugin, shared = Recovery(), {}
         active = mission("recover", "recovery")

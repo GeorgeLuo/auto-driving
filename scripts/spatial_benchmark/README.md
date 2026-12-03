@@ -185,11 +185,36 @@ for benchmark rendering.
 provider. Keyframe SLAM needs the installed vehicle's footprint radius in
 action-seconds. The benchmark uses the map's vehicle settings for this
 installation parameter and marks application timestamps as ends of native
-motion samples. The provider keeps quantized angles, acquisition optics and local poses and
-regenerates the raster for the shared mapper. A column prior can propose an
-uncertain stop. Floor requires ground-speed parallax or contact-free traversal,
-and confirmed contacts can verify an occupied limit. Loop recognition and
-pose-graph optimization are deferred.
+motion samples. The provider keeps quantized angles, acquisition optics and local
+poses. It computes the local polar envelope from those observations and still
+uses the shared raster mapper for the Place graph. Loop recognition and pose-graph
+optimization are deferred.
+
+### Proposed clarification to SPEC-3 §4.3.6
+
+A camera observation may support provisional travel over the floor it actually
+imaged, within the conservative range of that observation. A clean traversed
+footprint or sufficient ground-speed parallax verifies floor. Single-view floor
+support stays provisional. When a proposed path crosses it, the envelope sets
+`zero_parallax` so Strategy can moderate speed against the calibrated clearance
+bound. The provenance describes the limiting boundary. A parallax-verified wall
+can therefore end a path that still crosses provisionally supported floor.
+
+The first unsupported part of the swept footprint limits ordinary travel. A
+distant return supplies no evidence for a blind band or for space behind an
+occluder. Earlier views may supply that evidence when their frusta covered the
+patch. When the near field remains unknown, the existing sweep rules apply.
+
+The native V1 comparison replays the same 12 applied controls in the original
+hallway and with a 3 cm high obstacle. At decision 13 keyframe SLAM takes control.
+Each scene runs to decision 100 under two floor rules, one requiring verified
+support and one permitting imaged support. The test checks the physical pose at
+handoff, the bounds against simulator walls, sweep use, and contacts. Perception
+and calibration use the benchmark oracles.
+
+```sh
+python3 -B tests/run.py --systems spatial_benchmark -k NativeFloorEvidenceTests
+```
 
 ## Measure the SLAM replacement
 

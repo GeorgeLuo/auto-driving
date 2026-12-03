@@ -31,7 +31,7 @@ from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin im
 from implementations.decision_cycle.proposal.plugins.homing.plugin import Homing
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
-from implementations.decision_cycle.proposal.plugins.recovery.plugin import EPISODE_KEY, Recovery
+from implementations.decision_cycle.proposal.plugins.recovery.plugin import EPISODE_KEY, HOLD_KEY, Recovery
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, frontier
 
@@ -145,7 +145,8 @@ class StrategyFirewallTests(unittest.TestCase):
             outputs.append((MISSION.read(shared), RECOVERY.read(shared), FILTER.read(shared), result, planned))
         if audit:
             self.assertTrue(shared.reads)
-            self.assertEqual(sorted((plugin, key) for plugin, key in shared.reads if key not in READABLE), [],
+            self.assertEqual(sorted((plugin, key) for plugin, key in shared.reads
+                                    if key not in READABLE and (plugin, key) != ("proposal/recovery", HOLD_KEY)), [],
                              "strategy read a key outside its allow-list")
         return outputs
 

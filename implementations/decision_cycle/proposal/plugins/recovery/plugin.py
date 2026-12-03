@@ -42,10 +42,18 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.values im
     Rung,
 )
 
+HOLD_KEY = "proposal.recovery.hold"
 EPISODE_KEY = "proposal.recovery.episode"
 RUNGS: tuple[Rung, ...] = ("back_off", "back_off_turn", "unwedge", "retrace")
 CLEAR_AHEAD = 0.2  # action-seconds of clearance ahead that ends an episode
 WIGGLE_TICKS = 6
+
+
+@dataclass(frozen=True)
+class HoldState:
+    """Keep the same turn direction for a continuous clearance sweep."""
+
+    side: int
 
 
 @dataclass(frozen=True)
@@ -82,10 +90,17 @@ class Recovery:
         contract, mission = SEAM.read(shared_memory), MISSION.read(shared_memory)
         held = None if shared_memory is None else shared_memory.get(EPISODE_KEY)
         episode = held if isinstance(held, Episode) else None
+        if shared_memory is not None and (mission is None or mission.phase != "safe_hold"):
+            shared_memory.pop(HOLD_KEY, None)
         if shared_memory is None or contract is None or mission is None or contract.origin_fix is None:
             return inactive(self.plugin_id, context, "no contract")
         if mission.phase == "safe_hold":
-            return drive(self.plugin_id, context, self._sweep(contract, mission), "safe hold: sweep", confidence=0.5)
+            hold = shared_memory.get(HOLD_KEY)
+            if not isinstance(hold, HoldState):
+                hold = HoldState(self._sweep_side(contract, mission))
+                shared_memory[HOLD_KEY] = hold
+            return drive(self.plugin_id, context, self._sweep(contract, mission, side=hold.side),
+                         "safe hold: sweep", confidence=0.5)
         if mission.phase != "recover":
             if episode is not None:
                 shared_memory.pop(EPISODE_KEY)
@@ -189,20 +204,24 @@ class Recovery:
             blacklist_until=None if blamed is None else tick + self.t_bl_ticks * 2 ** failures,
         )
 
-    def _sweep(self, contract: SpatialContract, mission: Mission) -> ProposedVehicleCommand:
+    @staticmethod
+    def _sweep_side(contract: SpatialContract, mission: Mission) -> int:
+        z_score = NormalDist().inv_cdf(1.0 - mission.eps)
+        left = lower_bound(contract.envelope, math.pi / 2, z_score)
+        right = lower_bound(contract.envelope, -math.pi / 2, z_score)
+        return 1 if left >= right else -1
+
+    def _sweep(self, contract: SpatialContract, mission: Mission, *, side: int) -> ProposedVehicleCommand:
         """A minimum-radius arc at creep speed toward the more open side, backing up when blocked ahead."""
         kinematics = contract.kinematics
         if kinematics is None:
             return ProposedVehicleCommand(steering=0.0, throttle=0.0)
         if mission.serving is not None:
-            return sweep_command(contract, mission.serving, goal=None, creep=mission.creep_speed)
+            probe = sweep_command(contract, mission.serving, goal=None, creep=mission.creep_speed)
+            direction = 1 if probe.throttle > 0 else -1
+            return replace(probe, steering=-direction * side * abs(probe.steering))
         z_score = NormalDist().inv_cdf(1.0 - mission.eps)
         candidates = arcs(kinematics, contract.envelope, horizon=0.3, count=5,
                           z_score=z_score, reverse=True, margin=MARGIN)
-        # If a sweep must reverse, keep turning the camera toward the side
-        # with room. Maximizing unsigned yaw can undo the last step exactly.
-        left = lower_bound(contract.envelope, math.pi / 2, z_score)
-        right = lower_bound(contract.envelope, -math.pi / 2, z_score)
-        side = 1 if left >= right else -1
         sweep = max(candidates, key=lambda arc: (side * arc.end[2], arc.travel))
         return command(sweep, kinematics, mission.creep_speed if sweep.travel > 0.0 else 0.0)

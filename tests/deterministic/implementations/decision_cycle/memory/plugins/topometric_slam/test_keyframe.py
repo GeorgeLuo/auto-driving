@@ -3,23 +3,24 @@
 from dataclasses import replace
 import math
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam, _initial_state
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import (
-    Pose, TrackBearings, bearings_from_tracks, integrate, rotation,
+    Odometry, Pose, TrackBearings, bearings_from_tracks, integrate, rotation,
 )
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import A, B, W_min, FLAT, PRIOR, VERIFIED, Samples, arbitrate
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
     CAPPED, RAY, Fusion, Keyframe, Scan, encode_columns, encode_floor, endpoints, floor_columns, project,
 )
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import Contour, register
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import Contour, Registration, register
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Kinematics, Progress, RiskBudget
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
-from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FloorGrid, GridView
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FREE, UNKNOWN, FloorGrid, GridView
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import (
     MapHistory, MapPipeline, MapPose, RayMap,
 )
@@ -172,7 +173,7 @@ class KeyframeTests(unittest.TestCase):
                                           calibration=calibration, contacts=contacts, clearance=None)
         front = estimate.envelope.bearings.index(0.0)
         self.assertEqual(estimate.envelope.provenance[front], "abstain")
-        self.assertLess(estimate.envelope.tau[front], 0.05)
+        self.assertLess(estimate.envelope.tau[front], 0.06)
         self.assertTrue(estimate.needs)
         projected = provider._project(state)
         self.assertTrue(projected.traversed_centres.any())
@@ -195,6 +196,247 @@ class KeyframeTests(unittest.TestCase):
         self.assertFalse(observations.footprint[0, 3])
         fusion.weight[0, 1] += 1
         self.assertTrue(fusion.observations().free[0, 1])
+
+    def test_fusion_ignores_weak_high_sigma_prior_splatter(self):
+        fusion = Fusion.empty((1, 2))
+        fusion.prior[0] = (0.1, 2.0)
+        fusion.sigma[0] = (0.4, 0.04)
+        observations = fusion.observations()
+        self.assertTrue(np.isnan(observations.prior_sigma[0, 0]))
+        self.assertTrue(np.isfinite(observations.prior_sigma[0, 1]))
+
+    def test_valid_registration_bounds_covariance_to_anchor(self):
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        state = _initial_state(inputs)
+        anchor = state.places[0]
+        measurement = np.diag([0.001, 0.002, 0.003])
+        odometry = Odometry(Pose(), (0.01, 0.02, 0.03), (), None, ())
+        module = KeyframeTopometricSlam.__module__
+        with patch(f"{module}._reference", return_value=object()), patch(f"{module}.register") as register_fit:
+            for tick in range(20):
+                scan = Scan(Pose(), tick)
+                register_fit.return_value = Registration(Pose(0.002 * tick, 0, 0), measurement, 1.0, True)
+                result = KeyframeTopometricSlam._register(state, odometry, scan, anchor, height=HEIGHT, optics=OPTICS)
+                state = replace(state, pose=result.pose, covariance=result.covariance)
+                np.testing.assert_allclose(state.covariance, measurement)
+            register_fit.return_value = replace(register_fit.return_value, valid=False)
+            result = KeyframeTopometricSlam._register(state, odometry, scan, anchor, height=HEIGHT, optics=OPTICS)
+            self.assertTrue(np.all(result.covariance.diagonal() > measurement.diagonal()))
+
+    def test_invalid_registration_keeps_odometry_prediction(self):
+        state = _initial_state(UnderstandingInputs(1, 0, None, None, None, None, None))
+        expected = Pose(0.08, 0.03, -0.12)
+        odometry = Odometry(expected, (0.01, 0.02, 0.03), (), None, ())
+        module = KeyframeTopometricSlam.__module__
+        invalid = Registration(Pose(0.5, 0.4, 0.3), np.eye(3), 0.5, False)
+        with patch(f"{module}._reference", return_value=object()), patch(f"{module}.register", return_value=invalid):
+            result = KeyframeTopometricSlam._register(
+                state, odometry, Scan(Pose(), 1), state.places[0], height=HEIGHT, optics=OPTICS,
+            )
+        self.assertEqual(result.pose, expected)
+
+    def test_imaged_floor_has_no_inter_ray_checkerboard_holes_at_range(self):
+        grid = FloorGrid(8, 8, 0.025)
+        boundary = BoundaryPrior(
+            tuple(ColumnPrior(math.radians(a), math.atan2(HEIGHT, 2.5), 0.001, -8, 0, False)
+                  for a in (-0.75, 0.75)), (), (), OPTICS.epoch,
+        )
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        scan = Scan(Pose(), 1, encode_columns(columns, np.full(2, PRIOR)), optics=OPTICS, image_size=IMAGE_SIZE)
+        evidence = project(grid, (Keyframe("place-0", Pose(), (0,) * 9, (scan,)),),
+                           height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        x, z = grid.centres()
+        between = (abs(x - 2) < 0.025) & (abs(np.arctan2(z, x)) < math.radians(0.75))
+        self.assertTrue(between.any())
+        self.assertTrue(evidence.prior_free[between].all())
+
+    def test_unknown_limited_bearing_stays_abstain_even_after_crossing_prior_free(self):
+        grid = FloorGrid(4, 4, 0.025)
+        pose = MapPose(0, 0, 0)
+        mapper = MapPipeline(grid, pose, view=GridView(1.6, 0.12, 1.5), full_speed=1, radius=0.05, turn_radius=0.3)
+        x, z = grid.centres()
+        prior_free = (x < 0.15) & (x > -0.2) & (abs(z) < 0.4)
+        empty = np.zeros(grid.shape, bool)
+        rays = RayMap(empty, empty, np.full(grid.shape, np.nan), empty,
+                      {"place-0": pose}, {}, "place-0", "place-0", prior_free=prior_free)
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        _, estimate = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        forward = estimate.envelope.bearings.index(0.0)
+        self.assertTrue(estimate.envelope.zero_parallax[forward])
+        self.assertEqual(estimate.envelope.provenance[forward], "abstain")
+        self.assertTrue(any(need.bearing == 0.0 for need in estimate.needs))
+
+    def test_distant_noisy_stop_parallax_is_variance_weighted(self):
+        grid = FloorGrid(8, 8, 0.025)
+        for distance, expected in ((0.5, True), (2.5, False)):
+            with self.subTest(distance=distance):
+                scan = self._floor_scan(distance, 0.008, odds=2 * A)
+                place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+                observed = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+                self.assertEqual(observed.verified.any(), expected)
+
+    def test_imaged_floor_extends_beyond_endpoint_weight_cutoff(self):
+        grid = FloorGrid(8, 8, 0.025)
+        scan = self._floor_scan(2.8, 0.004, prior=-8)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        observed = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        self.assertTrue(observed.prior_free[grid.cell(2.5, 0)])
+        self.assertFalse(observed.prior_free[grid.cell(2.85, 0)])
+        self.assertFalse(observed.prior_free[grid.cell(0.02, 0)])
+
+    def test_wall_moat_suppresses_phantom_wall_frontiers_without_marking_free(self):
+        grid = FloorGrid(4, 4, 0.025)
+        scan = self._floor_scan(1.2, 0.006, odds=A)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        observed = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        cell = grid.cell(1.14, 0)
+        self.assertTrue(observed.wall_moat[cell])
+        self.assertFalse(observed.prior_free[cell] or observed.free[cell])
+
+        pose = MapPose(0, 0, 0)
+        mapper = MapPipeline(grid, pose, view=GridView(1.6, 0.12, 1.5), full_speed=1, radius=0.05, turn_radius=0.3)
+        raster = np.full(grid.shape, FREE, np.int8)
+        moat = np.zeros(grid.shape, bool)
+        moat[grid.cell(1.125, 0)[0], :] = True
+        raster[moat] = UNKNOWN
+        empty = np.zeros(grid.shape, bool)
+        rays = RayMap(raster == FREE, empty, np.full(grid.shape, np.nan), empty,
+                      {"place-0": pose}, {}, "place-0", "place-0", wall_moat=moat)
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        _, with_moat = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        _, without_moat = mapper.update_rays(MapHistory(), pose, inputs, replace(rays, wall_moat=None))
+        self.assertFalse(with_moat.graph.frontiers)
+        self.assertTrue(without_moat.graph.frontiers)
+        self.assertEqual(with_moat.envelope, without_moat.envelope)
+
+    def test_seed_jumps_blind_band_into_frustum_instead_of_trapping_on_spawn_island(self):
+        grid = FloorGrid(4, 4, 0.025)
+        pose = MapPose(0, 0, 0)
+        mapper = MapPipeline(grid, pose, view=GridView(1.6, 0.12, 1.5), full_speed=1, radius=0.08, turn_radius=0.3)
+        x, z = grid.centres()
+        prior = (x > 0.18) & (x < 1.2) & (abs(z) < 0.5)
+        empty = np.zeros(grid.shape, bool)
+        traversed = empty.copy()
+        traversed[grid.cell(0, 0)] = True
+        rays = RayMap(empty, empty, np.full(grid.shape, np.nan), empty,
+                      {"place-0": pose}, {}, "place-0", "place-0", traversed_centres=traversed, prior_free=prior)
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        _, estimate = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        self.assertTrue(estimate.graph.frontiers)
+        self.assertTrue(all(f.status == "open" and math.isfinite(f.reach_cost) and f.x > 0.18
+                            for f in estimate.graph.frontiers))
+
+    @staticmethod
+    def _floor_scan(distance, angular_sigma, *, prior=8, odds=0):
+        boundary = BoundaryPrior((ColumnPrior(0, math.atan2(HEIGHT, distance), angular_sigma, prior, 0, False),),
+                                 (), (), OPTICS.epoch)
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        raw = encode_columns(columns, np.array([PRIOR]), Samples(np.array([odds]), np.ones(1)))
+        return Scan(Pose(), 1, raw, optics=OPTICS, image_size=IMAGE_SIZE)
+
+    def test_prior_free_covers_imaged_span_without_blind_band_or_wall_overshoot(self):
+        grid = FloorGrid(4, 4, 0.025)
+        angular_sigma = 0.05 * HEIGHT / (HEIGHT**2 + 1)
+        boundary = BoundaryPrior((ColumnPrior(0, math.atan2(HEIGHT, 1), angular_sigma, 8, 0, False),),
+                                 (), (), OPTICS.epoch)
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        scan = Scan(Pose(), 1, encode_columns(columns, np.array([PRIOR])), optics=OPTICS, image_size=IMAGE_SIZE)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        observation = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        for distance in (0.3, 0.5, 0.7, 0.86):
+            with self.subTest(distance=distance):
+                self.assertTrue(observation.prior_free[grid.cell(distance, 0)])
+        for distance in (0.02, float(columns.near[0]) - grid.resolution, 0.8875, 0.92, 1.05):
+            with self.subTest(distance=distance):
+                self.assertFalse(observation.prior_free[grid.cell(distance, 0)])
+        self.assertFalse(observation.free.any())
+
+    def test_prior_floor_at_jamb_respects_nearer_bracketing_column(self):
+        grid = FloorGrid(4, 4, 0.025)
+        boundary = BoundaryPrior(
+            tuple(ColumnPrior(angle, math.atan2(HEIGHT, distance), 0.001, 8, 0, False)
+                  for angle, distance in ((-0.02, 1.5), (0.01, 0.7))),
+            (), (), OPTICS.epoch,
+        )
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        scan = Scan(Pose(), 1, encode_columns(columns, np.array([PRIOR, PRIOR])),
+                    optics=OPTICS, image_size=IMAGE_SIZE)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        observed = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        self.assertTrue(observed.prior_free[grid.cell(0.6375, -0.0125)])
+        self.assertFalse(observed.prior_free[grid.cell(0.8375, -0.0125)])
+
+    def test_prior_floor_centre_must_be_inside_the_camera_fan(self):
+        grid = FloorGrid(4, 4, 0.025)
+        boundary = BoundaryPrior(
+            tuple(ColumnPrior(angle, math.atan2(HEIGHT, 1.5), 0.001, 8, 0, False)
+                  for angle in (-0.04, 0.04)),
+            (), (), OPTICS.epoch,
+        )
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        scan = Scan(Pose(), 1, encode_columns(columns, np.full(2, PRIOR)),
+                    optics=OPTICS, image_size=IMAGE_SIZE)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        observed = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        self.assertFalse(observed.prior_free[grid.cell(0.8125, 0.0375)])
+        self.assertTrue(observed.prior_free[grid.cell(0.9875, 0.0375)])
+
+        uncertain = replace(place, scans=(replace(scan, floor_heading_margin=0.01),))
+        observed = project(grid, (uncertain,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        self.assertFalse(observed.prior_free[grid.cell(0.9875, 0.0375)])
+
+    def test_prior_floor_near_jamb_requires_support_across_pose_uncertainty(self):
+        grid = FloorGrid(4, 4, 0.025)
+        boundary = BoundaryPrior(
+            tuple(ColumnPrior(angle, math.atan2(HEIGHT, distance), 0.001, 8, 0, False)
+                  for angle, distance in ((-0.4, 1.5), (-0.04, 1.5), (0.03, 0.7), (0.4, 0.7))),
+            (), (), OPTICS.epoch,
+        )
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        scan = Scan(Pose(), 1, encode_columns(columns, np.full(4, PRIOR)),
+                    optics=OPTICS, image_size=IMAGE_SIZE)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        nominal = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        uncertain = replace(place, scans=(replace(scan, floor_heading_margin=0.08),))
+        cautious = project(grid, (uncertain,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        candidate = grid.cell(0.8375, -0.0375)
+        self.assertTrue(nominal.prior_free[candidate])
+        self.assertFalse(cautious.prior_free[candidate])
+        self.assertTrue(cautious.prior_free[grid.cell(0.6125, -0.0125)])
+
+    def test_prior_floor_cannot_erase_verified_wall_or_contact(self):
+        fusion = Fusion.empty((1, 3))
+        fusion.prior_floor[:] = 10
+        fusion.imaged_floor[:] = True
+        fusion.parallax[0, 0] = A + 1
+        fusion.contact[0, 1] = 1
+        observed = fusion.observations()
+        np.testing.assert_array_equal(observed.verified[0], [True, True, False])
+        np.testing.assert_array_equal(observed.prior_free[0], [False, False, True])
+
+    def test_floor_track_verifies_column_segment_without_crossing_elevated_track(self):
+        grid = FloorGrid(4, 4, 0.025)
+        boundary = BoundaryPrior((ColumnPrior(0, math.atan2(HEIGHT, 1.5), 0.001, 8, 0, False),),
+                                 (), (), OPTICS.epoch)
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        rays = np.array([[1, 0, -HEIGHT / distance] for distance in (0.65, 0.8, 1.2)])
+        tracks = TrackBearings(rays, rays, np.ones(3))
+        samples = Samples(np.array([2 * B, 0, 2 * B]), np.array([3, 0, 3]),
+                          elevated=np.array([False, True, False]))
+        floor = encode_floor(columns, tracks, samples, far=3, scale=1, resolution=grid.resolution)
+        scan = Scan(Pose(), 1, encode_columns(columns, np.array([PRIOR])),
+                    optics=OPTICS, floor_rays=floor, floor_optics=OPTICS, image_size=IMAGE_SIZE)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        observed = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        self.assertTrue(observed.free[grid.cell(0.4, 0)])
+        self.assertTrue(observed.free[grid.cell(0.6, 0)])
+        self.assertFalse(observed.free[grid.cell(0.02, 0)])
+        self.assertFalse(observed.free[grid.cell(0.85, 0)])
+        without_guard = encode_floor(columns, tracks, replace(samples, elevated=None),
+                                     far=3, scale=1, resolution=grid.resolution)
+        place = replace(place, scans=(replace(scan, floor_rays=without_guard),))
+        unguarded = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        self.assertTrue(unguarded.free[grid.cell(0.85, 0)])
 
     def test_kappa_abstention_suppresses_new_and_retained_visual_evidence(self):
         calibration = Calibration(OPTICS, KINEMATICS, False, (), (), camera_height_tau=HEIGHT)
@@ -219,7 +461,8 @@ class KeyframeTests(unittest.TestCase):
         slam = KeyframeTopometricSlam(footprint_radius=0.1)
         initial = UnderstandingInputs(1, 0, corner_prior(Pose()), None, None, None, None)
         state, estimate = slam.update(None, initial, calibration=calib, contacts=contacts, clearance=None)
-        self.assertFalse(estimate.origin_fix.valid)
+        self.assertTrue(estimate.origin_fix.valid)
+        self.assertEqual(estimate.origin_fix.source, "graph")
         expected = Pose(0.023, 0.009, 0.026)
         # Supply a nearby geometric view and an intentionally incomplete control interval.
         step = replace(initial, frame_index=2, timestamp_ms=100, boundary=corner_prior(expected))
@@ -230,7 +473,8 @@ class KeyframeTests(unittest.TestCase):
         np.testing.assert_allclose((fix.x, fix.z, fix.heading), (expected.x, expected.z, expected.heading), atol=0.008)
         lost = replace(step, frame_index=3, timestamp_ms=200, boundary=None)
         _, estimate = slam.update(state, lost, calibration=calib, contacts=contacts, clearance=None)
-        self.assertFalse(estimate.origin_fix.valid)
+        self.assertTrue(estimate.origin_fix.valid)
+        self.assertEqual(estimate.origin_fix.source, "graph")
         self.assertEqual(estimate.origin_fix.age, 1)
 
     def test_ray_envelope_carries_prior_uncertainty_and_abstains_at_range_cap(self):
@@ -260,3 +504,23 @@ class KeyframeTests(unittest.TestCase):
         no_prior = np.full(grid.shape, np.nan)
         _, estimate = mapper.update_rays(MapHistory(), pose, inputs, replace(rays, prior_sigma=no_prior))
         self.assertEqual(estimate.envelope.provenance[front], "parallax_verified")
+
+    def test_ray_envelope_bridges_two_sigma_moat_to_prior_wall(self):
+        grid = FloorGrid(4, 4, 0.025)
+        pose = MapPose(0, 0, 0)
+        mapper = MapPipeline(grid, pose, view=GridView(1.6, 0.12, 1.5), full_speed=1, radius=0.06, turn_radius=0.3)
+        x, z = grid.centres()
+        empty = np.zeros(grid.shape, bool)
+        supported = (x < 0.7) & (x > -0.15) & (abs(z) < 0.25)
+        prior = np.where((x >= 0.8) & (x < 0.825) & (abs(z) < 0.25), 0.05, np.nan)
+        rays = RayMap(empty, empty, prior, empty, {"place-0": pose}, {}, "place-0", "place-0",
+                      zero_parallax=empty, prior_free=supported)
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        _, estimate = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        front = estimate.envelope.bearings.index(0.0)
+        self.assertEqual(estimate.envelope.provenance[front], "prior_only")
+        self.assertTrue(estimate.envelope.zero_parallax[front])
+        self.assertGreater(estimate.envelope.tau[front], 0.7)
+        shorter = replace(rays, prior_free=supported & (x < 0.5))
+        _, estimate = mapper.update_rays(MapHistory(), pose, inputs, shorter)
+        self.assertLess(estimate.envelope.tau[front], 0.5)

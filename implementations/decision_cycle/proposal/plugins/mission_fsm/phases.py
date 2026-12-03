@@ -89,7 +89,7 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
     fresh_contact = latest_contact > state.handled_contact
     state = replace(state, handled_contact=max(state.handled_contact, latest_contact), abandoned=None)
     if fresh_contact and (state.phase in MOVING or state.phase == "cold_start"):
-        return _enter(state, "recover", tick, resume=state.phase)
+        return _enter(state, "recover", tick, resume=_resume_phase(state.phase))
     if state.phase == "recover":
         return _after_recovery(state, contract, outcome, config, tick)
     if state.phase == "safe_hold":
@@ -99,10 +99,14 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
     return _progress(state, contract, config, tick)
 
 
+def _resume_phase(phase: Phase) -> Phase:
+    return "explore" if phase == "epistemic_probe" else phase
+
+
 def _moving(state: PhaseState, contract: SpatialContract, status: FilterStatus,
             config: MissionConfig, tick: int) -> PhaseState:
     if status == "rejected":
-        return _enter(state, "safe_hold", tick, resume=state.phase)
+        return _enter(state, "safe_hold", tick, resume=_resume_phase(state.phase))
     if state.phase == "dock" and dock_fix(contract.origin_fix, config.fix_max_age) is None:
         # Homing deliberately idles while registration is unavailable.
         return _progress(state, contract, config, tick)
@@ -118,10 +122,10 @@ def _moving(state: PhaseState, contract: SpatialContract, status: FilterStatus,
             # The allowed window without progress has expired. Attribute the
             # failure after recovery, whose escalation has its own signal.
             state = replace(state, target_budget=min(state.target_budget, tick - 1))
-        return _enter(state, "recover", tick, resume=state.phase)
+        return _enter(state, "recover", tick, resume=_resume_phase(state.phase))
     idle = state.idle + 1 if status == "no_candidate" else 0
     if idle >= config.idle_ticks and need is None:
-        return _enter(state, "recover", tick, resume=state.phase)
+        return _enter(state, "recover", tick, resume=_resume_phase(state.phase))
     return _progress(replace(state, idle=idle), contract, config, tick)
 
 

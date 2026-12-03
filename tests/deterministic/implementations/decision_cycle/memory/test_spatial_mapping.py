@@ -67,6 +67,48 @@ class MappingTests(unittest.TestCase):
         self.assertTrue(np.isinf(distance[6]).all())
         self.assertTrue(np.isinf(wavefront(free, (5, 0))).all())
 
+    def test_frontier_matching_and_facing_scale_with_full_speed(self):
+        metres = self.pipeline
+        tau = MapPipeline(
+            FloorGrid(self.grid.columns / 2, self.grid.rows / 2, self.grid.resolution / 2),
+            self.origin, view=GridView(pi / 2, 0.11, 1.5),
+            full_speed=1.0, radius=0.09, turn_radius=0.3,
+        )
+        state, _ = self.update()
+        old_edge = ("existing-frontier", 0, 0)
+        _, metre_id = metres._identity(state, [old_edge], 0.39, 0)
+        _, tau_id = tau._identity(state, [old_edge], 0.195, 0)
+        self.assertEqual(metre_id, tau_id)
+        self.assertNotEqual(metre_id, old_edge[0])
+
+        edge = self.grid.cell(0, 0)
+        unknown = np.zeros(self.grid.shape, bool)
+        unknown[edge[0], edge[1] + 6] = True
+        unknown[edge[0] + 14, edge[1]] = True
+        self.assertAlmostEqual(metres._facing(unknown, edge, self.origin), pi / 2)
+        self.assertAlmostEqual(tau._facing(unknown, edge, self.origin), pi / 2)
+
+    def test_grid_unit_overrides_keep_legacy_distances_at_higher_speed(self):
+        fixed = MapPipeline(
+            self.grid, self.origin, view=self.pipeline.view,
+            full_speed=0.0444 * 60, radius=0.18, turn_radius=0.6,
+            frontier_match=0.4, facing_radius=0.5, seed_margin=0.2,
+        )
+        edge = self.grid.cell(0, 0)
+        unknown = np.zeros(self.grid.shape, bool)
+        unknown[edge[0], edge[1] + 10] = True
+        unknown[edge[0] + 11, edge[1]] = True
+        self.assertAlmostEqual(fixed._facing(unknown, edge, self.origin), pi / 2)
+
+        state, _ = self.update()
+        old_edge = ("existing-frontier", 0, 0)
+        _, frontier_id = fixed._identity(state, [old_edge], 0.44, 0)
+        self.assertNotEqual(frontier_id, old_edge[0])
+
+        standable = np.zeros(self.grid.shape, bool)
+        standable[edge[0] + 19, edge[1]] = True
+        self.assertEqual(fixed._seed(standable, self.origin), edge)
+
     def test_frontier_counts_explicit_abandonments_once_and_retires_on_three(self):
         state, estimate = self.update()
         first = next(f for f in estimate.graph.frontiers if f.status == "open")

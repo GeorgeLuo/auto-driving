@@ -70,7 +70,7 @@ def render(path: Path, *, belief: BeliefRaster, trajectory: Trajectory, samples:
     canvas = cv2.copyMakeBorder(canvas, 34, 26, 0, 0, cv2.BORDER_CONSTANT, value=(24, 24, 24))
     cv2.putText(canvas, f"Decision {sample.decision}   {sample.phase}", (10, 23),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.65, (230, 230, 230), 1, cv2.LINE_AA)
-    cv2.putText(canvas, "Gray unseen | light free | black verified | orange prior | cyan estimated pose",
+    cv2.putText(canvas, "Gray unseen | light floor (incl. prior) | black verified wall | orange prior wall | cyan pose",
                 (10, canvas.shape[0] - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
     if not cv2.imwrite(str(path), canvas):
         raise OSError(f"could not write {path}")

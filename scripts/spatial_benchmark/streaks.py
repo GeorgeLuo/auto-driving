@@ -11,6 +11,9 @@ from typing import TextIO
 import numpy as np
 
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import VIEW_RANGE, KeyframeTopometricSlam
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.envelope import (
+    DIRECTIONS, OBSTACLE_PAD, _rings, polar_floor_mask,
+)
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose, rotation
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import FLAT, PRIOR, VERIFIED
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
@@ -40,6 +43,35 @@ def wall_ranges(trajectory: Trajectory, pose: Pose, bearings: np.ndarray) -> np.
         enter = np.maximum(0, np.maximum(x_enter, z_enter))
         first = np.minimum(first, np.where(enter <= np.minimum(x_exit, z_exit), enter, np.inf))
     return first / trajectory.scene.full_speed
+
+
+def swept_wall_ranges(trajectory: Trajectory, bearings: np.ndarray) -> np.ndarray:
+    """Raycast the actual disk centre against oriented boxes expanded by the vehicle radius."""
+    scene, pose = trajectory.scene, trajectory.latest.pose
+    angles = pose.heading - bearings
+    directions = np.column_stack((np.cos(angles), np.sin(angles)))
+    first = np.full(len(bearings), np.inf)
+    origin = np.array((pose.x, pose.z))
+    for box in scene.boxes:
+        axes = rotation(box.rotation)
+        offset = (origin - (box.x, box.z)) @ axes.T
+        local = directions @ axes.T
+        half = np.array((box.width, box.depth)) / 2
+        # The Minkowski sum is two edge rectangles and four round corners.
+        for pad in ((scene.radius, 0), (0, scene.radius)):
+            x, z = half + pad
+            x_enter, x_exit = _slab(local[:, 0], offset[0], x)
+            z_enter, z_exit = _slab(local[:, 1], offset[1], z)
+            enter = np.maximum(0, np.maximum(x_enter, z_enter))
+            first = np.minimum(first, np.where(enter <= np.minimum(x_exit, z_exit), enter, np.inf))
+        for corner in half * np.array(((-1, -1), (-1, 1), (1, -1), (1, 1))):
+            delta = corner - offset
+            along = local @ delta
+            across = local[:, 0] * delta[1] - local[:, 1] * delta[0]
+            arc = np.sqrt(np.maximum(scene.radius**2 - across**2, 0.0))
+            hit = (np.abs(across) <= scene.radius) & (along + arc >= 0)
+            first = np.minimum(first, np.where(hit, np.maximum(0.0, along - arc), np.inf))
+    return first / scene.full_speed
 
 
 def _slab(direction: np.ndarray, coordinate: float, half: float) -> tuple[np.ndarray, np.ndarray]:
@@ -164,13 +196,37 @@ class StreakSlam(KeyframeTopometricSlam):
         attributed = leaks & (self.votes[1:] > 0).any(axis=0)
         counts["verified_floor_leaks"] = int((attributed & observations.free).sum())
         counts["prior_floor_leaks"] = int((attributed & observations.prior_free).sum())
+        envelope = estimate.envelope
+        wall = swept_wall_ranges(self.trajectory, np.asarray(envelope.bearings))
+        overshoots = np.flatnonzero(np.asarray(envelope.tau) > wall + OBSTACLE_PAD)
+        counts["polar_clearance_overshoots"] = int(overshoots.size)
+        counts.update(self._polar_floor_leaks(state))
         self.totals.update(counts)
         counts.update(columns=len(self.rows), true_wall_columns=len(walls), flat_wall_columns=flat_walls,
                       flat_extensions=len(excess), unexplained_scan_free=int(attributed.sum()))
         self.totals.update({key: counts[key] for key in
                             ("columns", "true_wall_columns", "flat_wall_columns", "flat_extensions", "unexplained_scan_free")})
-        self.trace.write(json.dumps({"decision": inputs.frame_index, "counts": counts, "columns": self.rows}) + "\n")
+        details = [{"bearing": envelope.bearings[i], "tau": envelope.tau[i], "truth": float(wall[i]),
+                    "provenance": envelope.provenance[i]} for i in overshoots]
+        self.trace.write(json.dumps({"decision": inputs.frame_index, "counts": counts, "columns": self.rows,
+                                     "polar_overshoots": details}) + "\n")
         return state, estimate
+
+    def _polar_floor_leaks(self, state) -> dict[str, int]:
+        body = (DIRECTIONS[:, None, :] * _rings(VIEW_RANGE)[None, :, None]).reshape(-1, 2)
+        points = state.pose.points(body)
+        verified, imaged = polar_floor_mask(
+            points, state.places, height=state.height, optics=state.optics, far=VIEW_RANGE, radius=self.radius,
+            scale=state.prior_scale, pose=state.pose,
+        )
+        x, z = world_point(self.trajectory.origin, *points.T, self.trajectory.scene.full_speed)
+        solid = np.zeros(len(points), dtype=bool)
+        for box in self.trajectory.scene.boxes:
+            c, s = math.cos(box.rotation), math.sin(box.rotation)
+            dx, dz = x - box.x, z - box.z
+            solid |= (abs(dx * c - dz * s) < box.width / 2) & (abs(dx * s + dz * c) < box.depth / 2)
+        return {"polar_verified_floor_leaks": int((solid & verified).sum()),
+                "polar_prior_floor_leaks": int((solid & imaged & ~verified).sum())}
 
     def _update_votes(self, state) -> None:
         retained = {scan.tick: (scan, place.pose.compose(scan.pose))

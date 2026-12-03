@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass
 from statistics import NormalDist
@@ -34,6 +35,18 @@ class ReplayState:
     keyframe: TopometricState
 
 
+class _TimedKeyframeSlam(KeyframeTopometricSlam):
+    def __init__(self, *, footprint_radius: float) -> None:
+        super().__init__(footprint_radius=footprint_radius, frame_end_delivery=True)
+        self.polar_ms: list[float] = []
+
+    def _envelope(self, state: TopometricState):
+        started = time.perf_counter()
+        result = super()._envelope(state)
+        self.polar_ms.append((time.perf_counter() - started) * 1000)
+        return result
+
+
 class ReplaySlam:
     """Run the shadow provider before the oracle's command is applied."""
 
@@ -42,8 +55,7 @@ class ReplaySlam:
         self.trajectory = trajectory
         self.trace = trace
         scene = trajectory.scene
-        self.keyframe = KeyframeTopometricSlam(footprint_radius=scene.action_seconds(scene.radius),
-                                               frame_end_delivery=True)
+        self.keyframe = _TimedKeyframeSlam(footprint_radius=scene.action_seconds(scene.radius))
         self.mapper = MapPipeline(self.keyframe.grid, MapPose(0, 0, 0), view=g.GridView(scene.horizontal_fov, 0, VIEW_RANGE),
                                   full_speed=1.0, radius=self.keyframe.radius,
                                   turn_radius=scene.action_seconds(scene.turn_radius))
@@ -185,7 +197,10 @@ class ReplaySlam:
                                "mean_absolute_delta": float(np.abs(values).mean()),
                                "p95_absolute_delta": float(np.quantile(np.abs(values), 0.95)),
                                "shorter_fraction": float((values < 0).mean())}
-        return {"counts": dict(self.counts), "explore_z": self.z, "envelope": envelope,
+        timing = np.asarray(self.keyframe.polar_ms)
+        polar_ms = {"median": float(np.median(timing)), "p95": float(np.quantile(timing, 0.95)),
+                    "max": float(timing.max())} if timing.size else {}
+        return {"polar_envelope_ms": polar_ms, "counts": dict(self.counts), "explore_z": self.z, "envelope": envelope,
                 "provenance": {key: dict(value) for key, value in self.provenance.items()},
                 "doorways": {name: {"first_seen": self.first_seen.get(name),
                                     "keyframe_first_standable": self.first_standable.get(name),

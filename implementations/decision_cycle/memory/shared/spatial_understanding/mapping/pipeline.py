@@ -201,7 +201,7 @@ class MapPipeline:
         return self._derive(state, pose, inputs)
 
     def update_rays(
-        self, history: MapHistory, pose: MapPose, inputs: UnderstandingInputs, rays: RayMap,
+        self, history: MapHistory, pose: MapPose, inputs: UnderstandingInputs, rays: RayMap, *, graph_only: bool = False,
     ) -> tuple[MapHistory, MapEstimate]:
         """Replace the old raster using raw rays at their current Place poses."""
         observed = np.full(self.grid.shape, g.UNKNOWN, np.int8)
@@ -214,7 +214,7 @@ class MapPipeline:
         metadata = {item.name: getattr(history, item.name) for item in fields(MapHistory)}
         state = replace(MapState(observed, rays.footprint_clear, **metadata).working_copy(),
                         places=rays.places, portals=rays.portals, current=rays.current)
-        state, estimate = self._derive(state, pose, inputs, rays=rays, unverified_floor=unverified_floor)
+        state, estimate = self._derive(state, pose, inputs, rays=rays, unverified_floor=unverified_floor, graph_only=graph_only)
         # Approach counters for retired identities can no longer affect the graph.
         active = {item[0] for item in state.frontiers}
         return replace(state.history(), failed={key: value for key, value in state.failed.items() if key in active},
@@ -222,7 +222,7 @@ class MapPipeline:
 
     def _derive(
         self, state: MapState, pose: MapPose, inputs: UnderstandingInputs, *, rays: RayMap | None = None,
-        unverified_floor: np.ndarray | None = None,
+        unverified_floor: np.ndarray | None = None, graph_only: bool = False,
     ) -> tuple[MapState, MapEstimate]:
         state = self._count_failed_approaches(state, inputs)
         supported = np.where((state.observed == g.UNKNOWN) & state.footprint_clear, g.FREE, state.observed)
@@ -243,6 +243,8 @@ class MapPipeline:
             current_place=state.current, last_safe_place=state.current if rays is None else rays.last_safe,
             accepted_closures=state.closures,
         )
+        if graph_only:
+            return state, MapEstimate(graph, ClearanceEnvelope(), ())
         envelope, needs = (self._envelope(supported, pose, inputs.frame_index) if rays is None else
                            self._ray_envelope(supported, pose, inputs.frame_index, rays.prior_sigma,
                                               zero_parallax=rays.zero_parallax, unverified_floor=unverified_floor))

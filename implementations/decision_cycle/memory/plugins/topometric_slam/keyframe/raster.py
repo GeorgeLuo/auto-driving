@@ -361,7 +361,7 @@ class _FloorBounds:
             nearby = self._nearby_limit(angle - uncertainty, angle + uncertainty)
             # A pose perturbation that crosses a depth discontinuity must
             # respect the nearer surface.
-            limit = np.where(nominal - nearby >= MAX_JUMP, nearby - self.position, nominal)
+            limit = np.where(nominal - nearby >= MAX_JUMP, nearby, nominal) - self.position
         within_range = far_corner <= limit
         if len(self.bearings) == 1:
             return within_range

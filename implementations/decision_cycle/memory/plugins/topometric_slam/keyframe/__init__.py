@@ -9,7 +9,7 @@ import numpy as np
 
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
-from implementations.decision_cycle.memory.shared.spatial_contract.values import ClearanceEnvelope, ContactEvent, OriginFix, PlaceGraph
+from implementations.decision_cycle.memory.shared.spatial_contract.values import ClearanceEnvelope, ContactEvent, EpistemicNeed, OriginFix, PlaceGraph
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import (
@@ -20,6 +20,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.values i
 )
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import Optics
 
+from .envelope import build_polar_envelope
 from .motion import Odometry, Pose, bearings_from_tracks, integrate, rotation
 from .parallax import BearingEvidence, arbitrate
 from .raster import (
@@ -110,9 +111,18 @@ class KeyframeTopometricSlam:
             observations.zero_parallax[:, ::-1], observations.traversed_centres[:, ::-1],
             prior_free=observations.prior_free[:, ::-1], wall_moat=observations.wall_moat[:, ::-1],
         )
-        history, mapped = mapper.update_rays(state.history, _map_pose(state.pose, _covariance(state.covariance)), inputs, rays)
+        history, mapped = mapper.update_rays(
+            state.history, _map_pose(state.pose, _covariance(state.covariance)), inputs, rays, graph_only=True,
+        )
+        envelope, needs = self._envelope(state)
         return replace(state, history=history), SlamEstimate(
-            mapped.graph, mapped.envelope, fix, mapped.needs, columns is None or overlap < MIN_OVERLAP,
+            mapped.graph, envelope, fix, needs, columns is None or overlap < MIN_OVERLAP,
+        )
+
+    def _envelope(self, state: TopometricState) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
+        return build_polar_envelope(
+            state.pose, state.places, height=state.height, optics=state.optics, far=VIEW_RANGE,
+            radius=self.radius, scale=state.prior_scale, tick=state.frame_index,
         )
 
     def _observe_tick(

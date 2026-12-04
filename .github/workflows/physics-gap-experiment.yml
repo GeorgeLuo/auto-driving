@@ -1,4 +1,4 @@
-name: Published 607 native trial results
+name: Published 607 long native trials with exact projection caching
 
 on:
   push:
@@ -11,13 +11,15 @@ permissions:
 jobs:
   keyframe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       max-parallel: 16
       matrix:
-        trial: [V1, V2, V3, C1, C2, C3, S1, S2, S3, P1, P2, P3, A1, A2, A3, X, O1, O2]
+        trial: [X, O1]
     steps:
+      - uses: actions/checkout@v7
+      - run: cp .github/experiments/cache_baseline_projection.py /tmp/cache_baseline_projection.py
       - uses: actions/checkout@v7
         with:
           ref: 2e29a715fe9e2c7445f1bbb7e4779759f51dc333
@@ -39,7 +41,7 @@ jobs:
         run: |
           chmod +x "$AUTOMA_NATIVE_SIM_BIN"
           case "$TRIAL" in O*) suite=objects ;; *) suite=eval_suite_v1 ;; esac
-          python3 -B -m scripts.spatial_benchmark run --suite "$suite" --trial "$TRIAL" \
+          python3 -B /tmp/cache_baseline_projection.py run --suite "$suite" --trial "$TRIAL" \
             --slam keyframe --out /tmp/trial
       - uses: actions/upload-artifact@v7
         if: always()

@@ -56,6 +56,7 @@ from scripts.spatial_benchmark.evaluation import (
     CRITERIA, SLACK, SLACK_LIMIT_MULTIPLIER, DecisionSample, GradeWindow, Layout, drift_metrics, legacy_grade,
     stationary_decision, trial_termination,
 )
+from scripts.spatial_benchmark.handicapped import HANDICAPS, HandicappedOracleSlam
 from scripts.spatial_benchmark.oracle import OracleCalibration, OracleClearanceScale, OracleContacts, OracleSlam
 from scripts.spatial_benchmark.oracle_perception import OracleColumnPrior, OracleFeatureTracks
 from scripts.spatial_benchmark.render import render
@@ -171,12 +172,13 @@ def decision_sensor_frame(frame_id: str, stamp: int) -> SensorFrame:
 def run_trial(
     trial: Trial, sim: LockstepSimulator, out_dir: Path, *, render_every: int | None = None, slam_kind: str = "oracle",
     instrument_slam: Callable[[SlamProvider, Trajectory, Layout | None], SlamProvider] | None = None,
-    strict_only: bool = False,
+    observe_decision: Callable[[DecisionCycleResult], None] | None = None,
+    strict_only: bool = False, handicaps=HANDICAPS, zp_scope: str = "ray",
 ) -> dict[str, Any]:
     document, layout = _load_trial(trial)
     scene = Scene.from_map(document)
     trajectory = Trajectory(scene, sim.load(document))
-    slam = _slam_provider(slam_kind, trajectory)
+    slam = _slam_provider(slam_kind, trajectory, handicaps=handicaps, zp_scope=zp_scope)
     if instrument_slam is not None:
         slam = instrument_slam(slam, trajectory, layout)
     cycle = build_cycle(trajectory, slam=slam)
@@ -209,6 +211,8 @@ def run_trial(
             )
             result = cycle.run(context)
             require_no_plugin_error(cycle, result)
+            if observe_decision is not None:
+                observe_decision(result)
             perception_ms += step_timing(result.timing, "perception")["duration_ms"]
             contract = SEAM.read(shared)
             open_frontiers = 0 if contract is None else sum(item.status == "open" for item in contract.graph.frontiers)
@@ -231,7 +235,7 @@ def run_trial(
             samples.append(sample)
             line = _trace_line(sample, shared)
             line["plan_reason"] = None if result.plan is None else result.plan.reason
-            if slam_kind == "keyframe" and fix is not None:
+            if slam_kind != "oracle" and fix is not None:
                 line["origin_fix"] = asdict(fix)
             trace.write(json.dumps(line) + "\n")
             if render_every is not None and decision % render_every == 0:
@@ -273,13 +277,17 @@ def run_trial(
         "trial_definition": asdict(trial),
         "perception_seconds": round(perception_ms / 1000, 6),
     }
+    if slam_kind == "handicapped":
+        summary.update(handicaps=sorted(handicaps), zp_scope=zp_scope)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
 
 
-def _slam_provider(kind: str, trajectory: Trajectory):
+def _slam_provider(kind: str, trajectory: Trajectory, *, handicaps=HANDICAPS, zp_scope="ray"):
     if kind == "oracle":
         return OracleSlam(trajectory)
+    if kind == "handicapped":
+        return HandicappedOracleSlam(trajectory, handicaps=handicaps, zp_scope=zp_scope)
     if kind == "keyframe":
         from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam
 

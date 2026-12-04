@@ -54,6 +54,7 @@ WIDTH, HEIGHT = 640, 480
 PRINCIPAL_POINT = ((WIDTH - 1) / 2, (HEIGHT - 1) / 2)
 JAMB_JUMP_TAU = 0.25
 MIN_EIGENVALUE = 1.0
+TRACK_NOISE_PX = 0.2
 
 
 def oracle_optics(scene: Scene) -> Optics:
@@ -119,7 +120,7 @@ class OracleFeatureTracks:
 
     def __init__(
         self, trajectory: Trajectory, *, seed: int = 3, floor_landmarks: int = 512,
-        face_landmarks: int = 12, noise_sigma: float = 0.2,
+        face_landmarks: int = 12, noise_sigma: float = TRACK_NOISE_PX,
     ) -> None:
         self.trajectory = trajectory
         self.optics = oracle_optics(trajectory.scene)

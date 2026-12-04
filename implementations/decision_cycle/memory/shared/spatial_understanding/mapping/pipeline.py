@@ -117,13 +117,13 @@ class MapState(MapHistory):
 
 @dataclass(frozen=True, eq=False)
 class RayMap:
-    """Give the mapper one re-projected belief with keyframes as its graph anchors."""
+    """Give the mapper an accumulated belief raster and optional graph anchors."""
 
     free: np.ndarray
     verified: np.ndarray
     prior_sigma: np.ndarray  # NaN where there is no prior boundary
     footprint_clear: np.ndarray
-    places: dict[str, MapPose]
+    places: dict[str, MapPose] | None  # None to derive breadcrumbs from the observed raster
     portals: dict[tuple[str, str], int]
     current: str
     last_safe: str
@@ -131,6 +131,7 @@ class RayMap:
     traversed_centres: np.ndarray | None = None  # cells containing actual contact-free poses
     prior_free: np.ndarray | None = None  # imaged floor without corroborating parallax
     wall_moat: np.ndarray | None = None  # unknown cells within a wall departure buffer
+    verified_sigma: np.ndarray | None = None  # grid-unit uncertainty of verified walls
 
 
 @dataclass(frozen=True, eq=False)
@@ -212,9 +213,14 @@ class MapPipeline:
             unverified_floor = rays.prior_free & ~(rays.free | rays.footprint_clear)
         observed[rays.verified | np.isfinite(rays.prior_sigma)] = g.OCCUPIED
         metadata = {item.name: getattr(history, item.name) for item in fields(MapHistory)}
-        state = replace(MapState(observed, rays.footprint_clear, **metadata).working_copy(),
-                        places=rays.places, portals=rays.portals, current=rays.current)
+        state = MapState(observed, rays.footprint_clear, **metadata).working_copy()
+        if rays.places is not None:
+            state = replace(state, places=rays.places, portals=rays.portals, current=rays.current)
+        elif isinstance(history, MapState) and np.array_equal(history.observed == g.OCCUPIED, observed == g.OCCUPIED):
+            state = replace(state, view_rays=history.view_rays.copy())
         state, estimate = self._derive(state, pose, inputs, rays=rays, unverified_floor=unverified_floor, graph_only=graph_only)
+        if rays.places is None:
+            return state, estimate
         # Approach counters for retired identities can no longer affect the graph.
         active = {item[0] for item in state.frontiers}
         return replace(state.history(), failed={key: value for key, value in state.failed.items() if key in active},
@@ -230,7 +236,8 @@ class MapPipeline:
             supported, pose, traversed=None if rays is None else rays.traversed_centres,
             moat=None if rays is None else rays.wall_moat,
         )
-        if rays is None:
+        anchored = rays is None or rays.places is None
+        if anchored:
             state = self._anchor_places(state, pose, search.standable)
         else:
             state.surveys[state.current] = self._survey(state, state.current)
@@ -240,14 +247,13 @@ class MapPipeline:
             places=tuple(self._place(state, place_id) for place_id in state.places),
             portals=tuple(self._portal(state, space, pair, count) for pair, count in state.portals.items()),
             frontiers=frontiers,
-            current_place=state.current, last_safe_place=state.current if rays is None else rays.last_safe,
+            current_place=state.current, last_safe_place=state.current if anchored else rays.last_safe,
             accepted_closures=state.closures,
         )
         if graph_only:
             return state, MapEstimate(graph, ClearanceEnvelope(), ())
         envelope, needs = (self._envelope(supported, pose, inputs.frame_index) if rays is None else
-                           self._ray_envelope(supported, pose, inputs.frame_index, rays.prior_sigma,
-                                              zero_parallax=rays.zero_parallax, unverified_floor=unverified_floor))
+                           self._ray_envelope(supported, pose, inputs.frame_index, rays, unverified_floor))
         return state, MapEstimate(graph, envelope, needs)
 
     @staticmethod
@@ -502,26 +508,27 @@ class MapPipeline:
         near_gap = (to_unknown < to_obstacle) & (tau < 0.12 * self.full_speed)
         return envelope, self._sweep_needs(observed, pose, tick, bearings, to_obstacle=to_obstacle, gap=near_gap)
 
-    def _ray_envelope(self, observed: np.ndarray, pose: MapPose, tick: int, prior_sigma: np.ndarray, *,
-                      zero_parallax: np.ndarray | None, unverified_floor: np.ndarray | None = None,
-                      ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
+    def _ray_envelope(
+        self, observed: np.ndarray, pose: MapPose, tick: int, rays: RayMap, unverified_floor: np.ndarray | None,
+    ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
         bearings = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)
-        to_verified, to_unknown = self._clearance_limits(observed, pose, bearings, prior=np.isfinite(prior_sigma))
-        to_prior, prior_sigmas, prior_zero = self._prior_limits(pose, bearings, prior_sigma, zero_parallax)
-        effective_unknown = self._without_wall_moat(
-            to_unknown, to_prior, prior_sigmas,
-            imaged=self._crosses_unverified(unverified_floor, pose, bearings, to_unknown),
+        to_verified, effective_unknown, to_prior, prior_sigmas, prior_zero = self._ray_limits(
+            observed, pose, bearings, rays, unverified_floor,
         )
         obstacle = np.minimum(to_verified, to_prior)
         tau = np.minimum(obstacle, effective_unknown)
         verified = (to_verified == tau) & (tau < self.view.far)
+        if rays.places is None and unverified_floor is None:
+            # With no parallax handicap, keep the reference oracle's range-cap provenance.
+            verified = to_verified == tau
         prior_only = ~verified & (to_prior == tau) & (tau < self.view.far)
         crosses_unverified = self._crosses_unverified(unverified_floor, pose, bearings, tau)
         unknown_limited = (effective_unknown < obstacle) & (effective_unknown < self.view.far)
         prior_limited = ~verified & ~unknown_limited & (prior_only | (crosses_unverified & (tau < self.view.far)))
+        sigma = self._verified_sigmas(pose, bearings, rays.verified_sigma, verified)
         envelope = ClearanceEnvelope(
             bearings=tuple(map(float, bearings)), tau=tuple(map(float, tau / self.full_speed)),
-            sigma=tuple(map(float, np.where(prior_only, prior_sigmas, SIGMA))),
+            sigma=tuple(map(float, np.where(prior_only, prior_sigmas, sigma))),
             provenance=tuple(np.where(verified, "parallax_verified", np.where(
                 prior_limited, "prior_only", "abstain",
             ))),
@@ -530,6 +537,29 @@ class MapPipeline:
         )
         return envelope, self._sweep_needs(observed, pose, tick, bearings, to_obstacle=obstacle,
                                            gap=unknown_limited & (tau < 0.12 * self.full_speed))
+
+    def _ray_limits(
+        self, observed: np.ndarray, pose: MapPose, bearings: np.ndarray, rays: RayMap, floor: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        # A fully certified footprint can end inside the physical disk.
+        # Include the adjacent unknown cells even on a ray map with no parallax handicap.
+        verified, unknown = self._clearance_limits(
+            observed, pose, bearings, prior=np.isfinite(rays.prior_sigma), cold_near_field=True,
+        )
+        prior, sigma, zero = self._prior_limits(pose, bearings, rays.prior_sigma, rays.zero_parallax)
+        if rays.places is not None:
+            unknown = self._without_wall_moat(
+                unknown, prior, sigma, imaged=self._crosses_unverified(floor, pose, bearings, unknown),
+            )
+        return verified, unknown, prior, sigma, zero
+
+    def _verified_sigmas(
+        self, pose: MapPose, bearings: np.ndarray, cells: np.ndarray | None, verified: np.ndarray,
+    ) -> np.ndarray:
+        if cells is None:
+            return np.full(len(bearings), SIGMA)
+        wall, sigma, _ = self._prior_limits(pose, bearings, cells, None)
+        return np.where(verified & (wall < self.view.far), sigma, SIGMA)
 
     def _without_wall_moat(
         self, unknown: np.ndarray, wall: np.ndarray, sigma: np.ndarray, *, imaged: np.ndarray,
@@ -573,6 +603,7 @@ class MapPipeline:
 
     def _clearance_limits(
         self, observed: np.ndarray, pose: MapPose, bearings: np.ndarray, *, prior: np.ndarray | None = None,
+        cold_near_field: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
         directions, normals = self._directions(pose, bearings)
         nearby = self._near(pose, self.view.far + self.obstacle_radius)
@@ -580,7 +611,7 @@ class MapPipeline:
         if prior is not None:
             occupied &= ~prior
         near_floor = g.within_radius(observed == g.FREE, 1.5 * self.grid.resolution, self.grid.resolution)
-        if prior is not None:
+        if cold_near_field:
             # Full-cell footprint evidence can end inside the physical disk.
             # Still sample unseen cells just outside the body on a cold map.
             near_floor |= self._near(pose, self.radius + 2 * self.grid.resolution)

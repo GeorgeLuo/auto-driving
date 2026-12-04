@@ -26,14 +26,20 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
-from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import FIX_MAX_AGE, dock_fix, route_waypoint
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import (
+    DOCK_RADIUS, FIX_MAX_AGE, dock_fix, route_waypoint,
+)
 
 
 class Homing:
     plugin_id = "homing"
 
-    def __init__(self, *, dock_cruise: float = 0.4, fix_max_age: int = FIX_MAX_AGE, **driving: float) -> None:
+    def __init__(
+        self, *, dock_cruise: float = 0.4, fix_max_age: int = FIX_MAX_AGE, dock_radius: float = DOCK_RADIUS,
+        **driving: float,
+    ) -> None:
         self.fix_max_age = fix_max_age
+        self.dock_radius = dock_radius
         self.driving = Driving(**driving)  # pyright: ignore[reportArgumentType]
         self.docking = Driving(  # pyright: ignore[reportArgumentType]
             **{"position_tolerance": 0.14, "min_throttle": 0.15, **driving,
@@ -53,6 +59,11 @@ class Homing:
             goal, heading, reason = (0.0, 0.0), 0.0, "origin"
         else:
             (goal, reason), heading = home_goal(contract, mission.eps), None
+            fix = contract.origin_fix
+            if (fix is not None and fix.valid and fix.source == "graph" and goal == (0.0, 0.0)
+                    and math.hypot(fix.x, fix.z) <= self.dock_radius):
+                # Aim for the heading of the stored origin view to regain overlap.
+                heading = 0.0
         command = drive_toward(contract, goal, self.docking if mission.phase == "dock" else self.driving,
                                eps=mission.eps, heading=heading,
                                moving=moving_direction(context.shared_memory))

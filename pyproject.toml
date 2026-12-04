@@ -62,6 +62,13 @@ source_modules = ["implementations"]
 forbidden_modules = ["cli"]
 
 [[tool.importlinter.contracts]]
+id = "benchmark-truth-firewall"
+name = "Implementations do not depend on benchmark truth"
+type = "forbidden"
+source_modules = ["implementations"]
+forbidden_modules = ["*.spatial_benchmark"]
+
+[[tool.importlinter.contracts]]
 id = "shared"
 name = "Shared step code does not depend on concrete plugins or hosts"
 type = "forbidden"

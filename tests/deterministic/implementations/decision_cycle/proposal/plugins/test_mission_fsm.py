@@ -4,6 +4,7 @@ import unittest
 from implementations.decision_cycle.memory.shared.spatial_contract.values import ContactEvent, EpistemicNeed, Progress, RiskBudget
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
+from implementations.decision_cycle.proposal.plugins.homing.plugin import Homing
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState, sweep_clear
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
@@ -153,6 +154,25 @@ class MissionTests(unittest.TestCase):
         graph_fix = replace(fix(1.1), source="graph")
         self.assertEqual(self.decide(1, contract(origin_fix=graph_fix)).phase, "home")
         self.assertEqual(self.decide(2, contract(origin_fix=fix(0.5))).phase, "dock")
+
+    def test_dock_reacquires_registration_after_losing_it_near_the_origin(self):
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        registered = fix(0.5, heading=2.9)
+        self.assertEqual(self.decide(1, contract(origin_fix=registered)).phase, "dock")
+
+        graph_fix = replace(registered, source="graph", age=1)
+        self.assertEqual(self.decide(2, contract(origin_fix=graph_fix)).phase, "dock")
+
+        FILTER.write(self.shared, FilterOutcome(2, "no_candidate", None, None, "waiting for registration"))
+        seam = contract(origin_fix=replace(graph_fix, age=3))
+        self.assertEqual(self.decide(3, seam, feasible=False).phase, "home")
+        command = Homing().propose(context(self.shared, 3, seam)).command
+        self.assertIsNotNone(command)
+        self.assertGreater(command.throttle, 0.0)
+        self.assertGreater(command.steering, 0.0)
+
+        self.assertEqual(self.decide(4, contract(origin_fix=fix(0.4))).phase, "dock")
+        self.assertEqual(self.decide(5, contract(origin_fix=fix())).phase, "stop")
 
     def test_stalled_exploration_serves_an_available_near_field_sweep(self):
         self.shared[STATE_KEY] = PhaseState(phase="explore", target="edge")

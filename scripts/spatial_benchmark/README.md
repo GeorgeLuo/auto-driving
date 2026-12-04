@@ -248,3 +248,65 @@ python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --slam keyfram
   seen and first standable mean any such sample is seen or standable.
 - Each diagnostic has a per-trial summary beside its trace. `--strict` ends
   at the original grading window, so drift also uses that window.
+
+## Measure the camera-physics gap
+
+`--slam handicapped` uses the same truth camera, exact pose, footprint
+certification and breadcrumbs as the pure oracle. Three independent switches
+change the published evidence.
+
+- `range` uses the D1 departure-row sigma and the camera height to publish
+  `sigma_angle * (height**2 + range**2) / height` for a wall. Its best imaging
+  range is retained in the fixed map. A seen wall still closes a frontier.
+- `parallax` gives newly imaged cells provisional support. Verification
+  requires the same cell in two translated views whose floor and elevated
+  hypotheses separate by at least √2 times the tracker's 0.2 px noise.
+  The 3 cm hazard height comes from the native floor-evidence test.
+  Every still-provisional cell can use all its earlier views. The model
+  assumes dense trackable texture. Contact-free footprints verify covered
+  cells and confirmed contacts supply hard limits.
+- `registration` requires overlap with a strictly earlier view acquired
+  within the origin capture radius. At least three shared wall samples
+  must span one pixel of angle and constrain all three SE(2) directions.
+  Graph fixes retain the exact pose and carry the age of the last
+  registration.
+
+`--handicap` defaults to all three. `--zp-scope ray` uses the existing
+whole-bearing interpretation of provisional floor. `--zp-scope braking`
+limits that flag to the swept footprint within the filter's maximum
+reaction distance. The timeline additionally tests the actual candidate's
+braking distance when attributing a speed cap.
+
+Run the two baseline arms and six handicapped arms with the same simulator
+binary. Each command grades both windows.
+
+```sh
+for suite in eval_suite_v1 objects; do
+  for slam in oracle keyframe; do
+    python3 -B -m scripts.spatial_benchmark run --suite "$suite" --slam "$slam" \
+      --out "/tmp/spatial-gap/$suite/$slam"
+  done
+  for handicap in range parallax registration range,parallax,registration; do
+    python3 -B -m scripts.spatial_benchmark run --suite "$suite" --slam handicapped \
+      --handicap "$handicap" --diagnostic evidence --out "/tmp/spatial-gap/$suite/$handicap-ray"
+  done
+  for handicap in parallax range,parallax,registration; do
+    python3 -B -m scripts.spatial_benchmark run --suite "$suite" --slam handicapped \
+      --handicap "$handicap" --zp-scope braking --diagnostic evidence \
+      --out "/tmp/spatial-gap/$suite/$handicap-braking"
+  done
+done
+```
+
+`--diagnostic evidence` writes a co-timed `timeline.jsonl` with clearance,
+provenance, origin fix, grid changes, coverage, frontiers, and control.
+The evidence summary includes doorway timing, missed registrations near the
+dock, parallax-attributed speed caps, and safety audit counts. The grade
+includes contacts per action-second travelled.
+
+`--diagnostic replay --slam handicapped` drives the handicapped oracle and
+shadows keyframe SLAM. Use `--diagnostic replay --slam keyframe` for the reverse
+comparison on the keyframe trajectory. Each provider has its own retained state
+and receives the same applied controls and perception. In those records the
+`oracle` fields are the handicapped reference, and `driver` identifies whose
+contract controlled the trial.

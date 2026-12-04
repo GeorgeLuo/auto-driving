@@ -17,7 +17,7 @@ from implementations.decision_cycle.plan.shared.traversal_strategy.values import
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     body_point, lower_bound, occluded, sweep_needs,
 )
-from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import FIX_MAX_AGE, dock_fix
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import DOCK_RADIUS, FIX_MAX_AGE, dock_fix
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Phase, RecoveryOutcome
 
 EXPLORING = frozenset({"explore", "epistemic_probe", "loop_close"})
@@ -40,7 +40,7 @@ class MissionConfig:
     empty_ticks: int = 3  # ticks with nothing to explore before homing
     idle_ticks: int = 4  # ticks without an active candidate before recovery
     stall_after: int = 30  # ticks in a phase before a stall counts against it
-    dock_radius: float = 0.6  # action-seconds from place 0 where homing turns into docking
+    dock_radius: float = DOCK_RADIUS
     fix_max_age: int = FIX_MAX_AGE
     dock_position: float = 0.15  # action-seconds
     dock_heading: float = 0.35  # radians
@@ -155,10 +155,10 @@ def _dock_or_stop(state: PhaseState, contract: SpatialContract, config: MissionC
     estimate = contract.origin_fix
     fix = dock_fix(estimate, config.fix_max_age)
     if fix is None:
-        # A docking manoeuvre can leave camera registration range. A valid graph
-        # fix can guide the return to that range, where docking can start again.
         if state.phase == "dock" and estimate is not None and estimate.valid and estimate.source == "graph":
-            if math.hypot(estimate.x, estimate.z) > config.dock_radius:
+            # A valid graph fix lets homing recover from persistent loss of
+            # overlap, even inside the dock radius.
+            if estimate.age > config.fix_max_age or math.hypot(estimate.x, estimate.z) > config.dock_radius:
                 return _enter(state, "home", tick)
         return state
     distance = math.hypot(fix.x, fix.z)

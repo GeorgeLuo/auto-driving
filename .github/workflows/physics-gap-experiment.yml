@@ -6,39 +6,22 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  native:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: bb775c2005eb7c0b3cc9a04bd81fbd0c97d106c0
-      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev
-      - run: cmake -S simulator/native -B /tmp/native-build -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build /tmp/native-build --target automa-native-sim --parallel 4
-      - run: sha256sum /tmp/native-build/automa-native-sim
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-binary
-          path: /tmp/native-build/automa-native-sim
-          retention-days: 1
-
   compare:
-    needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
       max-parallel: 20
       matrix:
-        arm: [pure, keyframe, all-ray, range, parallax-ray, registration, all-braking, parallax-braking]
+        arm: [range, registration]
         group: [first, middle, last]
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ (matrix.arm == 'pure' || matrix.arm == 'keyframe') && '2e29a715fe9e2c7445f1bbb7e4779759f51dc333' || 'bb775c2005eb7c0b3cc9a04bd81fbd0c97d106c0' }}
+          ref: bf0769060fc715266c137c1de97d20bc3783a5a7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
@@ -46,6 +29,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: native-binary
+          github-token: ${{ github.token }}
+          run-id: 47306890122
           path: /tmp/native-build
       - env:
           ARM: ${{ matrix.arm }}
@@ -59,14 +44,8 @@ jobs:
           sha256sum "$AUTOMA_NATIVE_SIM_BIN"
           mkdir -p /tmp/results
           case "$ARM" in
-            pure) slam=oracle; handicap=; scope=ray ;;
-            keyframe) slam=keyframe; handicap=; scope=ray ;;
-            all-ray) slam=handicapped; handicap=range,parallax,registration; scope=ray ;;
             range) slam=handicapped; handicap=range; scope=ray ;;
-            parallax-ray) slam=handicapped; handicap=parallax; scope=ray ;;
             registration) slam=handicapped; handicap=registration; scope=ray ;;
-            all-braking) slam=handicapped; handicap=range,parallax,registration; scope=braking ;;
-            parallax-braking) slam=handicapped; handicap=parallax; scope=braking ;;
           esac
           case "$GROUP" in
             first) trials="V1 V2 V3 C1 C2 C3" ;;
@@ -98,4 +77,41 @@ jobs:
         with:
           name: ${{ matrix.arm }}-${{ matrix.group }}
           path: /tmp/results/
+          retention-days: 7
+
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [handicapped, keyframe]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: bf0769060fc715266c137c1de97d20bc3783a5a7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-binary
+          github-token: ${{ github.token }}
+          run-id: 47306890122
+          path: /tmp/native-build
+      - env:
+          DRIVER: ${{ matrix.driver }}
+          AUTOMA_NATIVE_SIM_BIN: /tmp/native-build/automa-native-sim
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          chmod +x "$AUTOMA_NATIVE_SIM_BIN"
+          python3 -B -m scripts.spatial_benchmark run --suite eval_suite_v1 --trial V1 \
+            --slam "$DRIVER" --diagnostic replay --strict --out /tmp/replay
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: replay-${{ matrix.driver }}-V1
+          path: /tmp/replay/**/*.json
           retention-days: 7

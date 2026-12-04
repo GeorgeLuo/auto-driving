@@ -541,14 +541,13 @@ class MapPipeline:
     def _ray_limits(
         self, observed: np.ndarray, pose: MapPose, bearings: np.ndarray, rays: RayMap, floor: np.ndarray | None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        # Fixed-frame observations preserve the camera's exact unknown mask.
-        reprojected = rays.places is not None
+        # A fully certified footprint can end inside the physical disk.
+        # Include the adjacent unknown cells even on a ray map with no parallax handicap.
         verified, unknown = self._clearance_limits(
-            observed, pose, bearings, prior=np.isfinite(rays.prior_sigma),
-            cold_near_field=reprojected or floor is not None,
+            observed, pose, bearings, prior=np.isfinite(rays.prior_sigma), cold_near_field=True,
         )
         prior, sigma, zero = self._prior_limits(pose, bearings, rays.prior_sigma, rays.zero_parallax)
-        if reprojected:
+        if rays.places is not None:
             unknown = self._without_wall_moat(
                 unknown, prior, sigma, imaged=self._crosses_unverified(floor, pose, bearings, unknown),
             )

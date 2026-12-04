@@ -18,7 +18,7 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.moti
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import ClearanceEnvelope
 from scripts.spatial_benchmark.evidence import EvidenceRecorder
-from scripts.spatial_benchmark.handicapped import HandicappedOracleSlam
+from scripts.spatial_benchmark.handicapped import HANDICAPS, HandicappedOracleSlam
 from scripts.spatial_benchmark.oracle import OracleSlam
 from scripts.spatial_benchmark.replay import ReplaySlam, compare_envelopes
 from scripts.spatial_benchmark.run import build_cycle, decision_sensor_frame, require_no_plugin_error
@@ -110,17 +110,19 @@ class DiagnosticTests(unittest.TestCase):
         trajectory = trajectory_with_box()
         obstacle = trajectory.scene.boxes[0]
         trajectory.scene = replace(trajectory.scene, boxes=(obstacle, replace(obstacle, x=-0.5)))
-        slam = HandicappedOracleSlam(trajectory)
-        trace = io.StringIO()
-        recorder = EvidenceRecorder(slam, trajectory, None, trace)
-        cycle = build_cycle(trajectory, slam=recorder)
-        shared = {}
-        frame = decision_sensor_frame("decision-1", 100)
-        result = cycle.run(DecisionFrameContext("decision-1", 1, 100, shared_memory=shared, sensor_frame=frame))
-        require_no_plugin_error(cycle, result)
-        recorder.record_decision(result)
-        row = json.loads(trace.getvalue())
-        self.assertEqual(row["envelope"]["provenance"][0], "abstain")
-        self.assertLess(row["envelope"]["tau"][0], 0.1)
-        self.assertEqual(row["safety"]["polar_abstain_contact_overshoots"], 0)
-        self.assertEqual(row["safety"]["polar_monocular_lower_overshoots"], 0)
+        for handicaps in (frozenset({"range"}), frozenset({"registration"}), HANDICAPS):
+            with self.subTest(handicaps=handicaps):
+                slam = HandicappedOracleSlam(trajectory, handicaps=handicaps)
+                trace = io.StringIO()
+                recorder = EvidenceRecorder(slam, trajectory, None, trace)
+                cycle = build_cycle(trajectory, slam=recorder)
+                shared = {}
+                frame = decision_sensor_frame("decision-1", 100)
+                result = cycle.run(DecisionFrameContext("decision-1", 1, 100, shared_memory=shared, sensor_frame=frame))
+                require_no_plugin_error(cycle, result)
+                recorder.record_decision(result)
+                row = json.loads(trace.getvalue())
+                self.assertEqual(row["envelope"]["provenance"][0], "abstain")
+                self.assertLess(row["envelope"]["tau"][0], 0.1)
+                self.assertEqual(row["safety"]["polar_abstain_contact_overshoots"], 0)
+                self.assertEqual(row["safety"]["polar_monocular_lower_overshoots"], 0)

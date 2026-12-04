@@ -1,0 +1,101 @@
+name: Native SLAM physics gap experiment
+
+on:
+  push:
+    branches: [codex/physics-handicapped-evaluation-runs]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: bb775c2005eb7c0b3cc9a04bd81fbd0c97d106c0
+      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev
+      - run: cmake -S simulator/native -B /tmp/native-build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build /tmp/native-build --target automa-native-sim --parallel 4
+      - run: sha256sum /tmp/native-build/automa-native-sim
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-binary
+          path: /tmp/native-build/automa-native-sim
+          retention-days: 1
+
+  compare:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        arm: [pure, keyframe, all-ray, range, parallax-ray, registration, all-braking, parallax-braking]
+        group: [first, middle, last]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ (matrix.arm == 'pure' || matrix.arm == 'keyframe') && '2e29a715fe9e2c7445f1bbb7e4779759f51dc333' || 'bb775c2005eb7c0b3cc9a04bd81fbd0c97d106c0' }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-binary
+          path: /tmp/native-build
+      - env:
+          ARM: ${{ matrix.arm }}
+          GROUP: ${{ matrix.group }}
+          AUTOMA_NATIVE_SIM_BIN: /tmp/native-build/automa-native-sim
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          chmod +x "$AUTOMA_NATIVE_SIM_BIN"
+          git rev-parse HEAD
+          sha256sum "$AUTOMA_NATIVE_SIM_BIN"
+          mkdir -p /tmp/results
+          case "$ARM" in
+            pure) slam=oracle; handicap=; scope=ray ;;
+            keyframe) slam=keyframe; handicap=; scope=ray ;;
+            all-ray) slam=handicapped; handicap=range,parallax,registration; scope=ray ;;
+            range) slam=handicapped; handicap=range; scope=ray ;;
+            parallax-ray) slam=handicapped; handicap=parallax; scope=ray ;;
+            registration) slam=handicapped; handicap=registration; scope=ray ;;
+            all-braking) slam=handicapped; handicap=range,parallax,registration; scope=braking ;;
+            parallax-braking) slam=handicapped; handicap=parallax; scope=braking ;;
+          esac
+          case "$GROUP" in
+            first) trials="V1 V2 V3 C1 C2 C3" ;;
+            middle) trials="S1 S2 S3 P1 P2 P3" ;;
+            last) trials="A1 A2 A3 X O1 O2" ;;
+          esac
+          export slam handicap scope
+          cat > /tmp/run-trial <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          trial="$1"
+          case "$trial" in O*) suite=objects ;; *) suite=eval_suite_v1 ;; esac
+          options=()
+          if [[ "$slam" == handicapped ]]; then
+            options=(--handicap "$handicap" --zp-scope "$scope" --diagnostic evidence)
+          fi
+          python3 -B -m scripts.spatial_benchmark run --suite "$suite" --slam "$slam" --trial "$trial" \
+            "${options[@]}" --out "/tmp/trials/$trial"
+          mkdir -p "/tmp/results/$trial"
+          cp "/tmp/trials/$trial/$trial/summary.json" "/tmp/results/$trial/"
+          if [[ "$slam" == handicapped ]]; then
+            cp "/tmp/trials/$trial/$trial/evidence-summary.json" "/tmp/results/$trial/"
+          fi
+          SH
+          chmod +x /tmp/run-trial
+          printf '%s\n' $trials | xargs -P 3 -n 1 /tmp/run-trial
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.arm }}-${{ matrix.group }}
+          path: /tmp/results/
+          retention-days: 7

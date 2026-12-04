@@ -106,14 +106,17 @@ class OracleSlam:
 
     def belief_raster(self, state: SlamState) -> BeliefRaster:
         """Express the truth camera's observed cells in the same frame as its graph."""
+        return self._local_raster(state.mapping.observed, state.mapping.footprint_clear)
+
+    def _local_raster(self, observed_world: np.ndarray, footprint: np.ndarray) -> BeliefRaster:
         speed, origin = self.trajectory.scene.full_speed, self.mapping.origin
         grid = FloorGrid(self.grid.columns / speed, self.grid.rows / speed, self.grid.resolution / speed)
         x, z = grid.centres()
         cos, sin = math.cos(origin.heading), math.sin(origin.heading)
         i, j, inside = self.grid.cells(origin.x + speed * (x * cos + z * sin),
                                        origin.z + speed * (x * sin - z * cos))
-        observed = state.mapping.observed[i, j].copy()
-        observed[(observed == UNKNOWN) & state.mapping.footprint_clear[i, j]] = FREE
+        observed = observed_world[i, j].copy()
+        observed[(observed == UNKNOWN) & footprint[i, j]] = FREE
         observed[~inside] = UNKNOWN
         return BeliefRaster(grid, observed)
 

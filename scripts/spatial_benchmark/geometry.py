@@ -17,6 +17,8 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     first_stop,
     ray_cells,
     visible_cells,
+    wavefront,
+    within_radius,
 )
 from scripts.spatial_benchmark.simulator import SimPose
 from scripts.spatial_benchmark.truth import Scene
@@ -54,6 +56,12 @@ def inside_edges(grid: FloorGrid, radius: float) -> np.ndarray:
     """Cells where the disk stays inside the map rectangle, as the simulator's bounds require."""
     xs, zs = grid.centres()
     return (np.abs(xs) <= grid.columns / 2 - radius) & (np.abs(zs) <= grid.rows / 2 - radius)
+
+
+def reachable_floor(scene: Scene, grid: FloorGrid, origin: SimPose) -> np.ndarray:
+    colliders = rasterize(scene, grid, colliding_only=True)
+    standable = ~within_radius(colliders, scene.radius) & inside_edges(grid, scene.radius)
+    return np.isfinite(wavefront(standable, grid.cell(origin.x, origin.z), grid.resolution))
 
 
 def camera_view(scene: Scene, max_range: float) -> GridView:

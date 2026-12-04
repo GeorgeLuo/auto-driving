@@ -17,7 +17,6 @@ from typing import Any
 
 import numpy as np
 
-from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import wavefront, within_radius
 from scripts.spatial_benchmark import geometry as g
 from scripts.spatial_benchmark.simulator import SimPose
 from scripts.spatial_benchmark.truth import Trajectory, contact_bearing_and_severity, relative_pose
@@ -123,6 +122,7 @@ def spec_grade(trajectory: Trajectory, samples: list[DecisionSample], *, open_fr
         if not stationary_decision(trajectory, previous.frame, sample):
             break
         stopped += 1
+    distance_tau = travelled(trajectory)
     checks = {
         "coverage": coverage >= criteria.coverage,
         "frontiers_left": open_frontiers == 0,
@@ -141,7 +141,8 @@ def spec_grade(trajectory: Trajectory, samples: list[DecisionSample], *, open_fr
         "return_distance_tau": round(math.hypot(x, z), 4),
         "return_distance_m": round(math.hypot(x, z) * scene.full_speed, 4),
         "return_heading_rad": round(abs(heading), 4), "stopped_decisions": stopped, "stuck_reported": stuck,
-        "decisions": samples[-1].decision, "travelled_tau": round(travelled(trajectory), 3),
+        "decisions": samples[-1].decision, "travelled_tau": round(distance_tau, 3),
+        "contacts_per_tau": len(contacts) / distance_tau if distance_tau > 0 else None,
         "criteria": asdict(criteria),
     }
 
@@ -198,9 +199,7 @@ def observed_reachable(trajectory: Trajectory, samples: list[DecisionSample]) ->
     scene = trajectory.scene
     grid = g.floor_grid(scene)
     occluders = g.rasterize(scene, grid, colliding_only=False)
-    colliders = g.rasterize(scene, grid, colliding_only=True)
-    free = ~within_radius(colliders, scene.radius) & g.inside_edges(grid, scene.radius)
-    reachable = np.isfinite(wavefront(free, grid.cell(trajectory.origin.x, trajectory.origin.z)))
+    reachable = g.reachable_floor(scene, grid, trajectory.origin)
     seen = np.zeros(grid.shape, bool)
     for sample in samples:
         floor, _ = g.visible(scene, grid, occluders, sample.pose, g.VIEW_RANGE * scene.full_speed)

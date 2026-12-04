@@ -4,6 +4,7 @@ import io
 import json
 import math
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -12,9 +13,12 @@ from autonomy.decision_cycle.action.publication import write_host_inputs
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import ClearanceEnvelope
+from scripts.spatial_benchmark.evidence import EvidenceRecorder
+from scripts.spatial_benchmark.handicapped import HandicappedOracleSlam
 from scripts.spatial_benchmark.oracle import OracleSlam
 from scripts.spatial_benchmark.replay import ReplaySlam, compare_envelopes
 from scripts.spatial_benchmark.run import build_cycle, decision_sensor_frame, require_no_plugin_error
@@ -84,3 +88,39 @@ class DiagnosticTests(unittest.TestCase):
         self.assertTrue(any(cert["control"]["throttle"] == 1 for cert in second["applied_controls"]))
         self.assertEqual(len(second["envelope"]), len(SEAM.read(shared).envelope.bearings))
         self.assertEqual(replay.summary()["counts"]["decisions"], 2)
+
+    def test_keyframe_driven_replay_publishes_keyframe_estimate(self):
+        trajectory = trajectory_with_box()
+        keyframe = KeyframeTopometricSlam(footprint_radius=trajectory.scene.action_seconds(trajectory.scene.radius))
+        trace = io.StringIO()
+        replay = ReplaySlam(HandicappedOracleSlam(trajectory), trajectory, None, trace, keyframe=keyframe)
+        cycle = build_cycle(trajectory, slam=replay)
+        shared = {}
+        frame = decision_sensor_frame("decision-1", 100)
+        require_no_plugin_error(cycle, cycle.run(DecisionFrameContext("decision-1", 1, 100, shared_memory=shared,
+                                                                    sensor_frame=frame)))
+        row = json.loads(trace.getvalue())
+        self.assertEqual(row["driver"], "keyframe")
+        self.assertEqual(row["reference"], "handicapped")
+        envelope = SEAM.read(shared).envelope
+        for item in row["envelope"]:
+            self.assertEqual(item["keyframe_tau"], envelope.tau[envelope.bearings.index(item["keyframe_bearing"])])
+
+    def test_handicapped_timeline_keeps_unseen_rear_clearance_bounded(self):
+        trajectory = trajectory_with_box()
+        obstacle = trajectory.scene.boxes[0]
+        trajectory.scene = replace(trajectory.scene, boxes=(obstacle, replace(obstacle, x=-0.5)))
+        slam = HandicappedOracleSlam(trajectory)
+        trace = io.StringIO()
+        recorder = EvidenceRecorder(slam, trajectory, None, trace)
+        cycle = build_cycle(trajectory, slam=recorder)
+        shared = {}
+        frame = decision_sensor_frame("decision-1", 100)
+        result = cycle.run(DecisionFrameContext("decision-1", 1, 100, shared_memory=shared, sensor_frame=frame))
+        require_no_plugin_error(cycle, result)
+        recorder.record_decision(result)
+        row = json.loads(trace.getvalue())
+        self.assertEqual(row["envelope"]["provenance"][0], "abstain")
+        self.assertLess(row["envelope"]["tau"][0], 0.1)
+        self.assertEqual(row["safety"]["polar_abstain_contact_overshoots"], 0)
+        self.assertEqual(row["safety"]["polar_monocular_lower_overshoots"], 0)

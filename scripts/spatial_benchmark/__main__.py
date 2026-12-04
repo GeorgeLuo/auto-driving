@@ -1,4 +1,4 @@
-"""Run a benchmark suite with oracle or keyframe SLAM.
+"""Run a benchmark suite with oracle, handicapped or keyframe SLAM.
 
     python3 -m scripts.spatial_benchmark run --suite eval_suite_v1 [--trial V1 ...] [--sim-bin PATH] [--out DIR]
 
@@ -13,6 +13,7 @@ import json
 import time
 from pathlib import Path
 
+from scripts.spatial_benchmark.handicapped import HANDICAPS
 from scripts.spatial_benchmark.run import MAPS_DIR, SUITES, load_suite, run_trial
 from scripts.spatial_benchmark.simulator import launch
 
@@ -24,18 +25,26 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run a suite or some of its trials")
     run.add_argument("--suite", choices=sorted(SUITES), required=True)
-    run.add_argument("--slam", choices=("oracle", "keyframe"), default="oracle")
+    run.add_argument("--slam", choices=("oracle", "keyframe", "handicapped"), default="oracle")
+    run.add_argument("--handicap", help="comma-separated handicaps: range,parallax,registration (default: all)")
+    run.add_argument("--zp-scope", choices=("ray", "braking"), help="provisional-evidence scope (default: ray)")
     run.add_argument("--trial", action="append", default=[], help="a trial id; repeat to run several")
     run.add_argument("--sim-bin", help="automa-native-sim; defaults to $AUTOMA_NATIVE_SIM_BIN")
     run.add_argument("--out", type=Path, help="results folder")
     run.add_argument("--render-every", type=int, metavar="N", help="write a debug PNG every N decisions and at the end")
     run.add_argument("--strict", action="store_true", help="end at the strict grading window")
-    run.add_argument("--diagnostic", choices=("streaks", "replay"), help="record wall leakage or oracle-trajectory replay")
+    run.add_argument("--diagnostic", choices=("streaks", "replay", "evidence"), help="record a safety audit, paired replay or bottleneck timeline")
     args = parser.parse_args()
+    handicapped_reference = args.slam == "handicapped" or (args.slam == "keyframe" and args.diagnostic == "replay")
+    if not handicapped_reference and (args.handicap is not None or args.zp_scope is not None):
+        parser.error("--handicap and --zp-scope require handicapped driving or shadow SLAM")
+    handicaps = HANDICAPS if args.handicap is None else frozenset(args.handicap.split(","))
+    if handicaps - HANDICAPS:
+        parser.error("--handicap accepts only range,parallax,registration")
+    options = dict(render_every=args.render_every, slam_kind=args.slam, strict_only=args.strict,
+                   handicaps=handicaps, zp_scope=args.zp_scope or "ray")
     if args.diagnostic == "streaks" and args.slam != "keyframe":
         parser.error("streaks requires --slam keyframe")
-    if args.diagnostic == "replay" and args.slam != "oracle":
-        parser.error("replay requires --slam oracle")
     if args.render_every is not None and args.render_every <= 0:
         parser.error("--render-every must be positive")
     trials = [trial for trial in load_suite(args.suite) if not args.trial or trial.trial_id in args.trial]
@@ -50,10 +59,9 @@ def main() -> None:
             if args.diagnostic:
                 from scripts.spatial_benchmark.diagnostics import run_diagnostic
 
-                summary = run_diagnostic(args.diagnostic, trial, sim, trial_out,
-                                         render_every=args.render_every, slam_kind=args.slam, strict_only=args.strict)
+                summary = run_diagnostic(args.diagnostic, trial, sim, trial_out, **options)
             else:
-                summary = run_trial(trial, sim, trial_out, render_every=args.render_every, slam_kind=args.slam, strict_only=args.strict)
+                summary = run_trial(trial, sim, trial_out, **options)
             summary["seconds"] = round(time.perf_counter() - started, 1)
             summaries.append(summary)
             spec = summary["spec"]

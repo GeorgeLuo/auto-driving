@@ -1,4 +1,4 @@
-"""Feed two SLAM providers the same oracle-driven decision inputs."""
+"""Feed the driving and shadow SLAM providers identical decision inputs."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.seam imp
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, choose_target, utility
 from scripts.spatial_benchmark import geometry
 from scripts.spatial_benchmark.evaluation import Layout
+from scripts.spatial_benchmark.handicapped import HandicappedOracleSlam, HandicappedState
 from scripts.spatial_benchmark.oracle import OracleClearanceScale, OracleSlam, SlamState
 from scripts.spatial_benchmark.simulator import SimPose
 from scripts.spatial_benchmark.truth import Trajectory, relative_pose, world_point
@@ -29,9 +30,9 @@ from scripts.spatial_benchmark.truth import Trajectory, relative_pose, world_poi
 
 @dataclass(frozen=True)
 class ReplayState:
-    """Keep independent SLAM histories while the oracle continues to drive."""
+    """Keep independent histories on the driving provider's trajectory."""
 
-    oracle: SlamState
+    oracle: SlamState | HandicappedState
     keyframe: TopometricState
 
 
@@ -48,23 +49,26 @@ class _TimedKeyframeSlam(KeyframeTopometricSlam):
 
 
 class ReplaySlam:
-    """Run the shadow provider before the oracle's command is applied."""
+    """Run the shadow provider before applying the driver's command."""
 
-    def __init__(self, oracle: OracleSlam, trajectory: Trajectory, layout: Layout | None, trace: TextIO) -> None:
+    def __init__(
+        self, oracle: OracleSlam, trajectory: Trajectory, layout: Layout | None, trace: TextIO, *,
+        keyframe: KeyframeTopometricSlam | None = None,
+    ) -> None:
         self.oracle = oracle
+        self.keyframe_drives = keyframe is not None
         self.trajectory = trajectory
         self.trace = trace
         scene = trajectory.scene
-        self.keyframe = _TimedKeyframeSlam(footprint_radius=scene.action_seconds(scene.radius))
+        self.keyframe = keyframe or _TimedKeyframeSlam(footprint_radius=scene.action_seconds(scene.radius))
+        self.reference_kind = "handicapped" if isinstance(oracle, HandicappedOracleSlam) else "oracle"
         self.mapper = MapPipeline(self.keyframe.grid, MapPose(0, 0, 0), view=g.GridView(scene.horizontal_fov, 0, VIEW_RANGE),
                                   full_speed=1.0, radius=self.keyframe.radius,
                                   turn_radius=scene.action_seconds(scene.turn_radius))
         self.config = MissionConfig()
         self.z = NormalDist().inv_cdf(1 - self.config.eps_explore)
         self.truth_grid = geometry.floor_grid(scene)
-        colliders = geometry.rasterize(scene, self.truth_grid, colliding_only=True)
-        standable = ~g.within_radius(colliders, scene.radius) & geometry.inside_edges(self.truth_grid, scene.radius)
-        self.truth_reachable = np.isfinite(g.wavefront(standable, self.truth_grid.cell(trajectory.origin.x, trajectory.origin.z)))
+        self.truth_reachable = geometry.reachable_floor(scene, self.truth_grid, trajectory.origin)
         self.doors = self._door_samples(layout)
         self.first_seen = {}
         self.first_standable = {}
@@ -87,10 +91,12 @@ class ReplaySlam:
         keyframe_contract = compose_spatial_contract(slam=shadow, **common)
         state = ReplayState(oracle, keyframe)
         self._record(inputs, state, oracle_contract, keyframe_contract)
-        return state, reference
+        return state, shadow if self.keyframe_drives else reference
 
     def belief_raster(self, state: ReplayState) -> g.BeliefRaster:
         """Render the belief that actually drove the trial."""
+        if self.keyframe_drives:
+            return self.keyframe.belief_raster(state.keyframe)
         return self.oracle.belief_raster(state.oracle)
 
     def _record(self, inputs, state: ReplayState, oracle: SpatialContract, keyframe: SpatialContract) -> None:
@@ -101,7 +107,7 @@ class ReplaySlam:
             self.provenance[name].update(counts)
         self.deltas.extend((row["delta_tau"], row["delta_lower"]) for row in comparison)
         standable, reach = self._keyframe_footprint(state.keyframe)
-        doors = self._record_doors(tick, state.oracle.mapping.observed, standable, self._oracle_footprint(state.oracle))
+        doors = self._record_doors(tick, self._oracle_observed(state.oracle), standable, self._oracle_footprint(state.oracle))
         oracle_frontiers = self._frontiers(oracle, self.oracle.grid, None)
         keyframe_frontiers = self._frontiers(keyframe, self.keyframe.grid, reach)
         for prefix, counts in (("oracle", oracle_frontiers), ("keyframe", keyframe_frontiers)):
@@ -113,6 +119,9 @@ class ReplaySlam:
         self.trace.write(json.dumps(
             {"decision": tick, "timestamp_ms": inputs.timestamp_ms,
              "true_pose": self.trajectory.relative(self.trajectory.latest.pose), "estimated_pose": asdict(state.keyframe.pose),
+             "driver": self.driver, "reference": self.reference_kind,
+             "origin_fixes": {kind: None if contract.origin_fix is None else asdict(contract.origin_fix)
+                              for kind, contract in (("oracle", oracle), ("keyframe", keyframe))},
              "applied_controls": [asdict(app) for app in inputs.controls or ()], "envelope": comparison,
              "provenance": summary, "oracle_frontiers": oracle_frontiers, "keyframe_frontiers": keyframe_frontiers,
              "doorways": doors, "target": {"oracle": a, "keyframe": b, "same_view": same}},
@@ -130,9 +139,18 @@ class ReplaySlam:
         )
         return search.standable, search.distance
 
-    def _oracle_footprint(self, state: SlamState) -> np.ndarray:
-        supported = state.mapping.observed.copy()
-        supported[(supported == g.UNKNOWN) & state.mapping.footprint_clear] = g.FREE
+    @property
+    def driver(self) -> str:
+        return "keyframe" if self.keyframe_drives else self.reference_kind
+
+    @staticmethod
+    def _oracle_observed(state: SlamState | HandicappedState) -> np.ndarray:
+        return state.observed if isinstance(state, HandicappedState) else state.mapping.observed
+
+    def _oracle_footprint(self, state: SlamState | HandicappedState) -> np.ndarray:
+        supported = self._oracle_observed(state).copy()
+        footprint = state.footprint_clear if isinstance(state, HandicappedState) else state.mapping.footprint_clear
+        supported[(supported == g.UNKNOWN) & footprint] = g.FREE
         standable, _ = self.oracle.mapping._footprint(supported)
         return standable
 
@@ -160,17 +178,12 @@ class ReplaySlam:
     def _door_samples(self, layout: Layout | None) -> dict:
         scene, origin = self.trajectory.scene, self.trajectory.origin
         doors = {}
-        for door in () if layout is None else layout.doorways:
-            a, b = door.segment
-            length = math.dist(a, b)
-            pitch = min(self.oracle.grid.resolution, self.keyframe.grid.resolution * scene.full_speed) / 2
-            points = np.linspace(a, b, 1 + math.ceil(length / pitch))
-            i, j, inside = self.truth_grid.cells(*points.T)
-            points = points[inside & self.truth_reachable[i, j]]
+        pitch = min(self.oracle.grid.resolution, self.keyframe.grid.resolution * scene.full_speed) / 2
+        for name, points in doorway_points(layout, self.truth_grid, self.truth_reachable, pitch).items():
             ox, oz, _ = self.oracle.grid.cells(*points.T)
             local = np.array([relative_pose(origin, SimPose(0, x, z, 0), scene.full_speed)[:2] for x, z in points])
             i, j, inside = self.keyframe.grid.cells(*local.reshape(-1, 2).T)
-            doors[" / ".join(door.areas)] = ((ox, oz), (i[inside], j[inside]))
+            doors[name] = ((ox, oz), (i[inside], j[inside]))
         return doors
 
     def _record_doors(self, tick: int, observed: np.ndarray, standable: np.ndarray, oracle_standable: np.ndarray) -> dict:
@@ -197,14 +210,26 @@ class ReplaySlam:
                                "mean_absolute_delta": float(np.abs(values).mean()),
                                "p95_absolute_delta": float(np.quantile(np.abs(values), 0.95)),
                                "shorter_fraction": float((values < 0).mean())}
-        timing = np.asarray(self.keyframe.polar_ms)
+        timing = np.asarray(getattr(self.keyframe, "polar_ms", ()))
         polar_ms = {"median": float(np.median(timing)), "p95": float(np.quantile(timing, 0.95)),
                     "max": float(timing.max())} if timing.size else {}
-        return {"polar_envelope_ms": polar_ms, "counts": dict(self.counts), "explore_z": self.z, "envelope": envelope,
+        return {"driver": self.driver, "reference": self.reference_kind, "polar_envelope_ms": polar_ms,
+                "counts": dict(self.counts), "explore_z": self.z, "envelope": envelope,
                 "provenance": {key: dict(value) for key, value in self.provenance.items()},
                 "doorways": {name: {"first_seen": self.first_seen.get(name),
                                     "keyframe_first_standable": self.first_standable.get(name),
                                     "oracle_first_standable": self.oracle_first_standable.get(name)} for name in self.doors}}
+
+
+def doorway_points(layout: Layout | None, grid: g.FloorGrid, reachable: np.ndarray, pitch: float) -> dict[str, np.ndarray]:
+    """Sample the truth-reachable part of every annotated opening."""
+    doors = {}
+    for door in () if layout is None else layout.doorways:
+        a, b = door.segment
+        points = np.linspace(a, b, 1 + math.ceil(math.dist(a, b) / pitch))
+        i, j, inside = grid.cells(*points.T)
+        doors[" / ".join(door.areas)] = points[inside & reachable[i, j]]
+    return doors
 
 
 def compare_envelopes(oracle: ClearanceEnvelope, keyframe: ClearanceEnvelope, z: float) -> list[dict]:
@@ -212,13 +237,17 @@ def compare_envelopes(oracle: ClearanceEnvelope, keyframe: ClearanceEnvelope, z:
     if not oracle.bearings or not keyframe.bearings:
         return []
     rows = []
-    for angle, tau, sigma, source in zip(oracle.bearings, oracle.tau, oracle.sigma, oracle.provenance, strict=True):
+    for index, (angle, tau, sigma, source) in enumerate(
+        zip(oracle.bearings, oracle.tau, oracle.sigma, oracle.provenance, strict=True)
+    ):
         i = min(range(len(keyframe.bearings)), key=lambda k: abs(math.remainder(angle - keyframe.bearings[k], math.tau)))
         other_tau = keyframe.tau[i]
         lower, other_lower = tau - z * sigma, other_tau - z * keyframe.sigma[i]
         rows.append({"bearing": angle, "keyframe_bearing": keyframe.bearings[i], "oracle_tau": tau,
                      "keyframe_tau": other_tau, "oracle_lower": lower, "keyframe_lower": other_lower,
                      "delta_tau": other_tau - tau, "delta_lower": other_lower - lower,
+                     "oracle_zero_parallax": bool(oracle.zero_parallax and oracle.zero_parallax[index]),
+                     "keyframe_zero_parallax": bool(keyframe.zero_parallax and keyframe.zero_parallax[i]),
                      "oracle_source": source, "keyframe_source": keyframe.provenance[i]})
     return rows
 

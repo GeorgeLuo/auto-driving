@@ -46,6 +46,31 @@ class ViewTests(unittest.TestCase):
             self.assertIn(json.dumps(_walls("fork-two-rooms", 500), separators=(",", ":")), panel)
             self.assertNotIn(json.dumps(_walls("fork-two-rooms"), separators=(",", ":")), panel)
 
+    def test_page_styles_every_recorded_frontier_status(self):
+        statuses = ["open", "unresolved", "unreachable"]
+        with tempfile.TemporaryDirectory() as folder:
+            trial = Path(folder) / "recorded" / "C2"
+            trial.mkdir(parents=True)
+            (trial / "summary.json").write_text(json.dumps({
+                "trial": "C2", "map": "fork-two-rooms", "seed": None, "slam": "keyframe",
+                "spec": {"passed": False, "decisions": 1, "failed_checks": ["coverage"]},
+            }), encoding="utf-8")
+            (trial / "timeline.jsonl").write_text(json.dumps({
+                "decision": 1, "true_pose": [0.0, 0.0, 0.0], "origin_fix": None,
+                "grid": {"columns": 1.0, "rows": 1.0, "resolution": 0.5}, "grid_diffs": [],
+                "frontiers": [{"frontier_id": f"frontier-{index}", "x": 0.1 * index, "z": 0.0, "status": status}
+                              for index, status in enumerate(statuses)],
+                "envelope": {"bearings": [], "tau": [], "provenance": []},
+            }) + "\n", encoding="utf-8")
+            out = Path(folder) / "view"
+            render({"pure": [], "handicapped": [], "keyframe": [Path(folder) / "recorded"]}, out)
+            page = (out / "index.html").read_text(encoding="utf-8")
+            panel = (out / "keyframe" / "C2.js").read_text(encoding="utf-8")
+            payload = json.loads(panel.splitlines()[-1].split(" = ", 1)[1].removesuffix(";"))
+            styled = json.loads(page.split("const FRONTIER_COLOR = ", 1)[1].split(";\n", 1)[0])
+            self.assertEqual([item["status"] for item in payload["frames"][0]["frontiers"]], statuses)
+            self.assertEqual(sorted(styled), sorted(statuses))
+
     def test_walls_use_place_zero(self):
         scene, origin = _scene("fork-two-rooms")
         box = scene.boxes[0]

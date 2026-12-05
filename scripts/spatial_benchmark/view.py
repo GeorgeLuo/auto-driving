@@ -16,6 +16,10 @@ from scripts.spatial_benchmark.simulator import SimPose
 from scripts.spatial_benchmark.truth import Scene, relative_pose
 
 SYSTEMS = {"pure": "oracle", "handicapped": "handicapped", "keyframe": "keyframe"}
+# Stroke colour for each frontier status the mapper publishes. Only open
+# frontiers can be chosen; the others stay in the map in their own colour.
+FRONTIER_COLOR = {"open": "#a3e635", "unresolved": "#e879f9", "unreachable": "#94a3b8"}
+FRONTIER_TARGET = "#22d3ee"
 
 
 def render(recordings: dict[str, list[Path]], out: Path) -> None:
@@ -143,6 +147,10 @@ def _radius(map_name: str) -> float:
 
 def _page(trials: dict[str, list[str]]) -> str:
     options = "\n".join(f'<option value="{trial}">{trial}</option>' for trial in trials)
+    legend = " ".join(
+        [f'<span style="color:{FRONTIER_TARGET}">&#9673; target</span>']
+        + [f'<span style="color:{color}">&#9675; {status}</span>' for status, color in FRONTIER_COLOR.items()]
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -166,10 +174,11 @@ def _page(trials: dict[str, list[str]]) -> str:
   .row {{ display: flex; gap: 8px; align-items: center; margin-top: 8px; }}
   input[type=range] {{ flex: 1; }}
   .tick {{ font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: #93a1b5; min-width: 7em; text-align: right; }}
+  .legend {{ display: flex; gap: 12px; font-size: 12px; color: #93a1b5; }}
 </style>
 </head>
 <body>
-<header><h1>Spec rubric</h1><select id="trial">{options}</select></header>
+<header><h1>Spec rubric</h1><select id="trial">{options}</select><span class="legend">Frontiers: {legend}</span></header>
 <main>
   <section data-system="pure"><h2>Pure oracle</h2><div class="grade"></div><canvas width="640" height="480"></canvas><div class="row"><input type="range"><span class="tick"></span></div></section>
   <section data-system="handicapped"><h2>Handicapped oracle</h2><div class="grade"></div><canvas width="640" height="480"></canvas><div class="row"><input type="range"><span class="tick"></span></div></section>
@@ -177,6 +186,7 @@ def _page(trials: dict[str, list[str]]) -> str:
 </main>
 <script>
 const TRIAL_PANELS = {json.dumps(trials)};
+const FRONTIER_COLOR = {json.dumps(FRONTIER_COLOR)};
 const COLOR = {{
   {FREE}: [22, 101, 52, 235],
   {PRIOR}: [217, 119, 6, 240],
@@ -286,11 +296,11 @@ function draw(panel) {{
     ctx.stroke(); ctx.setLineDash([]);
   }}
   for (const frontier of frame.frontiers) {{
-    if (frontier.status !== "open") continue;
+    const color = FRONTIER_COLOR[frontier.status] || FRONTIER_COLOR.unreachable;
     const [fx, fy] = project(canvas, cam, frontier.x, frontier.z);
     const chosen = frontier.id === frame.target;
-    ctx.strokeStyle = chosen ? "#22d3ee" : "#a3e635";
-    ctx.lineWidth = chosen ? 2.2 : 1.3;
+    ctx.strokeStyle = chosen ? "{FRONTIER_TARGET}" : color;
+    ctx.lineWidth = chosen ? 2.2 : 1.6;
     ctx.beginPath(); ctx.arc(fx, fy, chosen ? 6 : 4, 0, Math.PI * 2); ctx.stroke();
   }}
   const envelope = frame.envelope;

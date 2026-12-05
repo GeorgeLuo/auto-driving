@@ -12,6 +12,8 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     GridView,
     OCCUPIED,
     UNKNOWN,
+    visible_cells,
+    visible_floor_trace,
     wavefront,
     within_radius,
 )
@@ -67,6 +69,14 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(distance[2, 2], 0.75)
         self.assertTrue(np.isinf(distance[6]).all())
         self.assertTrue(np.isinf(wavefront(free, (5, 0))).all())
+
+    def test_default_floor_trace_preserves_visible_cell_sampling(self):
+        view = GridView(pi / 2, 0.22, 3.0)
+        for x, z, heading in ((0.0, 0.0, 0.2), (0.6, 0.75, -0.4)):
+            with self.subTest(x=x, z=z, heading=heading):
+                floor, _ = visible_cells(self.grid, self.wall, view, x=x, z=z, heading=heading)
+                seen, _, _ = visible_floor_trace(self.grid, self.wall, view, x=x, z=z, heading=heading)
+                np.testing.assert_array_equal(seen, np.flatnonzero(floor))
 
     def test_frontier_matching_and_facing_scale_with_full_speed(self):
         metres = self.pipeline

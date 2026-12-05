@@ -162,10 +162,13 @@ class GridView:
     horizontal_fov: float
     near: float
     far: float
+    rays_per_degree: float = 2.0
+    range_step_cells: float = 0.5
+    facing_step: float | None = None
 
     def bearings(self) -> np.ndarray:
         half = self.horizontal_fov / 2
-        return np.linspace(-half, half, max(2, math.ceil(math.degrees(self.horizontal_fov) * 2)))
+        return np.linspace(-half, half, max(2, math.ceil(math.degrees(self.horizontal_fov) * self.rays_per_degree)))
 
 
 def visible_cells(
@@ -215,10 +218,8 @@ def visible_floor_trace(
     grid: FloorGrid, occluders: np.ndarray, view: GridView, *, x: float, z: float, heading: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return unique flat indices of visible floor cells, near-blind cells, and hit occluders."""
-    half = view.horizontal_fov / 2
-    bearings = np.linspace(-half, half, max(2, math.ceil(math.degrees(view.horizontal_fov) / 2)))
-    samples = np.arange(0.0, view.far + 1e-9, grid.resolution)
-    headings = heading - bearings
+    samples = np.arange(0.0, view.far + 1e-9, grid.resolution * view.range_step_cells)
+    headings = heading - view.bearings()
     i, j, inside = grid.cells(x + np.cos(headings)[:, None] * samples[None, :],
                               z + np.sin(headings)[:, None] * samples[None, :])
     first = first_stop(occluders, (i, j, inside))

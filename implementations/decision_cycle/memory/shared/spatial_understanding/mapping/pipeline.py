@@ -265,9 +265,8 @@ class MapPipeline:
         if state.portals:
             xs = [state.places[name].x for pair in state.portals for name in pair]
             zs = [state.places[name].z for pair in state.portals for name in pair]
-            pad = 1.0 * self.full_speed
-            lo = self.grid.cell(min(xs) - pad, min(zs) - pad)
-            hi = self.grid.cell(max(xs) + pad, max(zs) + pad)
+            lo = self.grid.cell(min(xs) - self.full_speed, min(zs) - self.full_speed)
+            hi = self.grid.cell(max(xs) + self.full_speed, max(zs) + self.full_speed)
             sub_space = cv2.distanceTransform(
                 (state.observed[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1] != g.OCCUPIED).astype(np.uint8), cv2.DIST_L2, 5,
             )
@@ -511,7 +510,8 @@ class MapPipeline:
 
     def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float) -> float:
         """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles."""
-        key = (point, round(facing / 0.05) * 0.05)
+        step = self.view.facing_step
+        key = point, facing if step is None else round(facing / step) * step
         entry = state.view_rays.get(key)
         if entry is None:
             px, pz = self.grid.centre(*point)
@@ -720,6 +720,9 @@ class MapPipeline:
 
 def _same_view(a: g.GridView, b: g.GridView) -> bool:
     return (a.far == b.far
+            and a.rays_per_degree == b.rays_per_degree
+            and a.range_step_cells == b.range_step_cells
+            and a.facing_step == b.facing_step
             and abs(a.horizontal_fov - b.horizontal_fov) <= 1e-4
             and abs(a.near - b.near) <= 1e-4)
 

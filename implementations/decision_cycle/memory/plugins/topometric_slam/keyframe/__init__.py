@@ -225,9 +225,9 @@ class KeyframeTopometricSlam:
 
     @staticmethod
     def _view(columns: Columns | None) -> g.GridView:
-        if columns is None:
-            return g.GridView(math.pi / 2, VIEW_RANGE, VIEW_RANGE)
-        return g.GridView(float(np.ptp(columns.bearings)), float(columns.near.min()), VIEW_RANGE)
+        fov = math.pi / 2 if columns is None else float(np.ptp(columns.bearings))
+        near = VIEW_RANGE if columns is None else float(columns.near.min())
+        return g.GridView(fov, near, VIEW_RANGE, rays_per_degree=0.5, range_step_cells=1.0, facing_step=0.05)
 
     @staticmethod
     def _register(

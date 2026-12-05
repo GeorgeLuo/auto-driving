@@ -91,6 +91,7 @@ class MapHistory:
     blacklist: dict[str, int] = field(default_factory=dict)
     handled_episodes: set[str] = field(default_factory=set)
     last_abandonment: int = -1
+    view_cache: tuple[g.GridView, np.ndarray, dict[tuple[tuple[int, int], float], tuple[np.ndarray, np.ndarray, np.ndarray]]] | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -99,7 +100,7 @@ class MapState(MapHistory):
 
     observed: np.ndarray
     footprint_clear: np.ndarray
-    view_rays: dict[tuple[tuple[int, int], float], np.ndarray] = field(default_factory=dict)
+    view_rays: dict[tuple[tuple[int, int], float], tuple[np.ndarray, np.ndarray, np.ndarray]] = field(default_factory=dict)
 
     def history(self) -> MapHistory:
         """Discard raster and sight caches once a raw-ray caller has used the result."""
@@ -211,20 +212,40 @@ class MapPipeline:
         if rays.prior_free is not None:
             observed[rays.prior_free] = g.FREE
             unverified_floor = rays.prior_free & ~(rays.free | rays.footprint_clear)
-        observed[rays.verified | np.isfinite(rays.prior_sigma)] = g.OCCUPIED
+        occupied = rays.verified | np.isfinite(rays.prior_sigma)
+        observed[occupied] = g.OCCUPIED
         metadata = {item.name: getattr(history, item.name) for item in fields(MapHistory)}
-        state = MapState(observed, rays.footprint_clear, **metadata).working_copy()
+        view_rays: dict[tuple[tuple[int, int], float], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        if isinstance(history, MapState) and np.array_equal(history.observed == g.OCCUPIED, occupied):
+            view_rays = history.view_rays
+        elif history.view_cache is not None and _same_view(history.view_cache[0], self.view):
+            prev_occ = history.view_cache[1]
+            if np.array_equal(prev_occ, occupied):
+                view_rays = history.view_cache[2]
+            else:
+                added_flat = (occupied & ~prev_occ).ravel()
+                removed_flat = (prev_occ & ~occupied).ravel()
+                has_added = bool(added_flat.any())
+                has_removed = bool(removed_flat.any())
+                view_rays = {
+                    k: entry for k, entry in history.view_cache[2].items()
+                    if (not has_added or (not added_flat[entry[0]].any() and not added_flat[entry[1]].any()))
+                    and (not has_removed or not removed_flat[entry[2]].any())
+                }
+        state = MapState(observed, rays.footprint_clear, **metadata, view_rays=view_rays).working_copy()
         if rays.places is not None:
             state = replace(state, places=rays.places, portals=rays.portals, current=rays.current)
-        elif isinstance(history, MapState) and np.array_equal(history.observed == g.OCCUPIED, observed == g.OCCUPIED):
-            state = replace(state, view_rays=history.view_rays.copy())
         state, estimate = self._derive(state, pose, inputs, rays=rays, unverified_floor=unverified_floor, graph_only=graph_only)
         if rays.places is None:
             return state, estimate
         # Approach counters for retired identities can no longer affect the graph.
         active = {item[0] for item in state.frontiers}
-        return replace(state.history(), failed={key: value for key, value in state.failed.items() if key in active},
-                       blacklist={key: value for key, value in state.blacklist.items() if key in active}), estimate
+        return replace(
+            state.history(),
+            failed={key: value for key, value in state.failed.items() if key in active},
+            blacklist={key: value for key, value in state.blacklist.items() if key in active},
+            view_cache=(self.view, occupied, state.view_rays),
+        ), estimate
 
     def _derive(
         self, state: MapState, pose: MapPose, inputs: UnderstandingInputs, *, rays: RayMap | None = None,
@@ -241,7 +262,18 @@ class MapPipeline:
             state = self._anchor_places(state, pose, search.standable)
         else:
             state.surveys[state.current] = self._survey(state, state.current)
-        space = cv2.distanceTransform((state.observed != g.OCCUPIED).astype(np.uint8), cv2.DIST_L2, 5)
+        if state.portals:
+            xs = [state.places[name].x for pair in state.portals for name in pair]
+            zs = [state.places[name].z for pair in state.portals for name in pair]
+            lo = self.grid.cell(min(xs) - self.full_speed, min(zs) - self.full_speed)
+            hi = self.grid.cell(max(xs) + self.full_speed, max(zs) + self.full_speed)
+            sub_space = cv2.distanceTransform(
+                (state.observed[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1] != g.OCCUPIED).astype(np.uint8), cv2.DIST_L2, 5,
+            )
+            space = np.zeros(self.grid.shape, np.float32)
+            space[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1] = sub_space
+        else:
+            space = np.empty(0, np.float32)
         state, frontiers = self._frontiers(state, maybe, pose, search)
         graph = PlaceGraph(
             places=tuple(self._place(state, place_id) for place_id in state.places),
@@ -268,10 +300,15 @@ class MapPipeline:
     def _frontier_search(
         self, observed: np.ndarray, pose: MapPose, *, traversed: np.ndarray | None, moat: np.ndarray | None,
     ) -> tuple[_FrontierSearch, np.ndarray]:
-        base, maybe = self._footprint(observed, wall_moat=moat)
-        standable = base
-        if traversed is not None:
-            standable, maybe = self._footprint(observed, traversed, wall_moat=moat)
+        blocked = g.within_radius(observed == g.OCCUPIED, self.obstacle_radius, self.grid.resolution)
+        unknown = g.within_radius(observed == g.UNKNOWN, self.radius, self.grid.resolution)
+        base = ~blocked & ~unknown
+        known = ~unknown if traversed is None else (~unknown | traversed)
+        frontier_unknown = unknown if moat is None else g.within_radius(
+            (observed == g.UNKNOWN) & ~moat, self.radius, self.grid.resolution,
+        )
+        standable = ~blocked & known
+        maybe = ~blocked & frontier_unknown & ~known
         distance = g.wavefront(standable, self._seed(base, pose), self.grid.resolution)
         isolated = traversed if not np.isfinite(distance[base]).any() else None
         return _FrontierSearch(standable, observed == g.UNKNOWN, distance, isolated), maybe
@@ -331,14 +368,19 @@ class MapPipeline:
 
     def _survey(self, state: MapState, place_id: str) -> tuple[float, ...]:
         place = state.places[place_id]
+        radius = SURVEY_RADIUS * self.full_speed
+        pad = 2 * self.grid.resolution
+        lo = self.grid.cell(place.x - radius - pad, place.z - radius - pad)
+        hi = self.grid.cell(place.x + radius + pad, place.z + radius + pad)
         xs, zs = self.centres
-        dx, dz = xs - place.x, zs - place.z
-        within = np.hypot(dx, dz) <= SURVEY_RADIUS * self.full_speed
-        bearing = np.mod(place.heading - np.arctan2(dz, dx), math.tau)  # counterclockwise from the place's heading
+        dx = xs[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1] - place.x
+        dz = zs[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1] - place.z
+        within = np.hypot(dx, dz) <= radius
+        bearing = np.mod(place.heading - np.arctan2(dz[within], dx[within]), math.tau)  # counterclockwise from the place's heading
         sector = np.minimum((bearing / math.tau * SURVEY_SECTORS).astype(int), SURVEY_SECTORS - 1)
-        seen = state.observed != g.UNKNOWN
-        totals = np.bincount(sector[within], minlength=SURVEY_SECTORS)
-        known = np.bincount(sector[within & seen], minlength=SURVEY_SECTORS)
+        seen = (state.observed[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1] != g.UNKNOWN)[within]
+        totals = np.bincount(sector, minlength=SURVEY_SECTORS)
+        known = np.bincount(sector[seen], minlength=SURVEY_SECTORS)
         return tuple(float(k / t) if t else 1.0 for k, t in zip(known, totals, strict=True))
 
     def _place(self, state: MapState, place_id: str) -> Place:
@@ -373,6 +415,10 @@ class MapPipeline:
         frontiers = []
         unmatched = list(state.frontiers)
         minimum = MIN_FRONTIER_CELLS if search.traversed_centres is None else 1
+        standable_places = [
+            (name, place) for name, place in state.places.items()
+            if search.standable[self.grid.cell(place.x, place.z)]
+        ]
         for cells in g.clusters(edge, min_cells=minimum):
             if len(cells) < MIN_FRONTIER_CELLS and not search.traversed_centres[tuple(cells.T)].any():
                 continue
@@ -380,7 +426,7 @@ class MapPipeline:
             wx, wz = self.grid.centre(*cell)
             state, frontier_id = self._identity(state, unmatched, wx, wz)
             found.append((frontier_id, wx, wz))
-            viewpoint = self._viewpoint(state, cell, cells, pose, search=search)
+            viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places)
             frontiers.append(self._frontier(state, pose, frontier_id, viewpoint, cell=cell, distance=search.distance))
         return replace(state, frontiers=found), tuple(frontiers)
 
@@ -424,24 +470,27 @@ class MapPipeline:
 
     def _viewpoint(
         self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, *, search: _FrontierSearch,
+        standable_places: list[tuple[str, MapPose]] | None = None,
     ) -> _Viewpoint:
         """Choose a view of the edge that pays for its approach with new information."""
         best = _Viewpoint(middle, state.current, self._facing(search.unknown, middle, pose), 0.0)
         best_score = -1.0
+        place_items = list(state.places.items()) if standable_places is None else standable_places
         for point, facing in self._viewpoint_candidates(middle, cells, pose, search.unknown):
             if not np.isfinite(search.distance[point]):
-                continue
-            px, pz = self.grid.centre(*point)
-            places = sorted(state.places.items(), key=lambda entry: math.hypot(entry[1].x - px, entry[1].z - pz))
-            anchor = next((name for name, place in places
-                           if g.segment_clear(search.standable, self.grid, (place.x, place.z), (px, pz))), None)
-            if anchor is None:
                 continue
             gain = self._view_gain(state, search.unknown, point, facing)
             turn = self.turn_radius * abs(_wrap(facing - pose.heading))
             score = gain / (self.turn_radius + float(search.distance[point]) + turn)
-            if score > best_score:
-                best_score, best = score, _Viewpoint(point, anchor, facing, gain)
+            if score <= best_score:
+                continue
+            px, pz = self.grid.centre(*point)
+            places = sorted(place_items, key=lambda entry: math.hypot(entry[1].x - px, entry[1].z - pz))
+            anchor = next((name for name, place in places
+                           if g.segment_clear(search.standable, self.grid, (place.x, place.z), (px, pz))), None)
+            if anchor is None:
+                continue
+            best_score, best = score, _Viewpoint(point, anchor, facing, gain)
         return best
 
     def _viewpoint_candidates(self, middle: tuple[int, int], cells: np.ndarray, pose: MapPose,
@@ -461,16 +510,16 @@ class MapPipeline:
 
     def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float) -> float:
         """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles."""
-        key = point, facing
-        rays = state.view_rays.get(key)
-        if rays is None:
+        step = self.view.facing_step
+        key = point, facing if step is None else round(facing / step) * step
+        entry = state.view_rays.get(key)
+        if entry is None:
             px, pz = self.grid.centre(*point)
-            floor, _ = g.visible_cells(self.grid, state.observed == g.OCCUPIED, self.view, x=px, z=pz, heading=facing)
-            rays = np.flatnonzero(floor)
+            entry = g.visible_floor_trace(self.grid, state.observed == g.OCCUPIED, self.view, x=px, z=pz, heading=facing)
             if len(state.view_rays) >= VIEW_CACHE_SIZE:
                 del state.view_rays[next(iter(state.view_rays))]
-            state.view_rays[key] = rays
-        return NATS_PER_CELL * int(unknown.ravel()[rays].sum())
+            state.view_rays[key] = entry
+        return NATS_PER_CELL * int(unknown.ravel()[entry[0]].sum())
 
     def _count_failed_approaches(self, state: MapState, inputs: UnderstandingInputs) -> MapState:
         """Count each mission abandonment and recovery escalation once against its frontier."""
@@ -667,6 +716,15 @@ class MapPipeline:
     def _near(self, pose: MapPose, radius: float) -> np.ndarray:
         xs, zs = self.centres
         return np.hypot(xs - pose.x, zs - pose.z) <= radius
+
+
+def _same_view(a: g.GridView, b: g.GridView) -> bool:
+    return (a.far == b.far
+            and a.rays_per_degree == b.rays_per_degree
+            and a.range_step_cells == b.range_step_cells
+            and a.facing_step == b.facing_step
+            and abs(a.horizontal_fov - b.horizontal_fov) <= 1e-4
+            and abs(a.near - b.near) <= 1e-4)
 
 
 def _edge_middle(cells: np.ndarray, distance: np.ndarray) -> tuple[int, int]:

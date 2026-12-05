@@ -65,3 +65,8 @@ class RiskFilterTests(unittest.TestCase):
                 else:
                     self.assertEqual((plan.status, plan.command.throttle, verdict.status),
                                      ("selected", 0.0, "feasible"))
+
+    def test_open_floor_throttle_is_not_capped_by_short_query_horizon(self):
+        plan, verdict = self.plan(contract(envelope=envelope(2.0)), mission(), 0.85)
+        self.assertEqual((plan.status, verdict.status), ("selected", "feasible"))
+        self.assertAlmostEqual(plan.command.throttle, 0.85)

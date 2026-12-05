@@ -135,12 +135,12 @@ class NativeFloorEvidenceTests(unittest.TestCase):
         retained, _, footprint = envelope._scan_window(state.pose, state.places, VIEW_RANGE, radius)
 
         def support(items):
+            # Only the views decide here: nothing is remembered from the map.
             views = envelope._views(items, state.height, state.optics, VIEW_RANGE, state.prior_scale)
-            verified, imaged = envelope._floor_mask(point, footprint, views, views, radius)
+            forgotten = (np.zeros(len(point), bool), np.zeros(len(point), bool))
+            verified, imaged = envelope._floor_mask(point, footprint, views, views, radius, remembered=forgotten)
             return verified.item(), imaged.item()
 
-        previous = envelope._visible_scans(scans, radius=0.20)  # former fixed translation tolerance
-        self.assertEqual(support(previous), (False, False))
         self.assertEqual(support(retained), (False, True))
         self.assertEqual(support(scans), (False, True))
 

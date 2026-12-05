@@ -211,3 +211,9 @@ class MissionTests(unittest.TestCase):
                     after_handoff = self.decide(5, seam)
                     self.assertEqual(after_handoff.active_plugin, "frontier_explorer")
                     self.assertIsNone(after_handoff.abandoned)
+
+    def test_dock_exits_to_home_when_graph_fix_exceeds_fix_max_age(self):
+        self.plugin = MissionFsm(fix_max_age=2)
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        stale_graph = replace(fix(0.3), source="graph", age=3)
+        self.assertEqual(self.decide(1, contract(origin_fix=stale_graph)).phase, "home")

@@ -12,14 +12,18 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe impo
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import FLAT, PRIOR, VERIFIED
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
-    EVIDENCE_SCALE, FLOOR, FLOOR_RAY, RAY, SCALE, Keyframe, Scan, _FloorBounds,
+    EVIDENCE_SCALE, FLOOR, FLOOR_RAY, RAY, SCALE, Keyframe, MappedFloor, Scan, _FloorBounds, project,
 )
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FloorGrid
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import Optics
 
 HEIGHT, FAR, RADIUS = 0.2, 3.0, 0.08
 OPTICS = Optics(300, 0, 0.2, 0, (0.0,) * 16, 3)
 IMAGE_SIZE = (640, 480)
 FORWARD = envelope.ENVELOPE_BEARINGS // 2
+GRID = FloorGrid(12.0, 12.0)
+# A map with nothing fused, so each test sees only the floor its scans show.
+UNMAPPED = MappedFloor(GRID, project(GRID, (), height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS))
 
 
 def _view(
@@ -47,7 +51,7 @@ def _place(*scans: Scan) -> Keyframe:
 
 def _build(*scans: Scan, height: float = HEIGHT, optics: Optics = OPTICS):
     return envelope.build_polar_envelope(
-        Pose(), (_place(*scans),), height=height, optics=optics, far=FAR, radius=RADIUS, scale=1, tick=1,
+        Pose(), (_place(*scans),), height=height, optics=optics, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, tick=1,
     )
 
 
@@ -86,7 +90,7 @@ class PolarEnvelopeTests(unittest.TestCase):
         self.assertTrue(any(need.bearing == 0 and need.excitation == "rotational_sweep" for need in needs))
         presence = envelope.polar_floor_mask(
             np.array(((0.11, 0), (0.39, 0), (0.60, 0))), (_place(scan),),
-            height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1,
+            height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, pose=Pose(),
         )
         np.testing.assert_array_equal(presence[0], [False, False, False])
         np.testing.assert_array_equal(presence[1], [False, True, False])
@@ -117,7 +121,7 @@ class PolarEnvelopeTests(unittest.TestCase):
                        for i in range(20))
         with patch.object(envelope, "endpoints", wraps=envelope.endpoints) as project:
             result, _ = envelope.build_polar_envelope(
-                Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, tick=200,
+                Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, tick=200,
             )
         self.assertEqual(project.call_count, 1)
         self.assertEqual(len(result.tau), envelope.ENVELOPE_BEARINGS)
@@ -179,7 +183,7 @@ class PolarEnvelopeTests(unittest.TestCase):
             with self.subTest(expected=expected, prior_views=len(scans) - 1):
                 verified, imaged = envelope.polar_floor_mask(
                     point, (_place(*scans),), height=HEIGHT, optics=OPTICS, far=FAR,
-                    radius=RADIUS, scale=1, pose=Pose(),
+                    radius=RADIUS, scale=1, mapped=UNMAPPED, pose=Pose(),
                 )
                 self.assertEqual(imaged.item(), expected)
                 self.assertFalse(verified.item())
@@ -194,9 +198,39 @@ class PolarEnvelopeTests(unittest.TestCase):
         self.assertLessEqual(len(visible), 16)
         self.assertIn(history, [scan for _, scan in visible])
         _, imaged = envelope.polar_floor_mask(
-            np.array(((0.1, 0.0),)), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, pose=Pose(),
+            np.array(((0.1, 0.0),)), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, pose=Pose(),
         )
         self.assertTrue(imaged[0])
+
+    def test_wall_gap_bridges_against_a_wall_whose_floor_is_known(self):
+        # Beside a wall, unknown floor next to the path stops travel at once (unknown 0),
+        # but the floor up to the wall 0.14 away is known on each bearing.
+        rings, count = envelope._rings(FAR), envelope.ENVELOPE_BEARINGS
+        far = np.full(count, FAR)
+        limits = envelope._ObstacleLimits(far, far, np.full(count, 0.14), np.full(count, 0.01),
+                                          np.zeros(count, bool), np.full(count, envelope.SIGMA))
+        for floor_known, expected in ((rings <= 0.10, FAR), (np.zeros(len(rings), bool), 0.0)):
+            with self.subTest(floor_known=bool(floor_known.any())):
+                known = np.tile(floor_known, (count, 1))
+                floor = envelope._PolarFloor(rings, np.zeros(count), np.zeros_like(known), False, known)
+                unknown = envelope._without_wall_moat(floor, limits, far=FAR, radius=RADIUS, scale=1)
+                np.testing.assert_array_equal(unknown, np.full(count, expected))
+
+    def test_mapped_floor_counts_only_near_the_vehicle(self):
+        # The map saw floor ahead of place-0; the vehicle now faces away from it.
+        history = _view(np.linspace(-0.9, 0.9, 65), 1.0, 0.02, FLOOR, pose=Pose(-0.25, 0, 0))
+        mapped = MappedFloor(GRID, project(GRID, (_place(history),), height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS))
+        facing_away = Pose(0, 0, math.pi)
+        current = _view(np.linspace(-0.9, 0.9, 65), 1.6, 0.01, PRIOR, pose=facing_away, tick=3)
+        points = np.array(((-0.1, 0.0), (0.1, 0.0), (0.4, 0.6), (0.5, 0.0)))
+        np.testing.assert_array_equal(mapped.at(points)[0], [True, True, True, True])
+        for remembered, expected in ((UNMAPPED, [False, False, False, False]), (mapped, [True, True, False, False])):
+            with self.subTest(mapped=remembered is mapped):
+                _, imaged = envelope.polar_floor_mask(
+                    points, (_place(current),), height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1,
+                    mapped=remembered, pose=facing_away,
+                )
+                np.testing.assert_array_equal(imaged, expected)
 
     def test_polar_envelope_uncached_latency_under_budget(self):
         angles = np.linspace(-0.9, 0.9, 65)
@@ -220,7 +254,7 @@ class PolarEnvelopeTests(unittest.TestCase):
             places.append(Keyframe(f"place-{place}", Pose(), (0,) * 9, tuple(group)))
         places = tuple(places)
         envelope.build_polar_envelope(
-            Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, tick=1,
+            Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, tick=1,
         )
         # Use CPU time here so parallel test scheduling does not count as envelope work.
         # The uncached replay reports wall-clock latency.
@@ -228,8 +262,55 @@ class PolarEnvelopeTests(unittest.TestCase):
         for tick in range(2, 7):
             start = time.process_time()
             envelope.build_polar_envelope(
-                Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, tick=tick,
+                Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, tick=tick,
             )
             elapsed_ms.append((time.process_time() - start) * 1000)
         self.assertLess(max(elapsed_ms), 10.0)
         self.assertLess(float(np.median(elapsed_ms)), 5.0)
+
+    def test_coarse_verified_wall_is_attenuated_without_erasing_near_sharp_wall(self):
+        angles = np.linspace(-0.9, 0.9, 65)
+        coarse_verified = _view(angles, 1.30, 0.14, VERIFIED, tick=1)
+        sharp_floor = _view(angles, 2.20, 0.002, FLOOR, pose=Pose(0.25, 0, 0), tick=2)
+        attenuated, _ = _build(coarse_verified, sharp_floor, _path(0.60))
+        self.assertGreater(attenuated.tau[FORWARD], 1.30)
+
+        # A sharper verified wall 0.05 behind a near verified wall must not erase the near wall.
+        near_wall = _view(angles, 0.70, 0.02, VERIFIED, tick=1)
+        far_wall = _view(angles, 0.75, 0.01, VERIFIED, tick=2)
+        preserved, _ = _build(near_wall, far_wall, _path(0.40))
+        self.assertEqual(preserved.provenance[FORWARD], "parallax_verified")
+        self.assertLess(preserved.tau[FORWARD], 0.70)
+
+    def test_visible_scans_preserves_trailing_and_surround_views_with_large_radius(self):
+        angles = np.linspace(-0.9, 0.9, 65)
+        # Trailing scan behind current pose at 0.037 (< 0.12 radius) must survive dedup.
+        trailing = _view(angles, 0.80, 0.01, PRIOR, pose=Pose(-0.037, 0, 0), tick=1)
+        current = _view(angles, 0.80, 0.01, PRIOR, pose=Pose(0.0, 0, 0), tick=2)
+        visible = envelope._visible_scans([(current.pose, current), (trailing.pose, trailing)], radius=0.12)
+        self.assertIn(trailing, [scan for _, scan in visible])
+
+        # Many straight-line scans must not evict an orthogonal heading view from the 16-scan window.
+        side_scan = _view(angles, 0.80, 0.01, PRIOR, pose=Pose(0.05, 0.0, math.pi / 2), tick=1)
+        straight = [
+            (Pose(0.25 * i, 0.0, 0.0), _view(angles, 0.80, 0.01, PRIOR, pose=Pose(0.25 * i, 0.0, 0.0), tick=i + 2))
+            for i in range(25)
+        ]
+        nearby = list(reversed([(side_scan.pose, side_scan), *straight]))
+        window = envelope._visible_scans(nearby, radius=0.02)
+        self.assertEqual(len(window), envelope.MAX_VIS_VIEWS)
+        self.assertIn(side_scan, [scan for _, scan in window])
+
+    def test_small_radius_corridor_is_not_clipped_by_coarse_initial_ring(self):
+        rings = envelope._rings(FAR)
+        self.assertAlmostEqual(float(rings[0]), 0.025)
+        known = np.zeros((envelope.ENVELOPE_BEARINGS, len(rings)), dtype=bool)
+        known[:, 0] = True
+        known[np.abs(envelope.BEARINGS) <= 0.7, :10] = True
+        boundary = envelope._unknown_boundary(known, rings, 0.0207)
+        dirs, rad = np.nonzero(boundary)
+        edge = rings[rad]
+        half_step = 0.5 * np.diff(rings, prepend=0.0)[rad]
+        barrier = envelope.DIRECTIONS[dirs] * np.maximum(0.0207, edge - half_step)[:, None]
+        reach, _ = envelope._travel(barrier, 0.0207, FAR)
+        self.assertGreater(reach[FORWARD], 0.20)

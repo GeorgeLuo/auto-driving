@@ -22,6 +22,7 @@ WAYPOINT_REACHED = 0.15  # action-seconds
 JAMB_DROP = 0.22  # clearance gained when the bearing moves from a jamb into the opening
 DOCK_RADIUS = 0.6  # action-seconds from the origin where homing can start docking
 FIX_MAX_AGE = 2  # decision ticks before docking requires a new origin registration
+DOCK_RADIUS = 0.6  # action-seconds from place 0 where homing transitions to docking
 
 
 def dock_fix(fix: OriginFix | None, max_age: int) -> OriginFix | None:

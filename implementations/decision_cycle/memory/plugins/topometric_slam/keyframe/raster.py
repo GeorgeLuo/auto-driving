@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 
@@ -259,24 +259,95 @@ class Fusion:
                    np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, np.float32),
                    np.zeros(shape, bool), np.zeros(shape, bool))
 
-    def observations(self) -> Observations:
-        """Add weighted source log odds and preserve the winning source's provenance.
+    def _sliced(self, sl: tuple[slice, slice] | None) -> dict[str, np.ndarray]:
+        names = ("prior", "prior_floor", "sigma", "parallax", "weight",
+                 "traversed", "centres", "contact", "imaged_floor", "wall_moat")
+        return {name: getattr(self, name) if sl is None else getattr(self, name)[sl] for name in names}
 
-        Prior observations are correlated proposals, so retain the strongest
-        one per cell. Traversal and contact each contribute once per cell.
-        The bounded log odds model is an approximation to source confidence.
-        """
-        parallax = np.clip(self.parallax, 2 * B, 2 * A)
-        net_prior = np.maximum(0.0, self.prior - self.prior_floor)
-        odds = net_prior + parallax + (8 * A) * self.contact - (3 * A) * self.traversed
-        verified = (odds > A) & ((parallax > A) | (self.contact > 0))
-        footprint = (odds < B) & self.traversed & ~verified
-        floor = (odds < B) & (parallax < B) & (self.weight > W_min) & ~verified
-        prior = (odds >= MIN_PRIOR_ODDS) & (net_prior >= MIN_PRIOR_ODDS) & ~verified
-        prior_free = self.imaged_floor & ~(verified | prior | floor | footprint)
-        return Observations(floor, verified, np.where(prior, self.sigma, np.nan), footprint,
-                            prior & (self.weight == 0), self.centres & ~verified, prior_free,
-                            self.wall_moat & ~(verified | prior | floor | footprint | prior_free))
+    def observations(self, bounds: tuple[int, int, int, int] | None = None) -> Observations:
+        """Add weighted source log odds and preserve the winning source's provenance."""
+        shape = self.prior.shape
+        if bounds is not None and (bounds[0] >= bounds[1] or bounds[2] >= bounds[3]):
+            return _empty_observations(shape)
+        sl = None if bounds is None else (slice(bounds[0], bounds[1]), slice(bounds[2], bounds[3]))
+        local = _local_observations(self._sliced(sl))
+        return local if sl is None else _expand_observations(shape, sl, local)
+
+    def copy(self) -> Fusion:
+        return Fusion(*(getattr(self, item.name).copy() for item in fields(self)))
+
+
+def _local_observations(d: dict[str, np.ndarray]) -> Observations:
+    parallax = np.clip(d["parallax"], 2 * B, 2 * A)
+    net_prior = np.maximum(0.0, d["prior"] - d["prior_floor"])
+    odds = net_prior + parallax + (8 * A) * d["contact"] - (3 * A) * d["traversed"]
+    verified = (odds > A) & ((parallax > A) | (d["contact"] > 0))
+    prior = (odds >= MIN_PRIOR_ODDS) & (net_prior >= MIN_PRIOR_ODDS) & ~verified
+    floor = (odds < B) & (parallax < B) & (d["weight"] > W_min) & ~verified
+    footprint = (odds < B) & d["traversed"] & ~verified
+    prior_free = d["imaged_floor"] & ~(verified | prior | floor | footprint)
+    return Observations(
+        floor, verified, np.where(prior, d["sigma"], np.nan), footprint,
+        prior & (d["weight"] == 0), d["centres"] & ~verified, prior_free,
+        d["wall_moat"] & ~(verified | prior | floor | footprint | prior_free),
+    )
+
+
+def _empty_observations(shape: tuple[int, int]) -> Observations:
+    return Observations(
+        np.zeros(shape, bool), np.zeros(shape, bool), np.full(shape, np.nan, np.float32),
+        np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool),
+        np.zeros(shape, bool), np.zeros(shape, bool),
+    )
+
+
+def _expand_observations(shape: tuple[int, int], sl: tuple[slice, slice], local: Observations) -> Observations:
+    out = _empty_observations(shape)
+    for item in fields(Observations):
+        getattr(out, item.name)[sl] = getattr(local, item.name)
+    return out
+
+
+@dataclass(frozen=True, eq=False)
+class MappedFloor:
+    """Read the fused map at points in the place-0 frame.
+
+    The map keeps every scan it has fused, so it remembers floor that the scans
+    retained near the vehicle no longer show.
+    """
+
+    grid: FloorGrid
+    observations: Observations
+
+    def at(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Whether each point is mapped floor, and whether that floor was driven over or verified by floor tracks."""
+        i, j, inside = self.grid.cells(points[:, 0], points[:, 1])
+        seen = self.observations
+        clear = inside & ~seen.verified[i, j] & np.isnan(seen.prior_sigma[i, j])
+        verified = clear & (seen.free[i, j] | seen.footprint[i, j])
+        return verified | (clear & seen.prior_free[i, j]), verified
+
+
+@dataclass(frozen=True, eq=False)
+class FusionCache:
+    """Hold the fused cells of every scan fused so far, so each tick adds only what changed.
+
+    A scan dropped from the Places keeps its cells here; rebuilding from the
+    Places recovers only the scans still retained.
+    A cache is never changed once returned: extending it copies the arrays.
+    """
+
+    meta: tuple
+    entries: tuple[tuple[Pose, Scan], ...]
+    fusion: Fusion
+    observations: Observations
+    memo: dict
+    bounds: tuple[int, int, int, int] | None = None
+
+    @classmethod
+    def empty(cls, meta: tuple, shape: tuple[int, int]) -> FusionCache:
+        """A cache that has fused nothing yet."""
+        return cls(meta, (), Fusion.empty(shape), _empty_observations(shape), {}, (0, 0, 0, 0))
 
 
 def project(
@@ -289,56 +360,181 @@ def project(
     still describe each acquisition, so this is cheaper than re-running the
     two-frame fit for every acquired pair after an optics update.
     """
-    fusion = Fusion.empty(grid.shape)
-    for place in places:
-        for scan in place.scans:
-            pose = place.pose.compose(scan.pose)
-            if height is not None and optics is not None:
-                _project_scan(grid, scan, pose, height=height, optics=optics, far=far, scale=scale, fusion=fusion)
-            local = np.frombuffer(scan.footprint, dtype="<i2").reshape(-1, 2) / SCALE
-            if len(local):
-                positions = pose.points(local)
-                _certify(grid, positions, radius, fusion.traversed)
-                i, j, inside = grid.cells(*positions.T)
-                fusion.centres[i[inside], j[inside]] = True
-            contact = np.frombuffer(scan.contacts, dtype="<i2").reshape(-1, 2) / SCALE
-            if len(contact):
-                xy = pose.points(_polar(contact[:, 0], np.full(len(contact), radius)))
-                i, j, inside = grid.cells(*xy.T)
-                np.maximum.at(fusion.contact, (i[inside], j[inside]), contact[inside, 1])
-    return fusion.observations()
+    return project_incremental(None, grid, places, height=height, optics=optics, far=far, radius=radius,
+                               scale=scale)[0]
 
 
-def _project_scan(
-    grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics,
-    far: float, scale: float, fusion: Fusion,
+def project_incremental(
+    cache: FusionCache | None, grid: FloorGrid, places: tuple[Keyframe, ...], *, height: float | None,
+    optics: Optics | None, far: float, radius: float, scale: float = 1.0,
+) -> tuple[Observations, FusionCache]:
+    """Fuse each retained scan once, starting from ``cache`` while the geometry is unchanged.
+
+    A scan's cells depend only on its own rays, its Place pose and the acquisition
+    geometry, so they are computed once, and the order scans are fused in does not
+    matter. A new scan, or a footprint that grows, only sets more cells. A scan
+    dropped from the retained window keeps the cells it added, so the map does not
+    forget what it saw. Changing the geometry replays the scans still retained.
+    Places keep the pose they were created with; a scan under a different pose is
+    fused as a new scan.
+    """
+    meta = (grid, height, optics, far, radius, scale)
+    entries = tuple((place.pose, scan) for place in places for scan in place.scans)
+    base = cache if cache is not None and cache.meta == meta else FusionCache.empty(meta, grid.shape)
+    added, grown = _unfused(base.entries, entries)
+    memo = base.memo
+    if not added and not _footprints_add(base.fusion, memo, grid, grown, radius):
+        return base.observations, replace(base, entries=entries)
+    fusion = base.fusion.copy()
+    active_bounds = _open_bounds(base.bounds, grid.shape)
+    setting = (grid, height, optics, far, radius, scale)
+    for place_pose, scan in grown:
+        _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=active_bounds)
+    for place_pose, scan in added:
+        _apply_scan(fusion, memo, place_pose, scan=scan, setting=setting, bounds=active_bounds)
+    if len(memo) > 3 * len(entries) + 64:
+        live = {key for place_pose, scan in entries for key in _memo_keys(place_pose, scan)}
+        memo = {key: value for key, value in memo.items() if key in live}
+    frozen_bounds: tuple[int, int, int, int] | None = None
+    if active_bounds is not None:
+        frozen_bounds = ((0, 0, 0, 0) if active_bounds[0] >= active_bounds[1] or active_bounds[2] >= active_bounds[3]
+                         else (active_bounds[0], active_bounds[1], active_bounds[2], active_bounds[3]))
+    observations = fusion.observations(frozen_bounds)
+    return observations, FusionCache(meta, entries, fusion, observations, memo, frozen_bounds)
+
+
+def _fused_key(place_pose: Pose, scan: Scan) -> tuple:
+    """Name a retained scan by where and when it was acquired; growing its footprint keeps the name."""
+    return place_pose, scan.pose, scan.tick
+
+
+def _unfused(
+    fused: tuple[tuple[Pose, Scan], ...], entries: tuple[tuple[Pose, Scan], ...],
+) -> tuple[list[tuple[Pose, Scan]], list[tuple[Pose, Scan]]]:
+    """Split the retained scans into those not fused yet and fused ones whose footprint has since grown."""
+    before = {_fused_key(place_pose, scan): scan for place_pose, scan in fused}
+    added, grown = [], []
+    for place_pose, scan in entries:
+        previous = before.get(_fused_key(place_pose, scan))
+        if previous is None:
+            added.append((place_pose, scan))
+        elif previous.footprint is not scan.footprint:
+            grown.append((place_pose, scan))
+    return added, grown
+
+
+def _footprints_add(
+    fusion: Fusion, memo: dict, grid: FloorGrid, grown: list[tuple[Pose, Scan]], radius: float,
+) -> bool:
+    """Whether any grown footprint covers cells the fusion has not yet marked traversed."""
+    return any(_footprint_adds(fusion, memo, grid, place_pose=pose, scan=scan, radius=radius) for pose, scan in grown)
+
+
+def _open_bounds(bounds: tuple[int, int, int, int] | None, shape: tuple[int, int]) -> list[int] | None:
+    """Resume tracking the region the fused cells cover; an empty region starts from nothing."""
+    if bounds is None:
+        return None
+    return [shape[0], 0, shape[1], 0] if bounds == (0, 0, 0, 0) else list(bounds)
+
+
+def _memo_keys(place_pose: Pose, scan: Scan) -> tuple[tuple, tuple, tuple]:
+    where = (place_pose, scan.pose)
+    return (("rays", id(scan.rays), id(scan.floor_rays), where), ("footprint", id(scan.footprint), where),
+            ("contacts", id(scan.contacts), where))
+
+
+def _cached(memo: dict, key: tuple, anchor: tuple, build):
+    """Reuse a scan's cells while the byte strings they were computed from are still the same objects."""
+    found = memo.get(key)
+    if found is None or any(a is not b for a, b in zip(found[0], anchor, strict=True)):
+        found = (anchor, build())
+        memo[key] = found
+    return found[1]
+
+
+def _expand_bounds(bounds: list[int] | None, cells: np.ndarray, ncols: int) -> None:
+    if bounds is None or not len(cells):
+        return
+    rows = cells // ncols
+    cols = cells % ncols
+    bounds[0] = min(bounds[0], int(rows.min()))
+    bounds[1] = max(bounds[1], int(rows.max()) + 1)
+    bounds[2] = min(bounds[2], int(cols.min()))
+    bounds[3] = max(bounds[3], int(cols.max()) + 1)
+
+
+def _apply_scan(
+    fusion: Fusion, memo: dict, place_pose: Pose, *, scan: Scan, setting: tuple,
+    bounds: list[int] | None = None,
 ) -> None:
-    ends = endpoints(scan, height, optics, far=far)
-    raw = np.frombuffer(scan.rays, dtype=RAY)[ends.indices]
-    xy = pose.points(ends.points)
-    _project_prior(grid, ends, raw, xy, scale=scale, fusion=fusion)
-    prior_cells, prior_odds, floor_cells, tracks, moat = floor_contributions(
-        grid, scan, pose, height=height, optics=optics, far=far, scale=scale,
-    )
-    np.maximum.at(fusion.prior_floor.ravel(), prior_cells, prior_odds)
-    fusion.imaged_floor.ravel()[prior_cells] = True
+    grid, height, optics, far, radius, scale = setting
+    rays_key, _, contacts_key = _memo_keys(place_pose, scan)
+    ncols = grid.shape[1]
+
+    def acquired() -> Pose:
+        return place_pose.compose(scan.pose)
+
+    if height is not None and optics is not None:
+        rays = _cached(memo, rays_key, (scan.rays, scan.floor_rays), lambda: _ray_cells(
+            grid, scan, acquired(), height=height, optics=optics, far=far, scale=scale))
+        _apply_rays(fusion, rays, bounds, ncols)
+    _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=bounds)
+    contact = _cached(memo, contacts_key, (scan.contacts,), lambda: _contact_cells(grid, scan, acquired(), radius))
+    if contact is not None:
+        np.maximum.at(fusion.contact.ravel(), *contact)
+        _expand_bounds(bounds, contact[0], ncols)
+
+
+def _footprint_adds(
+    fusion: Fusion, memo: dict, grid: FloorGrid, *, place_pose: Pose, scan: Scan, radius: float,
+) -> bool:
+    _, footprint_key, _ = _memo_keys(place_pose, scan)
+    cells = _cached(memo, footprint_key, (scan.footprint,), lambda: _footprint_cells(
+        grid, scan, place_pose.compose(scan.pose), radius))
+    if cells is None:
+        return False
+    certified, centres = cells
+    return not (fusion.traversed.ravel()[certified].all() and fusion.centres.ravel()[centres].all())
+
+
+def _apply_footprint(
+    fusion: Fusion, memo: dict, grid: FloorGrid, *, place_pose: Pose, scan: Scan, radius: float,
+    bounds: list[int] | None = None,
+) -> None:
+    _, footprint_key, _ = _memo_keys(place_pose, scan)
+    cells = _cached(memo, footprint_key, (scan.footprint,), lambda: _footprint_cells(
+        grid, scan, place_pose.compose(scan.pose), radius))
+    if cells is not None:
+        certified, centres = cells
+        fusion.traversed.ravel()[certified] = True
+        fusion.centres.ravel()[centres] = True
+        ncols = grid.shape[1]
+        _expand_bounds(bounds, certified, ncols)
+        _expand_bounds(bounds, centres, ncols)
+
+
+def _apply_prior_cells(fusion: Fusion, prior: tuple, bounds: list[int] | None, ncols: int) -> None:
+    prior_cells, prior_odds, prior_sigma = prior
+    if not len(prior_cells):
+        return
+    flat, sigma = fusion.prior.ravel(), fusion.sigma.ravel()
+    sigma[prior_cells[prior_odds > flat[prior_cells]]] = np.nan
+    np.maximum.at(flat, prior_cells, prior_odds)
+    supports = prior_odds == flat[prior_cells]
+    np.fmin.at(sigma, prior_cells[supports], prior_sigma[supports])
+    _expand_bounds(bounds, prior_cells, ncols)
+
+
+def _apply_rays(fusion: Fusion, cells: tuple, bounds: list[int] | None = None, ncols: int = 0) -> None:
+    prior, (imaged, imaged_odds, moat), (unique, odds, weight) = cells
+    _apply_prior_cells(fusion, prior, bounds, ncols)
+    np.maximum.at(fusion.prior_floor.ravel(), imaged, imaged_odds)
+    fusion.imaged_floor.ravel()[imaged] = True
     fusion.wall_moat.ravel()[moat] = True
-    _project_parallax(grid, ends, raw, xy, floor_cells=floor_cells, tracks=tracks, scale=scale, fusion=fusion)
-
-
-def _project_parallax(
-    grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *,
-    floor_cells: np.ndarray, tracks: np.ndarray, scale: float, fusion: Fusion,
-) -> None:
-    i, j, inside = grid.cells(*xy.T)
-    # A departure patch may verify an obstacle. Only imaged floor segments
-    # may certify ground, since the departure itself lies beyond the safe end.
-    inside &= raw["odds"] > 0
-    stop_cells = np.ravel_multi_index((i[inside], j[inside]), grid.shape)
-    stop_weight = _localization_weight(ends.sigma[inside], scale, 2 * grid.resolution)
-    _add_parallax(np.concatenate((stop_cells, floor_cells)),
-                  np.concatenate((raw["odds"][inside] * stop_weight, tracks["odds"])) / EVIDENCE_SCALE,
-                  np.concatenate((raw["weight"][inside] * stop_weight, tracks["weight"])) / EVIDENCE_SCALE, fusion)
+    fusion.parallax.ravel()[unique] += odds
+    fusion.weight.ravel()[unique] += weight
+    for indices in (imaged, moat, unique):
+        _expand_bounds(bounds, indices, ncols)
 
 
 @dataclass(frozen=True, eq=False)
@@ -424,19 +620,43 @@ def _floor_odds(raw: np.ndarray, distance: np.ndarray, *, height: float, scale: 
     return _localization_weight(sigma, scale, resolution) * np.minimum(np.abs(raw["prior"]) / EVIDENCE_SCALE, A)
 
 
+def _moat_sector_cells(
+    grid: FloorGrid, pose: Pose, moat_bounds: _FloorBounds, *,
+    has_wall: np.ndarray, start: np.ndarray, end: np.ndarray, order: np.ndarray,
+) -> np.ndarray:
+    extent = float(end.max()) + grid.resolution
+    if extent <= grid.resolution:
+        return np.empty(0, dtype=int)
+    lo, hi = grid.cell(pose.x - extent, pose.z - extent), grid.cell(pose.x + extent, pose.z + extent)
+    i, j = np.ogrid[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1]
+    x = (i + 0.5) * grid.resolution - grid.columns / 2 - pose.x
+    z = (j + 0.5) * grid.resolution - grid.rows / 2 - pose.z
+    distance = np.hypot(x, z)
+    angle = np.remainder(np.arctan2(z, x) - pose.heading + math.pi, math.tau) - math.pi
+    supported = moat_bounds.supported(angle, distance, distance)
+    columns = order[_nearest_column(angle[supported], moat_bounds.bearings)]
+    return (i * grid.shape[1] + j)[supported][has_wall[columns] & (distance[supported] >= start[columns])]
+
+
 def _wall_moat_cells(
     grid: FloorGrid, pose: Pose, bounds: _FloorBounds, *, near: np.ndarray, safe: np.ndarray,
     bearing: np.ndarray, ranges: np.ndarray, sigma: np.ndarray, raw: np.ndarray,
     stops: np.ndarray, order: np.ndarray, scale: float,
 ) -> np.ndarray:
-    """Keep radial wall uncertainty out of frontier discovery."""
+    """Keep radial wall uncertainty out of frontier discovery with a gap-free 2D sector band."""
     prior = _localization_weight(sigma, scale, grid.resolution) * np.clip(raw["prior"] / EVIDENCE_SCALE, 0, A)
-    has_wall = stops & ((prior >= MIN_PRIOR_ODDS) | (raw["odds"] > 0))
-    start = np.maximum(near, np.maximum(0, safe - grid.resolution))
-    end = np.where(has_wall, ranges, 0)
-    moat_bounds = _FloorBounds(bounds.bearings, np.where(stops, ranges, safe)[order], bounds.position, bounds.heading)
-    cells, _, _ = _segment_cells(grid, pose, bearing, start, end, bounds=moat_bounds)
-    return cells
+    stop_parallax = (
+        _localization_weight(sigma, scale, 2 * grid.resolution) * np.maximum(raw["odds"] / EVIDENCE_SCALE, 0.0)
+    )
+    has_wall = stops & ((prior >= MIN_PRIOR_ODDS) | (stop_parallax >= MIN_PRIOR_ODDS))
+    if not has_wall.any():
+        return np.empty(0, dtype=int)
+    start = np.maximum(near, np.maximum(0.0, safe - bounds.position - 2 * grid.resolution))
+    end = np.where(has_wall, ranges + grid.resolution, 0.0)
+    moat_bounds = _FloorBounds(bounds.bearings, np.where(has_wall, ranges + grid.resolution, safe)[order], 0.0, 0.0)
+    if len(order) <= 1:
+        return _segment_cells(grid, pose, bearing, start, end, bounds=moat_bounds)[0]
+    return _moat_sector_cells(grid, pose, moat_bounds, has_wall=has_wall, start=start, end=end, order=order)
 
 
 def _localization_weight(sigma: np.ndarray, scale: float, resolution: float) -> np.ndarray:
@@ -515,7 +735,37 @@ def _bracket_limit(angle: np.ndarray, bearings: np.ndarray, limits: np.ndarray) 
     return np.minimum(before, after)
 
 
-def _project_prior(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *, scale: float, fusion: Fusion) -> None:
+def _parallax_cells(
+    grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *,
+    floor_cells: np.ndarray, tracks: np.ndarray, scale: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    i, j, inside = grid.cells(*xy.T)
+    inside &= raw["odds"] > 0
+    stop_weight = _localization_weight(ends.sigma[inside], scale, 2 * grid.resolution)
+    cells = np.concatenate((np.ravel_multi_index((i[inside], j[inside]), grid.shape), floor_cells))
+    odds = np.concatenate((raw["odds"][inside] * stop_weight, tracks["odds"])) / EVIDENCE_SCALE
+    weight = np.concatenate((raw["weight"][inside] * stop_weight, tracks["weight"])) / EVIDENCE_SCALE
+    use = weight > 0
+    unique, index, counts = np.unique(cells[use], return_inverse=True, return_counts=True)
+    return unique, np.bincount(index, weights=odds[use]) / counts, np.bincount(index, weights=weight[use]) / counts
+
+
+def _ray_cells(
+    grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, far: float, scale: float,
+) -> tuple[tuple, tuple, tuple]:
+    """One scan's prior, imaged-floor and parallax cells, as flat grid indices with their values."""
+    ends = endpoints(scan, height, optics, far=far)
+    raw = np.frombuffer(scan.rays, dtype=RAY)[ends.indices]
+    xy = pose.points(ends.points)
+    prior = _prior_cells(grid, ends, raw, xy, scale=scale)
+    imaged, imaged_odds, floor_cells, tracks, moat = floor_contributions(
+        grid, scan, pose, height=height, optics=optics, far=far, scale=scale,
+    )
+    parallax = _parallax_cells(grid, ends, raw, xy, floor_cells=floor_cells, tracks=tracks, scale=scale)
+    return prior, (imaged, imaged_odds.astype(np.float32), moat), parallax
+
+
+def _prior_cells(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *, scale: float) -> tuple:
     """Place calibrated boundary proposals without treating them as confirmed structure."""
     # Midpoints interpolate only adjacent departures. Interpolation carries the
     # weaker prior and no independent parallax likelihood.
@@ -523,36 +773,40 @@ def _project_prior(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.nda
     prior_xy = np.concatenate((xy, (xy[joined] + xy[joined + 1]) / 2))
     sigma = np.concatenate((ends.sigma, np.maximum(ends.sigma[joined], ends.sigma[joined + 1])))
     log_odds = np.concatenate((raw["prior"], np.minimum(raw["prior"][joined], raw["prior"][joined + 1])))
-    prior_w = _localization_weight(sigma, scale, grid.resolution)
     i, j, inside = grid.cells(*prior_xy.T)
-    prior_odds = (prior_w * np.clip(log_odds / EVIDENCE_SCALE, 0, A)).astype(fusion.prior.dtype)
-    stronger = inside & (prior_odds > fusion.prior[i, j])
-    fusion.sigma[i[stronger], j[stronger]] = np.nan
-    np.maximum.at(fusion.prior, (i[inside], j[inside]), prior_odds[inside])
-    supports = inside & (prior_odds == fusion.prior[i, j])
-    np.fmin.at(fusion.sigma, (i[supports], j[supports]), sigma[supports])
-
-def _add_parallax(cells: np.ndarray, odds: np.ndarray, weight: np.ndarray, fusion: Fusion) -> None:
-    """Average same-pair samples in one cell before adding independent frame pairs."""
-    if not len(weight):
-        return
-    use = weight > 0
-    unique, index, counts = np.unique(cells[use], return_inverse=True, return_counts=True)
-    fusion.parallax.flat[unique] += np.bincount(index, weights=odds[use]) / counts
-    fusion.weight.flat[unique] += np.bincount(index, weights=weight[use]) / counts
+    odds = (_localization_weight(sigma, scale, grid.resolution)
+            * np.clip(log_odds / EVIDENCE_SCALE, 0, A)).astype(np.float32)
+    return (np.ravel_multi_index((i[inside], j[inside]), grid.shape), odds[inside],
+            sigma[inside].astype(np.float32))
 
 
-def _certify(grid: FloorGrid, positions: np.ndarray, radius: float, footprint: np.ndarray) -> None:
-    """Certify complete cells inside a contact-free footprint using local stencils."""
-    half = grid.resolution / 2
-    window = math.ceil(radius / grid.resolution)
-    offsets = np.arange(-window, window + 1)
+def _disk_stencil(grid: FloorGrid, positions: np.ndarray, radius: float) -> np.ndarray:
+    offsets = np.arange(-math.ceil(radius / grid.resolution), math.ceil(radius / grid.resolution) + 1)
     axes = np.meshgrid(offsets, offsets, indexing="ij")
     centres = (positions + np.array((grid.columns, grid.rows)) / 2) / grid.resolution
     i, j = np.floor(centres).astype(int).T
     a, b = i[:, None, None] + axes[0], j[:, None, None] + axes[1]
-    dx = np.abs(a + 0.5 - centres[:, 0, None, None]) * grid.resolution + half
-    dz = np.abs(b + 0.5 - centres[:, 1, None, None]) * grid.resolution + half
+    dx = np.abs(a + 0.5 - centres[:, 0, None, None]) * grid.resolution + grid.resolution / 2
+    dz = np.abs(b + 0.5 - centres[:, 1, None, None]) * grid.resolution + grid.resolution / 2
     nx, nz = grid.shape
     inside = (np.hypot(dx, dz) <= radius) & (a >= 0) & (a < nx) & (b >= 0) & (b < nz)
-    footprint[a[inside], b[inside]] = 1
+    return np.unique(a[inside] * nz + b[inside])
+
+
+def _footprint_cells(grid: FloorGrid, scan: Scan, pose: Pose, radius: float) -> tuple[np.ndarray, np.ndarray] | None:
+    """Cells wholly inside the contact-free footprint of the poses a scan recorded, and the pose cells."""
+    local = np.frombuffer(scan.footprint, dtype="<i2").reshape(-1, 2) / SCALE
+    if not len(local):
+        return None
+    positions = pose.points(local)
+    ci, cj, centred = grid.cells(*positions.T)
+    return _disk_stencil(grid, positions, radius), np.ravel_multi_index((ci[centred], cj[centred]), grid.shape)
+
+
+def _contact_cells(grid: FloorGrid, scan: Scan, pose: Pose, radius: float) -> tuple[np.ndarray, np.ndarray] | None:
+    contact = np.frombuffer(scan.contacts, dtype="<i2").reshape(-1, 2) / SCALE
+    if not len(contact):
+        return None
+    xy = pose.points(_polar(contact[:, 0], np.full(len(contact), radius)))
+    i, j, inside = grid.cells(*xy.T)
+    return np.ravel_multi_index((i[inside], j[inside]), grid.shape), contact[inside, 1].astype(np.float32)

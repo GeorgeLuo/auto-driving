@@ -19,6 +19,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     Driving,
     body_point,
     drive_toward,
+    lower_bound,
     moving_direction,
     occluded,
     open_bearing,
@@ -82,7 +83,9 @@ def home_goal(contract: SpatialContract, eps: float) -> tuple[tuple[float, float
     if origin is None or fix is None or graph.current_place is None:
         return (0.0, 0.0), "origin"
     z_score = NormalDist().inv_cdf(1.0 - eps)
-    if occluded(contract.envelope, body_point(fix, origin.x, origin.z), z_score, slack=0.03):
+    target = body_point(fix, origin.x, origin.z)
+    direct_clear = lower_bound(contract.envelope, math.atan2(target[1], target[0]), z_score) >= math.hypot(*target) - 0.03
+    if not direct_clear or occluded(contract.envelope, target, z_score, slack=0.03):
         waypoint = route_waypoint(contract, origin.place_id, z_score)
         if waypoint is not None:
             point = body_point(fix, *waypoint[0])

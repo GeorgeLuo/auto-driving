@@ -13,6 +13,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     OCCUPIED,
     UNKNOWN,
     wavefront,
+    within_radius,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import MapPipeline, MapPose
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission, RecoveryOutcome
@@ -137,3 +138,28 @@ class MappingTests(unittest.TestCase):
         self.assertEqual((frontier.failed_attempts, frontier.blacklist_until), (1, 50))
         _, retry = self.update(previous, tick=2, recovery=outcome)
         self.assertEqual(retry.graph.frontiers, estimate.graph.frontiers)
+
+    def test_within_radius_dense_complement_erode_matches_dilate_and_view_cache_invalidates(self):
+        import cv2
+        from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import disk
+        from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import MapHistory, RayMap
+
+        rng = np.random.default_rng(7)
+        for density in (0.05, 0.75):
+            mask = rng.random((40, 40)) < density
+            expected = cv2.dilate(mask.astype(np.uint8), disk(0.10 / 0.025)).astype(bool)
+            np.testing.assert_array_equal(within_radius(mask, 0.10, 0.025), expected)
+
+        empty = np.zeros(self.grid.shape, bool)
+        rays = RayMap(self.floor, self.wall, np.full(self.grid.shape, np.nan), empty,
+                      {"place-0": self.origin}, {}, "place-0", "place-0")
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        history, _ = self.pipeline.update_rays(MapHistory(), self.origin, inputs, rays, graph_only=True)
+        self.assertIsNotNone(history.view_cache)
+        self.assertTrue(history.view_cache[2])
+        # Adding an occupied cell right in front of a cached ray key invalidates only affected entries.
+        occ = self.wall.copy()
+        occ[self.grid.cell(0.8, 0.0)] = True
+        history2, _ = self.pipeline.update_rays(history, self.origin, replace(inputs, frame_index=2),
+                                                replace(rays, verified=occ), graph_only=True)
+        self.assertIsNotNone(history2.view_cache)

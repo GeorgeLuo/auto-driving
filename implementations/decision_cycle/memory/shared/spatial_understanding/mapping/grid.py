@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -12,6 +13,18 @@ RESOLUTION = 0.05
 UNKNOWN, FREE, OCCUPIED, PRIOR = -1, 0, 1, 2
 CROSS = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
 SQUARE = np.ones((3, 3), np.uint8)
+
+
+@lru_cache(maxsize=8)
+def _cached_centres(columns: float, rows: float, resolution: float) -> tuple[np.ndarray, np.ndarray]:
+    nx = math.ceil(columns / resolution)
+    nz = math.ceil(rows / resolution)
+    xs = -columns / 2 + (np.arange(nx) + 0.5) * resolution
+    zs = -rows / 2 + (np.arange(nz) + 0.5) * resolution
+    gx, gz = np.meshgrid(xs, zs, indexing="ij")
+    gx.setflags(write=False)
+    gz.setflags(write=False)
+    return gx, gz
 
 
 @dataclass(frozen=True)
@@ -36,10 +49,7 @@ class FloorGrid:
         return (-self.columns / 2 + (i + 0.5) * self.resolution, -self.rows / 2 + (j + 0.5) * self.resolution)
 
     def centres(self) -> tuple[np.ndarray, np.ndarray]:
-        nx, nz = self.shape
-        xs = -self.columns / 2 + (np.arange(nx) + 0.5) * self.resolution
-        zs = -self.rows / 2 + (np.arange(nz) + 0.5) * self.resolution
-        return np.meshgrid(xs, zs, indexing="ij")
+        return _cached_centres(self.columns, self.rows, self.resolution)
 
     def cells(self, xs: np.ndarray, zs: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Cell indices of many points, and which points fall inside the map."""
@@ -65,11 +75,38 @@ def disk(radius_cells: float) -> np.ndarray:
     return ((xs - centre) ** 2 + (ys - centre) ** 2 <= radius_cells ** 2).astype(np.uint8)
 
 
+def _dilate_sparse(mask: np.ndarray, kernel: np.ndarray, pad: int) -> np.ndarray:
+    ys, xs = np.nonzero(mask)
+    y0, y1 = max(0, int(ys.min()) - pad), min(mask.shape[0], int(ys.max()) + pad + 1)
+    x0, x1 = max(0, int(xs.min()) - pad), min(mask.shape[1], int(xs.max()) + pad + 1)
+    out = np.zeros(mask.shape, bool)
+    out[y0:y1, x0:x1] = cv2.dilate(mask[y0:y1, x0:x1].astype(np.uint8), kernel).astype(bool)
+    return out
+
+
+def _dilate_via_complement(mask: np.ndarray, kernel: np.ndarray, pad: int) -> np.ndarray:
+    comp = ~mask
+    ys, xs = np.nonzero(comp)
+    ky0, ky1 = int(ys.min()), int(ys.max()) + 1
+    kx0, kx1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = max(0, ky0 - pad), min(mask.shape[0], ky1 + pad)
+    x0, x1 = max(0, kx0 - pad), min(mask.shape[1], kx1 + pad)
+    eroded = cv2.erode(comp[y0:y1, x0:x1].astype(np.uint8), kernel, borderType=cv2.BORDER_CONSTANT, borderValue=1).astype(bool)
+    out = np.ones(mask.shape, bool)
+    out[ky0:ky1, kx0:kx1] = ~eroded[ky0 - y0:ky1 - y0, kx0 - x0:kx1 - x0]
+    return out
+
+
 def within_radius(mask: np.ndarray, radius: float, resolution: float = RESOLUTION) -> np.ndarray:
     """Cells within ``radius`` metres of any cell of ``mask``."""
-    if not mask.any():
+    nnz = int(np.count_nonzero(mask))
+    if nnz == 0:
         return np.zeros(mask.shape, bool)
-    return cv2.dilate(mask.astype(np.uint8), disk(radius / resolution)).astype(bool)
+    if nnz == mask.size:
+        return np.ones(mask.shape, bool)
+    kernel = disk(radius / resolution)
+    pad = kernel.shape[0] // 2
+    return _dilate_sparse(mask, kernel, pad) if nnz <= mask.size // 2 else _dilate_via_complement(mask, kernel, pad)
 
 
 def wavefront(free: np.ndarray, seed: tuple[int, int], resolution: float = RESOLUTION) -> np.ndarray:
@@ -81,18 +118,24 @@ def wavefront(free: np.ndarray, seed: tuple[int, int], resolution: float = RESOL
     distance = np.full(free.shape, np.inf, np.float32)
     if not free[seed]:
         return distance
-    allowed = free.astype(np.uint8)
-    reached = np.zeros(free.shape, np.uint8)
-    reached[seed] = 1
-    distance[seed] = 0.0
+    ys, xs = np.nonzero(free)
+    y0, y1 = max(0, int(ys.min()) - 1), min(free.shape[0], int(ys.max()) + 2)
+    x0, x1 = max(0, int(xs.min()) - 1), min(free.shape[1], int(xs.max()) + 2)
+    allowed = free[y0:y1, x0:x1].astype(np.uint8)
+    sub_dist = np.full(allowed.shape, np.inf, np.float32)
+    reached = np.zeros(allowed.shape, np.uint8)
+    sy, sx = seed[0] - y0, seed[1] - x0
+    reached[sy, sx] = 1
+    sub_dist[sy, sx] = 0.0
     level = 0
     while True:
         grown = cv2.dilate(reached, CROSS if level % 2 == 0 else SQUARE) & allowed
-        new = (grown > reached)
+        new = grown > reached
         if not new.any():
+            distance[y0:y1, x0:x1] = sub_dist
             return distance
         level += 1
-        distance[new] = level * resolution
+        sub_dist[new] = level * resolution
         reached = grown
 
 
@@ -145,21 +188,90 @@ def visible_cells(
     return floor, walls
 
 
+def _local_unique_flat(i: np.ndarray, j: np.ndarray, ncols: int) -> np.ndarray:
+    if not i.size:
+        return np.empty(0, dtype=np.intp)
+    i0, i1 = int(i.min()), int(i.max()) + 1
+    j0, j1 = int(j.min()), int(j.max()) + 1
+    local = np.zeros((i1 - i0, j1 - j0), bool)
+    local[i - i0, j - j0] = True
+    li, lj = np.nonzero(local)
+    return (li + i0) * ncols + (lj + j0)
+
+
+def _stop_hits(
+    occluders: np.ndarray, i: np.ndarray, j: np.ndarray, *, inside: np.ndarray, first: np.ndarray, sample_count: int,
+) -> np.ndarray:
+    stopped = first < sample_count
+    if not stopped.any():
+        return np.empty(0, dtype=np.intp)
+    sr, sf = np.flatnonzero(stopped), first[stopped]
+    hi, hj = i[sr, sf], j[sr, sf]
+    hit_mask = inside[sr, sf] & occluders[hi, hj]
+    return _local_unique_flat(hi[hit_mask], hj[hit_mask], occluders.shape[1])
+
+
+def visible_floor_trace(
+    grid: FloorGrid, occluders: np.ndarray, view: GridView, *, x: float, z: float, heading: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return unique flat indices of visible floor cells, near-blind cells, and hit occluders."""
+    half = view.horizontal_fov / 2
+    bearings = np.linspace(-half, half, max(2, math.ceil(math.degrees(view.horizontal_fov) / 2)))
+    samples = np.arange(0.0, view.far + 1e-9, grid.resolution)
+    headings = heading - bearings
+    i, j, inside = grid.cells(x + np.cos(headings)[:, None] * samples[None, :],
+                              z + np.sin(headings)[:, None] * samples[None, :])
+    first = first_stop(occluders, (i, j, inside))
+    before = np.arange(samples.size)[None, :] < first[:, None]
+    ncols = grid.shape[1]
+    rays = _local_unique_flat(i[before & inside & (samples[None, :] >= view.near)],
+                              j[before & inside & (samples[None, :] >= view.near)], ncols)
+    blind_cells = _local_unique_flat(i[before & inside & (samples[None, :] < view.near)],
+                                     j[before & inside & (samples[None, :] < view.near)], ncols)
+    return rays, blind_cells, _stop_hits(occluders, i, j, inside=inside, first=first, sample_count=samples.size)
+
+
+def visible_floor_indices(
+    grid: FloorGrid, occluders: np.ndarray, view: GridView, *, x: float, z: float, heading: float,
+) -> np.ndarray:
+    """Flat grid indices of floor cells in view, without allocating an occluder mask."""
+    return visible_floor_trace(grid, occluders, view, x=x, z=z, heading=heading)[0]
+
+
 def clusters(mask: np.ndarray, *, min_cells: int) -> list[np.ndarray]:
     """8-connected groups of ``mask`` cells, each an (n, 2) array of cell indices."""
-    count, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
-    groups = []
-    for label in range(1, count):
-        cells = np.argwhere(labels == label)
-        if len(cells) >= min_cells:
-            groups.append(cells)
-    return groups
+    ys, xs = np.nonzero(mask)
+    if ys.size < min_cells:
+        return []
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    count, labels = cv2.connectedComponents(mask[y0:y1, x0:x1].astype(np.uint8), connectivity=8)
+    if count <= 1:
+        return []
+    ly, lx = np.nonzero(labels)
+    lvals = labels[ly, lx]
+    order = np.argsort(lvals, kind="mergesort")
+    lvals = lvals[order]
+    coords = np.column_stack((ly[order] + y0, lx[order] + x0))
+    splits = np.flatnonzero(np.diff(lvals)) + 1
+    return [chunk for chunk in np.split(coords, splits) if len(chunk) >= min_cells]
 
 
 def segment_clear(free: np.ndarray, grid: FloorGrid, a: tuple[float, float], b: tuple[float, float]) -> bool:
     """Whether every grid sample on the segment from ``a`` to ``b`` is a ``free`` cell."""
+    nx, nz = grid.shape
+    i0 = math.floor((a[0] + grid.columns / 2) / grid.resolution)
+    j0 = math.floor((a[1] + grid.rows / 2) / grid.resolution)
+    i1 = math.floor((b[0] + grid.columns / 2) / grid.resolution)
+    j1 = math.floor((b[1] + grid.rows / 2) / grid.resolution)
+    if not (0 <= i0 < nx and 0 <= j0 < nz and 0 <= i1 < nx and 0 <= j1 < nz):
+        return False
+    if not (free[i0, j0] and free[i1, j1]):
+        return False
     length = math.hypot(b[0] - a[0], b[1] - a[1])
     steps = max(2, math.ceil(length / (grid.resolution / 2)))
-    t = np.linspace(0.0, 1.0, steps)
+    if steps <= 2:
+        return True
+    t = np.linspace(0.0, 1.0, steps)[1:-1]
     i, j, inside = grid.cells(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
     return bool(np.all(inside & free[i, j]))

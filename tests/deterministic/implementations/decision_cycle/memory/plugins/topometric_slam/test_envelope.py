@@ -233,3 +233,50 @@ class PolarEnvelopeTests(unittest.TestCase):
             elapsed_ms.append((time.process_time() - start) * 1000)
         self.assertLess(max(elapsed_ms), 10.0)
         self.assertLess(float(np.median(elapsed_ms)), 5.0)
+
+    def test_coarse_verified_wall_is_attenuated_without_erasing_near_sharp_wall(self):
+        angles = np.linspace(-0.9, 0.9, 65)
+        coarse_verified = _view(angles, 1.30, 0.14, VERIFIED, tick=1)
+        sharp_floor = _view(angles, 2.20, 0.002, FLOOR, pose=Pose(0.25, 0, 0), tick=2)
+        attenuated, _ = _build(coarse_verified, sharp_floor, _path(0.60))
+        self.assertGreater(attenuated.tau[FORWARD], 1.30)
+
+        # A sharper verified wall 0.05 behind a near verified wall must not erase the near wall.
+        near_wall = _view(angles, 0.70, 0.02, VERIFIED, tick=1)
+        far_wall = _view(angles, 0.75, 0.01, VERIFIED, tick=2)
+        preserved, _ = _build(near_wall, far_wall, _path(0.40))
+        self.assertEqual(preserved.provenance[FORWARD], "parallax_verified")
+        self.assertLess(preserved.tau[FORWARD], 0.70)
+
+    def test_visible_scans_preserves_trailing_and_surround_views_with_large_radius(self):
+        angles = np.linspace(-0.9, 0.9, 65)
+        # Trailing scan behind current pose at 0.037 (< 0.12 radius) must survive dedup.
+        trailing = _view(angles, 0.80, 0.01, PRIOR, pose=Pose(-0.037, 0, 0), tick=1)
+        current = _view(angles, 0.80, 0.01, PRIOR, pose=Pose(0.0, 0, 0), tick=2)
+        visible = envelope._visible_scans([(current.pose, current), (trailing.pose, trailing)], radius=0.12)
+        self.assertIn(trailing, [scan for _, scan in visible])
+
+        # Many straight-line scans must not evict an orthogonal heading view from the 16-scan window.
+        side_scan = _view(angles, 0.80, 0.01, PRIOR, pose=Pose(0.05, 0.0, math.pi / 2), tick=1)
+        straight = [
+            (Pose(0.25 * i, 0.0, 0.0), _view(angles, 0.80, 0.01, PRIOR, pose=Pose(0.25 * i, 0.0, 0.0), tick=i + 2))
+            for i in range(25)
+        ]
+        nearby = list(reversed([(side_scan.pose, side_scan), *straight]))
+        window = envelope._visible_scans(nearby, radius=0.02)
+        self.assertEqual(len(window), envelope.MAX_VIS_VIEWS)
+        self.assertIn(side_scan, [scan for _, scan in window])
+
+    def test_small_radius_corridor_is_not_clipped_by_coarse_initial_ring(self):
+        rings = envelope._rings(FAR)
+        self.assertAlmostEqual(float(rings[0]), 0.025)
+        known = np.zeros((envelope.ENVELOPE_BEARINGS, len(rings)), dtype=bool)
+        known[:, 0] = True
+        known[np.abs(envelope.BEARINGS) <= 0.7, :10] = True
+        boundary = envelope._unknown_boundary(known, rings, 0.0207)
+        dirs, rad = np.nonzero(boundary)
+        edge = rings[rad]
+        half_step = 0.5 * np.diff(rings, prepend=0.0)[rad]
+        barrier = envelope.DIRECTIONS[dirs] * np.maximum(0.0207, edge - half_step)[:, None]
+        reach, _ = envelope._travel(barrier, 0.0207, FAR)
+        self.assertGreater(reach[FORWARD], 0.20)

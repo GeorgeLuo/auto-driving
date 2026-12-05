@@ -97,7 +97,9 @@ class RiskFilter:
         curvature = steering_curvature(command.steering, kinematics)
         reaction = kinematics.lag + self.horizon_s
         stopping = abs(command.throttle) * reaction
-        bound, _ = clear_travel(contract.envelope, curvature, direction, length=max(stopping + STEP, 2 * STEP),
+        # Query past the braking margin, so open floor is not capped by the query length itself.
+        need = max(stopping + self.zero_parallax_margin + STEP, 2 * STEP)
+        bound, _ = clear_travel(contract.envelope, curvature, direction, length=need,
                                 z_score=NormalDist().inv_cdf(1.0 - mission.eps), margin=self.margin)
         barrier = bound - stopping
         if bound <= 0.0:

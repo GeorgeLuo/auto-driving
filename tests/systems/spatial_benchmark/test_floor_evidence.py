@@ -139,8 +139,6 @@ class NativeFloorEvidenceTests(unittest.TestCase):
             verified, imaged = envelope._floor_mask(point, footprint, views, views, radius)
             return verified.item(), imaged.item()
 
-        previous = envelope._visible_scans(scans, radius=0.20)  # former fixed translation tolerance
-        self.assertEqual(support(previous), (False, False))
         self.assertEqual(support(retained), (False, True))
         self.assertEqual(support(scans), (False, True))
 

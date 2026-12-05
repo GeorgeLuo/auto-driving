@@ -524,3 +524,92 @@ class KeyframeTests(unittest.TestCase):
         shorter = replace(rays, prior_free=supported & (x < 0.5))
         _, estimate = mapper.update_rays(MapHistory(), pose, inputs, shorter)
         self.assertLess(estimate.envelope.tau[front], 0.5)
+
+    def test_multiframe_track_anchor_accumulates_baseline_across_frames(self):
+        motion = Pose(0.02, 0.0, 0.0)
+        angles = np.array((-0.015, 0.0, 0.015))
+        direction = np.column_stack((np.cos(angles), np.sin(angles)))
+        anchors = ()
+        evidence = None
+        for step in range(1, 5):
+            pose = Pose(0.02 * step, 0.0, 0.0)
+            prev_pose = Pose(0.02 * (step - 1), 0.0, 0.0)
+            curr_pts = np.column_stack((0.9 * direction, np.full(len(angles), 0.32 - HEIGHT)))
+            prev_world = motion.points(curr_pts[:, :2])
+            prev_pts = np.column_stack((prev_world, curr_pts[:, 2]))
+            tracks = TrackBearings(
+                prev_pts / np.linalg.norm(prev_pts[:, :2], axis=1)[:, None],
+                curr_pts / np.linalg.norm(curr_pts[:, :2], axis=1)[:, None],
+                np.ones(len(angles)),
+                track_ids=np.arange(len(angles), dtype=np.int64),
+            )
+            res = arbitrate(
+                np.array([0.0]), np.array([0.9]), np.array([0.01]), np.array([True]),
+                pose=pose, motion=motion, height=HEIGHT, tracks=tracks,
+                evidence=evidence, anchors=anchors, prev_pose=prev_pose, tick=step,
+            )
+            anchors = res.anchors
+            evidence = res.evidence
+        self.assertEqual(len(anchors), len(angles))
+        self.assertGreater(evidence.weight[0], W_min)
+
+    def test_project_incremental_matches_fresh_project_and_algebraic_moat(self):
+        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import project_incremental
+        grid = FloorGrid(4, 4, 0.025)
+        scan1 = self._floor_scan(0.8, 0.008, prior=8, odds=2 * A)
+        scan2 = replace(self._floor_scan(1.1, 0.008, prior=8, odds=0), pose=Pose(0.2, 0.0, 0.0), tick=2)
+        p1 = (Keyframe("place-0", Pose(), (0,) * 9, (scan1,)),)
+        obs1, cache1 = project_incremental(None, grid, p1, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        p2 = (Keyframe("place-0", Pose(), (0,) * 9, (scan1, scan2)),)
+        obs2, cache2 = project_incremental(cache1, grid, p2, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        fresh = project(grid, p2, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        np.testing.assert_array_equal(obs2.verified, fresh.verified)
+        np.testing.assert_array_equal(obs2.free, fresh.free)
+        np.testing.assert_array_equal(obs2.wall_moat, fresh.wall_moat)
+        np.testing.assert_array_equal(obs2.prior_free, fresh.prior_free)
+        # Dropping a scan falls back cleanly and matches fresh project.
+        obs_drop, _ = project_incremental(cache2, grid, p1, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        np.testing.assert_array_equal(obs_drop.verified, obs1.verified)
+        # Unlocalized very high-sigma prior does not emit wall moat.
+        far_blurry = self._floor_scan(2.5, 0.08, prior=8, odds=0)
+        obs_blurry = project(grid, (Keyframe("place-0", Pose(), (0,) * 9, (far_blurry,)),),
+                             height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        self.assertFalse(obs_blurry.wall_moat.any())
+
+    def test_place_revisit_handles_small_radius_without_hopping_walls(self):
+        slam = KeyframeTopometricSlam(footprint_radius=0.0207)
+        scan = Scan(Pose(), 1)
+        p0 = Keyframe("place-0", Pose(0.0, 0.0, 0.0), (0,) * 9, (scan,))
+        p1 = Keyframe("place-1", Pose(0.35, 0.0, 0.0), (0,) * 9, (scan,))
+        state = replace(_initial_state(UnderstandingInputs(1, 0, None, None, None, None, None)),
+                        places=(p0, p1), current="place-1", last_safe="place-1", portals=(("place-0", "place-1", 1),))
+        # Within MIN_KEYFRAME_TRAVEL (0.15) of linked place-0, revisit succeeds even though 1.5*radius=0.031 < 0.12.
+        revisited = slam._record(state, Pose(0.12, 0.0, 0.0), np.eye(3) * 0.01, Scan(Pose(), 2), overlap=0.2)
+        self.assertEqual(revisited.current, "place-0")
+
+    def test_record_deduplicates_turns_and_revisits_and_bounded_keeps_sole_room_scans(self):
+        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import _new_acquisition
+        slam = KeyframeTopometricSlam(footprint_radius=0.0207, max_map_bytes=72 * 1024)
+        base = _initial_state(UnderstandingInputs(1, 0, None, None, None, None, None))
+        turned = slam._record(base, Pose(0.0, 0.0, 0.6), np.eye(3) * 0.01, Scan(Pose(), 2, rays=b"r"), overlap=0.0)
+        self.assertEqual(len(turned.places), 1)
+
+        s1 = Scan(Pose(0.0, 0.0, 0.0), 1, rays=b"a")
+        s2 = Scan(Pose(0.2, 0.0, 0.0), 2, rays=b"b")
+        s3 = Scan(Pose(0.01, 0.0, 0.01), 3, rays=b"c")
+        self.assertFalse(_new_acquisition(s3, (s1, s2)))
+
+        # _bounded removes the dense redundant scan in place-1 before touching the sole non-ref scan in place-0.
+        big_rays = b"x" * 1200
+        p0 = Keyframe("place-0", Pose(0.0, 0.0, 0.0), (0,) * 9, (
+            Scan(Pose(0.0, 0.0, 0.0), 1, rays=big_rays),
+            Scan(Pose(0.1, 0.0, 0.0), 2, rays=big_rays),
+        ))
+        p1 = Keyframe("place-1", Pose(0.3, 0.0, 0.0), (0,) * 9, (
+            Scan(Pose(0.0, 0.0, 0.0), 3, rays=big_rays),
+            Scan(Pose(0.01, 0.0, 0.0), 4, rays=big_rays),
+            Scan(Pose(0.015, 0.0, 0.0), 5, rays=big_rays),
+        ))
+        thinned = slam._bounded((p0, p1))
+        self.assertEqual(len(thinned[0].scans), 2)
+        self.assertLess(len(thinned[1].scans), 3)

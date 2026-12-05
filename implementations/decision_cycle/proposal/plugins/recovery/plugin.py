@@ -219,9 +219,10 @@ class Recovery:
         if mission.serving is not None:
             probe = sweep_command(contract, mission.serving, goal=None, creep=mission.creep_speed)
             direction = 1 if probe.throttle > 0 else -1
-            return replace(probe, steering=-direction * side * abs(probe.steering))
+            # A probe that goes straight still has to turn toward the open side.
+            return replace(probe, steering=-direction * side * max(abs(probe.steering), 1.0))
         z_score = NormalDist().inv_cdf(1.0 - mission.eps)
         candidates = arcs(kinematics, contract.envelope, horizon=0.3, count=5,
                           z_score=z_score, reverse=True, margin=MARGIN)
-        sweep = max(candidates, key=lambda arc: (side * arc.end[2], arc.travel))
+        sweep = max(candidates, key=lambda arc: (arc.travel > 0.0, side * arc.end[2], arc.travel))
         return command(sweep, kinematics, mission.creep_speed if sweep.travel > 0.0 else 0.0)

@@ -19,6 +19,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from statistics import NormalDist
 
+import numpy as np
+
 from autonomy.decision_cycle.action.publication import read_control_applications
 from autonomy.decision_cycle.proposal.values import ProposedVehicleCommand
 from autonomy.shared_memory import SharedMemory
@@ -302,6 +304,113 @@ def to_go(pose: Pose, point: tuple[float, float], heading: float | None, radius:
                reverse_weight * reverse_cost + (cusp if moving > 0 else 0.0))
 
 
+def _batch_path_to_point(xs: np.ndarray, ys: np.ndarray, yaws: np.ndarray, *,
+                         px: float, py: float, radius: float) -> np.ndarray:
+    """Vectorized ``path_to_point`` over arrays of poses."""
+    dx, dy = px - xs, py - ys
+    cos, sin = np.cos(yaws), np.sin(yaws)
+    lx, ly = dx * cos + dy * sin, -dx * sin + dy * cos
+    best = np.full(xs.shape, np.inf, dtype=np.float64)
+    for side in (1.0, -1.0):
+        yc = ly - side * radius
+        dist = np.hypot(lx, yc)
+        valid = dist >= radius
+        tangent = np.arctan2(yc, lx) - side * np.arccos(np.clip(radius / np.where(valid, dist, radius), -1.0, 1.0))
+        turn = side * (tangent + side * math.pi / 2)
+        turn = np.where(np.abs(turn) > 1e-9, np.mod(turn, math.tau), 0.0)
+        cand = radius * turn + np.sqrt(np.maximum(dist * dist - radius * radius, 0.0))
+        best = np.where(valid & (cand < best), cand, best)
+    return np.where(np.isfinite(best), best, math.tau * radius)
+
+
+def _batch_csc(d: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    sa, sb, ca, cb, cab = np.sin(a), np.sin(b), np.cos(a), np.cos(b), np.cos(a - b)
+    best = np.full(d.shape, np.inf, dtype=np.float64)
+    for sign in (1.0, -1.0):
+        sq = 2.0 + d * d - 2.0 * cab + 2.0 * sign * d * (sa - sb)
+        turn = np.arctan2(sign * (cb - ca), d + sign * (sa - sb))
+        cand = np.mod(sign * (turn - a), math.tau) + np.sqrt(np.maximum(sq, 0.0)) + np.mod(sign * (b - turn), math.tau)
+        best = np.where((sq >= 0.0) & (cand < best), cand, best)
+    for sign in (1.0, -1.0):
+        sq = -2.0 + d * d + 2.0 * cab + 2.0 * sign * d * (sa + sb)
+        straight = np.sqrt(np.maximum(sq, 0.0))
+        turn = np.arctan2(-sign * (ca + cb), d + sign * (sa + sb)) - np.arctan2(-2.0 * sign, straight)
+        cand = np.mod(sign * (turn - a), math.tau) + straight + np.mod(sign * (turn - b), math.tau)
+        best = np.where((sq >= 0.0) & (cand < best), cand, best)
+    return best
+
+
+def _batch_ccc(d: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    sines, cosines = np.sin(a) - np.sin(b), np.cos(a) - np.cos(b)
+    base = 6.0 - d * d + 2.0 * np.cos(a - b)
+    best = np.full(d.shape, np.inf, dtype=np.float64)
+    for side in (1.0, -1.0):
+        cos_m = (base + 2.0 * d * (side * sines)) / 8.0
+        middle = np.mod(math.tau - np.arccos(np.clip(cos_m, -1.0, 1.0)), math.tau)
+        first = np.mod(side * a - np.arctan2(cosines, d - side * sines) + middle / 2.0, math.tau)
+        third = np.mod(side * (a - b) - first + middle, math.tau)
+        cand = first + middle + third
+        best = np.where((np.abs(cos_m) <= 1.0) & (cand < best), cand, best)
+    return best
+
+
+def _batch_dubins_length(xs: np.ndarray, ys: np.ndarray, yaws: np.ndarray, *,
+                         gx: float, gy: float, gyaw: float, radius: float) -> np.ndarray:
+    """Vectorized ``path_to_pose`` over arrays of poses."""
+    dx, dy = gx - xs, gy - ys
+    d = np.hypot(dx, dy) / radius
+    theta = np.where(d > 1e-12, np.arctan2(dy, dx), 0.0)
+    a, b = np.mod(yaws - theta, math.tau), np.mod(gyaw - theta, math.tau)
+    return radius * np.minimum(_batch_csc(d, a, b), _batch_ccc(d, a, b))
+
+
+def _batch_remaining(xs: np.ndarray, ys: np.ndarray, yaws: np.ndarray, directions: np.ndarray, *,
+                     point: tuple[float, float], heading: float | None, radius: float,
+                     reverse_weight: float, cusp: float,
+                     position_tolerance: float, heading_tolerance: float) -> np.ndarray:
+    px, py = point
+    arrived = np.hypot(px - xs, py - ys) <= position_tolerance
+    if heading is not None:
+        arrived &= np.abs(np.remainder(heading - yaws, math.tau)) <= heading_tolerance
+        fwd = _batch_dubins_length(xs, ys, yaws, gx=px, gy=py, gyaw=heading, radius=radius)
+        rev = _batch_dubins_length(xs, ys, yaws + math.pi, gx=px, gy=py, gyaw=heading + math.pi, radius=radius)
+    else:
+        fwd = _batch_path_to_point(xs, ys, yaws, px=px, py=py, radius=radius)
+        rev = _batch_path_to_point(xs, ys, yaws + math.pi, px=px, py=py, radius=radius)
+    cost = np.minimum(fwd + np.where(directions < 0, cusp, 0.0),
+                      reverse_weight * rev + np.where(directions > 0, cusp, 0.0))
+    return np.where(arrived, 0.0, cost)
+
+
+def _score_first_legs(
+    usable: list[Arc], point: tuple[float, float], heading: float | None, *,
+    radius: float, min_travel: float, reverse_weight: float, moving: int, cusp: float,
+    position_tolerance: float, heading_tolerance: float,
+) -> tuple[float, Arc]:
+    min_sample = max(1, round(min_travel / STEP))
+    xs, ys, yaws, dirs, costs, indices = [], [], [], [], [], []
+    for arc_idx, arc in enumerate(usable):
+        weight = reverse_weight if arc.direction < 0 else 1.0
+        for sample in range(min_sample, round(arc.travel / STEP) + 1):
+            px, py, pyaw = pose_on_arc(arc.curvature, arc.direction * sample * STEP)
+            xs.append(px); ys.append(py); yaws.append(pyaw); dirs.append(arc.direction)
+            costs.append(weight * sample * STEP); indices.append(arc_idx)
+    rem = _batch_remaining(
+        np.asarray(xs, dtype=np.float64), np.asarray(ys, dtype=np.float64),
+        np.asarray(yaws, dtype=np.float64), np.asarray(dirs, dtype=np.int64),
+        point=point, heading=heading, radius=radius, reverse_weight=reverse_weight, cusp=cusp,
+        position_tolerance=position_tolerance, heading_tolerance=heading_tolerance,
+    )
+    best_per_arc = np.full(len(usable), np.inf, dtype=np.float64)
+    np.minimum.at(best_per_arc, np.asarray(indices, dtype=np.intp), np.asarray(costs, dtype=np.float64) + rem)
+    scored = [
+        float(best_per_arc[i]) + (cusp if moving and arc.direction != moving else 0.0) + 1e-3 * abs(arc.curvature)
+        for i, arc in enumerate(usable)
+    ]
+    chosen_idx = min(range(len(usable)), key=scored.__getitem__)
+    return scored[chosen_idx], usable[chosen_idx]
+
+
 def best_arc(candidates: list[Arc], point: tuple[float, float], heading: float | None, *, radius: float,
              min_travel: float, reverse_weight: float, moving: int = 0, cusp: float = 0.0,
              clearance: PolarClearance | None = None, position_tolerance: float = 0.0,
@@ -317,39 +426,34 @@ def best_arc(candidates: list[Arc], point: tuple[float, float], heading: float |
     usable = [arc for arc in candidates if arc.travel >= min_travel]
     if not usable:
         return None
-
-    def remaining(pose: Pose, direction: int) -> float:
-        distance = math.hypot(point[0] - pose[0], point[1] - pose[1])
-        if distance <= position_tolerance and (
-            heading is None or abs(math.remainder(heading - pose[2], math.tau)) <= heading_tolerance
-        ):
-            return 0.0
-        return to_go(pose, point, heading, radius, reverse_weight, moving=direction, cusp=cusp)
-
-    def cost(arc: Arc) -> float:
-        weight = reverse_weight if arc.direction < 0 else 1.0
-        best = math.inf
-        for sample in range(max(1, round(min_travel / STEP)), round(arc.travel / STEP) + 1):
-            pose = pose_on_arc(arc.curvature, arc.direction * sample * STEP)
-            best = min(best, weight * sample * STEP + remaining(pose, arc.direction))
-        switch = cusp if moving and arc.direction != moving else 0.0
-        return best + switch + 1e-3 * abs(arc.curvature)
-
-    best, chosen = min(((cost(arc), arc) for arc in usable), key=lambda scored: scored[0])
-    here = remaining((0.0, 0.0, 0.0), moving)
-    improves = best < here - STEP / 4
-    continues = chosen.travel >= 4 * STEP and best <= here + STEP / 4
-    if clearance is None or improves or continues:
+    best, chosen = _score_first_legs(
+        usable, point, heading, radius=radius, min_travel=min_travel, reverse_weight=reverse_weight,
+        moving=moving, cusp=cusp, position_tolerance=position_tolerance, heading_tolerance=heading_tolerance,
+    )
+    arrived0 = math.hypot(*point) <= position_tolerance and (
+        heading is None or abs(math.remainder(heading, math.tau)) <= heading_tolerance
+    )
+    here = 0.0 if arrived0 else to_go((0.0, 0.0, 0.0), point, heading, radius, reverse_weight, moving=moving, cusp=cusp)
+    if clearance is None or best < here - STEP / 4 or (chosen.travel >= 4 * STEP and best <= here + STEP / 4):
         return chosen
-
-    # The shortest open-space continuation can start by driving into a wall.
     # Look for a second clear leg before committing to the first in a tight spot.
+    leg_xs, leg_ys, leg_yaws, leg_dirs, leg_costs, leg_arcs = [], [], [], [], [], []
     for arc in usable:
         switch = cusp if moving and moving != arc.direction else 0.0
         for end, direction, travel_cost in _second_legs(arc, clearance, radius, reverse_weight, cusp):
-            total = travel_cost + switch + remaining(end, direction)
-            if total < best:
-                best, chosen = total, arc
+            leg_xs.append(end[0]); leg_ys.append(end[1]); leg_yaws.append(end[2])
+            leg_dirs.append(direction); leg_costs.append(travel_cost + switch); leg_arcs.append(arc)
+    if leg_xs:
+        leg_rem = _batch_remaining(
+            np.asarray(leg_xs, dtype=np.float64), np.asarray(leg_ys, dtype=np.float64),
+            np.asarray(leg_yaws, dtype=np.float64), np.asarray(leg_dirs, dtype=np.int64),
+            point=point, heading=heading, radius=radius, reverse_weight=reverse_weight, cusp=cusp,
+            position_tolerance=position_tolerance, heading_tolerance=heading_tolerance,
+        )
+        leg_totals = np.asarray(leg_costs, dtype=np.float64) + leg_rem
+        min_idx = int(np.argmin(leg_totals))
+        if float(leg_totals[min_idx]) < best:
+            return leg_arcs[min_idx]
     return chosen
 
 

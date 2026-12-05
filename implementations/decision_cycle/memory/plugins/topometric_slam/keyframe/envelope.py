@@ -28,8 +28,9 @@ SWEEP_GAP_TAU, SWEEP_ROOM_TAU, SWEEP_SECTOR = 0.12, 0.08, math.pi / 12
 OBSTACLE_PAD = 0.025 * math.sqrt(0.5)
 FLOOR_PAD = OBSTACLE_PAD
 # The map's floor counts near the vehicle, where the camera cannot see beside or
-# behind it and the polar samples are close enough (under 2.2 cm apart) that no
-# obstacle fits between them. Farther out, the retained views decide.
+# behind it. Within this range (action-seconds, like every distance here) the
+# bearing samples are closer together than the map's cells, so reading the map
+# there loses nothing it holds. Farther out, the retained views decide.
 REMEMBERED_FLOOR = 0.25
 
 BEARINGS = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)

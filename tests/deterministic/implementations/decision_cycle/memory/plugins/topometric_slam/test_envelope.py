@@ -204,7 +204,7 @@ class PolarEnvelopeTests(unittest.TestCase):
 
     def test_wall_gap_bridges_against_a_wall_whose_floor_is_known(self):
         # Beside a wall, unknown floor next to the path stops travel at once (unknown 0),
-        # but the floor up to the wall 0.14 m away is known on each bearing.
+        # but the floor up to the wall 0.14 away is known on each bearing.
         rings, count = envelope._rings(FAR), envelope.ENVELOPE_BEARINGS
         far = np.full(count, FAR)
         limits = envelope._ObstacleLimits(far, far, np.full(count, 0.14), np.full(count, 0.01),

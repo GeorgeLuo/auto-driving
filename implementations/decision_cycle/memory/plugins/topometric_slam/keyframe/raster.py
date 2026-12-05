@@ -309,6 +309,26 @@ def _expand_observations(shape: tuple[int, int], sl: tuple[slice, slice], local:
 
 
 @dataclass(frozen=True, eq=False)
+class MappedFloor:
+    """Read the fused map at points in the place-0 frame.
+
+    The map keeps every scan it has fused, so it remembers floor that the scans
+    retained near the vehicle no longer show.
+    """
+
+    grid: FloorGrid
+    observations: Observations
+
+    def at(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Whether each point is mapped floor, and whether that floor was driven over or verified by floor tracks."""
+        i, j, inside = self.grid.cells(points[:, 0], points[:, 1])
+        seen = self.observations
+        clear = inside & ~seen.verified[i, j] & np.isnan(seen.prior_sigma[i, j])
+        verified = clear & (seen.free[i, j] | seen.footprint[i, j])
+        return verified | (clear & seen.prior_free[i, j]), verified
+
+
+@dataclass(frozen=True, eq=False)
 class FusionCache:
     """Hold the fused cells of every scan fused so far, so each tick adds only what changed.
 

@@ -12,14 +12,18 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe impo
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import FLAT, PRIOR, VERIFIED
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
-    EVIDENCE_SCALE, FLOOR, FLOOR_RAY, RAY, SCALE, Keyframe, Scan, _FloorBounds,
+    EVIDENCE_SCALE, FLOOR, FLOOR_RAY, RAY, SCALE, Keyframe, MappedFloor, Scan, _FloorBounds, project,
 )
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FloorGrid
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import Optics
 
 HEIGHT, FAR, RADIUS = 0.2, 3.0, 0.08
 OPTICS = Optics(300, 0, 0.2, 0, (0.0,) * 16, 3)
 IMAGE_SIZE = (640, 480)
 FORWARD = envelope.ENVELOPE_BEARINGS // 2
+GRID = FloorGrid(12.0, 12.0)
+# A map with nothing fused, so each test sees only the floor its scans show.
+UNMAPPED = MappedFloor(GRID, project(GRID, (), height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS))
 
 
 def _view(
@@ -47,7 +51,7 @@ def _place(*scans: Scan) -> Keyframe:
 
 def _build(*scans: Scan, height: float = HEIGHT, optics: Optics = OPTICS):
     return envelope.build_polar_envelope(
-        Pose(), (_place(*scans),), height=height, optics=optics, far=FAR, radius=RADIUS, scale=1, tick=1,
+        Pose(), (_place(*scans),), height=height, optics=optics, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, tick=1,
     )
 
 
@@ -86,7 +90,7 @@ class PolarEnvelopeTests(unittest.TestCase):
         self.assertTrue(any(need.bearing == 0 and need.excitation == "rotational_sweep" for need in needs))
         presence = envelope.polar_floor_mask(
             np.array(((0.11, 0), (0.39, 0), (0.60, 0))), (_place(scan),),
-            height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1,
+            height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, pose=Pose(),
         )
         np.testing.assert_array_equal(presence[0], [False, False, False])
         np.testing.assert_array_equal(presence[1], [False, True, False])
@@ -117,7 +121,7 @@ class PolarEnvelopeTests(unittest.TestCase):
                        for i in range(20))
         with patch.object(envelope, "endpoints", wraps=envelope.endpoints) as project:
             result, _ = envelope.build_polar_envelope(
-                Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, tick=200,
+                Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, tick=200,
             )
         self.assertEqual(project.call_count, 1)
         self.assertEqual(len(result.tau), envelope.ENVELOPE_BEARINGS)
@@ -179,7 +183,7 @@ class PolarEnvelopeTests(unittest.TestCase):
             with self.subTest(expected=expected, prior_views=len(scans) - 1):
                 verified, imaged = envelope.polar_floor_mask(
                     point, (_place(*scans),), height=HEIGHT, optics=OPTICS, far=FAR,
-                    radius=RADIUS, scale=1, pose=Pose(),
+                    radius=RADIUS, scale=1, mapped=UNMAPPED, pose=Pose(),
                 )
                 self.assertEqual(imaged.item(), expected)
                 self.assertFalse(verified.item())
@@ -194,9 +198,25 @@ class PolarEnvelopeTests(unittest.TestCase):
         self.assertLessEqual(len(visible), 16)
         self.assertIn(history, [scan for _, scan in visible])
         _, imaged = envelope.polar_floor_mask(
-            np.array(((0.1, 0.0),)), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, pose=Pose(),
+            np.array(((0.1, 0.0),)), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, pose=Pose(),
         )
         self.assertTrue(imaged[0])
+
+    def test_mapped_floor_counts_only_near_the_vehicle(self):
+        # The map saw floor ahead of place-0; the vehicle now faces away from it.
+        history = _view(np.linspace(-0.9, 0.9, 65), 1.0, 0.02, FLOOR, pose=Pose(-0.25, 0, 0))
+        mapped = MappedFloor(GRID, project(GRID, (_place(history),), height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS))
+        facing_away = Pose(0, 0, math.pi)
+        current = _view(np.linspace(-0.9, 0.9, 65), 1.6, 0.01, PRIOR, pose=facing_away, tick=3)
+        points = np.array(((-0.1, 0.0), (0.1, 0.0), (0.4, 0.6), (0.5, 0.0)))
+        np.testing.assert_array_equal(mapped.at(points)[0], [True, True, True, True])
+        for remembered, expected in ((UNMAPPED, [False, False, False, False]), (mapped, [True, True, False, False])):
+            with self.subTest(mapped=remembered is mapped):
+                _, imaged = envelope.polar_floor_mask(
+                    points, (_place(current),), height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1,
+                    mapped=remembered, pose=facing_away,
+                )
+                np.testing.assert_array_equal(imaged, expected)
 
     def test_polar_envelope_uncached_latency_under_budget(self):
         angles = np.linspace(-0.9, 0.9, 65)
@@ -220,7 +240,7 @@ class PolarEnvelopeTests(unittest.TestCase):
             places.append(Keyframe(f"place-{place}", Pose(), (0,) * 9, tuple(group)))
         places = tuple(places)
         envelope.build_polar_envelope(
-            Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, tick=1,
+            Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, tick=1,
         )
         # Use CPU time here so parallel test scheduling does not count as envelope work.
         # The uncached replay reports wall-clock latency.
@@ -228,7 +248,7 @@ class PolarEnvelopeTests(unittest.TestCase):
         for tick in range(2, 7):
             start = time.process_time()
             envelope.build_polar_envelope(
-                Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, tick=tick,
+                Pose(), places, height=HEIGHT, optics=OPTICS, far=FAR, radius=RADIUS, scale=1, mapped=UNMAPPED, tick=tick,
             )
             elapsed_ms.append((time.process_time() - start) * 1000)
         self.assertLess(max(elapsed_ms), 10.0)

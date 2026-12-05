@@ -15,7 +15,7 @@ from .motion import Pose, rotation
 from .parallax import A, B, FLAT, VERIFIED, W_min
 from .raster import (
     EVIDENCE_SCALE, FLOOR_RAY, MIN_PRIOR_ODDS, MISSING, RAY, SCALE,
-    Keyframe, Scan, _FloorBounds, _intersect, _localization_weight, _nearest_column, _scan_near, endpoints, ray_angles,
+    Keyframe, MappedFloor, Scan, _FloorBounds, _intersect, _localization_weight, _nearest_column, _scan_near, endpoints, ray_angles,
 )
 
 ENVELOPE_BEARINGS = 72
@@ -27,6 +27,10 @@ FOOTPRINT_BIN = 0.02
 SWEEP_GAP_TAU, SWEEP_ROOM_TAU, SWEEP_SECTOR = 0.12, 0.08, math.pi / 12
 OBSTACLE_PAD = 0.025 * math.sqrt(0.5)
 FLOOR_PAD = OBSTACLE_PAD
+# The map's floor counts near the vehicle, where the camera cannot see beside or
+# behind it and the polar samples are close enough (under 2.2 cm apart) that no
+# obstacle fits between them. Farther out, the retained views decide.
+REMEMBERED_FLOOR = 0.25
 
 BEARINGS = np.linspace(-math.pi, math.pi, ENVELOPE_BEARINGS, endpoint=False)
 DIRECTIONS = np.column_stack((np.cos(BEARINGS), np.sin(BEARINGS)))
@@ -364,11 +368,21 @@ def _faces_bounds(pose: Pose, lower: np.ndarray, upper: np.ndarray) -> bool:
     return (x - pose.x) * cosine + (z - pose.z) * sine > 0
 
 
+def _remembered_floor(mapped: MappedFloor, points: np.ndarray, pose: Pose) -> tuple[np.ndarray, np.ndarray]:
+    """The map's floor and verified floor at points within ``REMEMBERED_FLOOR`` of the vehicle."""
+    known, verified = mapped.at(points)
+    near = np.hypot(points[:, 0] - pose.x, points[:, 1] - pose.z) <= REMEMBERED_FLOOR
+    return known & near, verified & near
+
+
 def _floor_mask(
-    points: np.ndarray, footprint: np.ndarray, vis_views: list[_View], track_views: list[_View], radius: float,
+    points: np.ndarray, footprint: np.ndarray, vis_views: list[_View], track_views: list[_View], radius: float, *,
+    remembered: tuple[np.ndarray, np.ndarray],
 ) -> tuple[np.ndarray, np.ndarray]:
-    verified = _footprint_mask(points, footprint, radius)
-    imaged = verified.copy()
+    """Start from the floor remembered near the vehicle, then add what the retained views and path show."""
+    imaged, verified = remembered
+    verified = verified | _footprint_mask(points, footprint, radius)
+    imaged |= verified
     if not len(points):
         return verified, imaged
     lower, upper = points.min(axis=0), points.max(axis=0)
@@ -406,12 +420,13 @@ def _within(points: np.ndarray, indices: np.ndarray, pose: Pose, distance: float
 
 def polar_floor_mask(
     points_world: np.ndarray, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
-    far: float, radius: float, scale: float, pose: Pose | None = None,
+    far: float, radius: float, scale: float, mapped: MappedFloor, pose: Pose,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Evaluate the production floor predicate at arbitrary points in the place-0 frame."""
     visible, tracks, footprint = _scan_window(pose, places, far, radius)
     return _floor_mask(points_world, footprint, _views(visible, height, optics, far, scale, observer=pose),
-                       _views(tracks, height, optics, far, scale, observer=pose), radius)
+                       _views(tracks, height, optics, far, scale, observer=pose), radius,
+                       remembered=_remembered_floor(mapped, points_world, pose))
 
 
 def _relative(view: _View, tick: int | None) -> _View:
@@ -686,11 +701,13 @@ def _unknown_reach(known: np.ndarray, rings: np.ndarray, radius: float, far: flo
 
 def _polar_floor(
     pose: Pose, footprint: np.ndarray, vis_views: list[_View], track_views: list[_View], *, far: float, radius: float,
+    mapped: MappedFloor,
 ) -> _PolarFloor:
     rings = _rings(far)
     samples = DIRECTIONS[:, None, :] * rings[None, :, None]
     world = pose.points(np.concatenate((samples.reshape(-1, 2), REVERSE_PROBE)))
-    verified, imaged = _floor_mask(world, footprint, vis_views, track_views, radius)
+    verified, imaged = _floor_mask(world, footprint, vis_views, track_views, radius,
+                                   remembered=_remembered_floor(mapped, world, pose))
     known = imaged[:-len(REVERSE_PROBE)].reshape(samples.shape[:2])
     unverified = known & ~verified[:-len(REVERSE_PROBE)].reshape(known.shape)
     unknown = _unknown_reach(known, rings, radius, far)
@@ -754,7 +771,7 @@ def _sweep_needs(obstacle: np.ndarray, gap: np.ndarray, *, reverse_known: bool, 
 
 def build_polar_envelope(
     pose: Pose, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
-    far: float, radius: float, scale: float, tick: int, current: Scan | None = None,
+    far: float, radius: float, scale: float, tick: int, mapped: MappedFloor, current: Scan | None = None,
 ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
     """Fuse local obstacles and floor support in the current counterclockwise body frame."""
     nearby = _nearby_scans(pose, places, far, current)
@@ -767,7 +784,7 @@ def build_polar_envelope(
     limits = _obstacle_clearance(
         pose, visible, vis_views, height=height, optics=optics, far=far, radius=radius, scale=scale,
     )
-    floor = _polar_floor(pose, footprint, vis_views, track_views, far=far, radius=radius)
+    floor = _polar_floor(pose, footprint, vis_views, track_views, far=far, radius=radius, mapped=mapped)
     unknown = _without_wall_moat(floor, limits, far=far, radius=radius, scale=scale)
     envelope, obstacle, gap = _publish(limits, floor, unknown, far=far)
     return envelope, _sweep_needs(obstacle, gap, reverse_known=floor.reverse_known, tick=tick)

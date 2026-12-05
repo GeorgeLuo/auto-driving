@@ -18,7 +18,7 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.enve
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose, rotation
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import FLAT, PRIOR, VERIFIED
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
-    CAPPED, FLOOR, MISSING, RAY, Columns, Scan, floor_contributions,
+    CAPPED, FLOOR, MISSING, RAY, Columns, MappedFloor, Scan, floor_contributions,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import Optics
@@ -226,7 +226,7 @@ class StreakSlam(KeyframeTopometricSlam):
         counts["prior_floor_leaks"] = int((attributed & observations.prior_free).sum())
         overshoots, details = _convention_a_overshoots(estimate.envelope, self.trajectory)
         counts.update(overshoots)
-        counts.update(self._polar_floor_leaks(state))
+        counts.update(self._polar_floor_leaks(state, observations))
         self.totals.update(counts)
         counts.update(columns=len(self.rows), true_wall_columns=len(walls), flat_wall_columns=flat_walls,
                       flat_extensions=len(excess), unexplained_scan_free=int(attributed.sum()))
@@ -236,12 +236,12 @@ class StreakSlam(KeyframeTopometricSlam):
                                      "polar_overshoots": details}) + "\n")
         return state, estimate
 
-    def _polar_floor_leaks(self, state) -> dict[str, int]:
+    def _polar_floor_leaks(self, state, observations) -> dict[str, int]:
         body = (DIRECTIONS[:, None, :] * _rings(VIEW_RANGE)[None, :, None]).reshape(-1, 2)
         points = state.pose.points(body)
         verified, imaged = polar_floor_mask(
             points, state.places, height=state.height, optics=state.optics, far=VIEW_RANGE, radius=self.radius,
-            scale=state.prior_scale, pose=state.pose,
+            scale=state.prior_scale, mapped=MappedFloor(self.grid, observations), pose=state.pose,
         )
         x, z = world_point(self.trajectory.origin, *points.T, self.trajectory.scene.full_speed)
         solid = np.zeros(len(points), dtype=bool)

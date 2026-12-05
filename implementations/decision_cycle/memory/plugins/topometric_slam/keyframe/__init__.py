@@ -24,8 +24,8 @@ from .envelope import build_polar_envelope
 from .motion import Odometry, Pose, bearings_from_tracks, integrate, rotation
 from .parallax import BearingEvidence, TrackAnchor, arbitrate
 from .raster import (
-    MAX_PATH_POINTS, SCALE, Columns, FusionCache, Keyframe, Observations, Scan, contour, encode_columns, encode_floor, encode_path,
-    floor_columns, project_incremental,
+    MAX_PATH_POINTS, SCALE, Columns, FusionCache, Keyframe, MappedFloor, Observations, Scan, contour, encode_columns,
+    encode_floor, encode_path, floor_columns, project_incremental,
 )
 from .registration import Contour, register
 
@@ -174,7 +174,8 @@ class KeyframeTopometricSlam:
     ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
         return build_polar_envelope(
             state.pose, state.places, height=state.height, optics=state.optics, far=VIEW_RANGE,
-            radius=self.radius, scale=state.prior_scale, tick=state.frame_index, current=current,
+            radius=self.radius, scale=state.prior_scale, tick=state.frame_index,
+            mapped=MappedFloor(self.grid, state.fusion.observations), current=current,
         )
 
     def _observe_tick(

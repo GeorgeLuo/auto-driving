@@ -202,6 +202,20 @@ class PolarEnvelopeTests(unittest.TestCase):
         )
         self.assertTrue(imaged[0])
 
+    def test_wall_gap_bridges_against_a_wall_whose_floor_is_known(self):
+        # Beside a wall, unknown floor next to the path stops travel at once (unknown 0),
+        # but the floor up to the wall 0.14 m away is known on each bearing.
+        rings, count = envelope._rings(FAR), envelope.ENVELOPE_BEARINGS
+        far = np.full(count, FAR)
+        limits = envelope._ObstacleLimits(far, far, np.full(count, 0.14), np.full(count, 0.01),
+                                          np.zeros(count, bool), np.full(count, envelope.SIGMA))
+        for floor_known, expected in ((rings <= 0.10, FAR), (np.zeros(len(rings), bool), 0.0)):
+            with self.subTest(floor_known=bool(floor_known.any())):
+                known = np.tile(floor_known, (count, 1))
+                floor = envelope._PolarFloor(rings, np.zeros(count), np.zeros_like(known), False, known)
+                unknown = envelope._without_wall_moat(floor, limits, far=FAR, radius=RADIUS, scale=1)
+                np.testing.assert_array_equal(unknown, np.full(count, expected))
+
     def test_mapped_floor_counts_only_near_the_vehicle(self):
         # The map saw floor ahead of place-0; the vehicle now faces away from it.
         history = _view(np.linspace(-0.9, 0.9, 65), 1.0, 0.02, FLOOR, pose=Pose(-0.25, 0, 0))

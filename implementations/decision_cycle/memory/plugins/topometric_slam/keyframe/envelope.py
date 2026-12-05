@@ -723,7 +723,7 @@ def _without_wall_moat(
     nearer_prior = (prior == obstacle) & (prior < np.minimum(verified, contact))
     nearer_verified = (verified == obstacle) & (verified < contact)
     obs_sigma = np.where(nearer_prior, prior_sigma, np.where(nearer_verified, verified_sigma, SIGMA))
-    has_floor = np.any(floor.known & (floor.rings <= floor.unknown[:, None]), axis=1)
+    has_floor = np.any(floor.known & (floor.rings <= obstacle[:, None]), axis=1)
     obstacle_radius = math.sqrt(2) * radius + OBSTACLE_PAD
     # Bridge only the gap explained by the limiting obstacle and floor pad.
     slack = np.maximum(2 * scale * obs_sigma, 2 * FLOOR_PAD) + obstacle_radius

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 
@@ -310,9 +310,10 @@ def _expand_observations(shape: tuple[int, int], sl: tuple[slice, slice], local:
 
 @dataclass(frozen=True, eq=False)
 class FusionCache:
-    """Hold the fused cells of the retained scans so each tick adds only what changed.
+    """Hold the fused cells of every scan fused so far, so each tick adds only what changed.
 
-    The arrays are derived from the Place scans and can always be rebuilt from them.
+    A scan dropped from the Places keeps its cells here; rebuilding from the
+    Places recovers only the scans still retained.
     A cache is never changed once returned: extending it copies the arrays.
     """
 
@@ -322,6 +323,11 @@ class FusionCache:
     observations: Observations
     memo: dict
     bounds: tuple[int, int, int, int] | None = None
+
+    @classmethod
+    def empty(cls, meta: tuple, shape: tuple[int, int]) -> FusionCache:
+        """A cache that has fused nothing yet."""
+        return cls(meta, (), Fusion.empty(shape), _empty_observations(shape), {}, (0, 0, 0, 0))
 
 
 def project(
@@ -342,44 +348,31 @@ def project_incremental(
     cache: FusionCache | None, grid: FloorGrid, places: tuple[Keyframe, ...], *, height: float | None,
     optics: Optics | None, far: float, radius: float, scale: float = 1.0,
 ) -> tuple[Observations, FusionCache]:
-    """Fuse the retained scans, starting from ``cache`` when its scans are still a prefix of them.
+    """Fuse each retained scan once, starting from ``cache`` while the geometry is unchanged.
 
     A scan's cells depend only on its own rays, its Place pose and the acquisition
-    geometry, so they are computed once. Adding a scan, or growing the footprint a
-    scan already recorded, only sets more cells. Dropping or moving a scan, or
-    changing the geometry, replays the stored cells of what remains.
+    geometry, so they are computed once, and the order scans are fused in does not
+    matter. A new scan, or a footprint that grows, only sets more cells. A scan
+    dropped from the retained window keeps the cells it added, so the map does not
+    forget what it saw. Changing the geometry replays the scans still retained.
+    Places keep the pose they were created with; a scan under a different pose is
+    fused as a new scan.
     """
     meta = (grid, height, optics, far, radius, scale)
     entries = tuple((place.pose, scan) for place in places for scan in place.scans)
-    base = cache if cache is not None and cache.meta == meta else None
-    extend = base is not None and _extends(base.entries, entries)
-    memo = {} if base is None else base.memo
+    base = cache if cache is not None and cache.meta == meta else FusionCache.empty(meta, grid.shape)
+    added, grown = _unfused(base.entries, entries)
+    memo = base.memo
+    if not added and not _footprints_add(base.fusion, memo, grid, grown, radius):
+        return base.observations, replace(base, entries=entries)
+    fusion = base.fusion.copy()
+    active_bounds = _open_bounds(base.bounds, grid.shape)
     setting = (grid, height, optics, far, radius, scale)
-    if extend:
-        known = len(base.entries)
-        grown = [index for index in range(known) if base.entries[index][1].footprint is not entries[index][1].footprint]
-        if len(entries) == known and not any(
-            _footprint_adds(base.fusion, memo, grid, place_pose=pp, scan=sc, radius=radius) for pp, sc in (entries[i] for i in grown)
-        ):
-            return base.observations, base
-        fusion = base.fusion.copy()
-        if base.bounds is None:
-            active_bounds: list[int] | None = None
-        elif base.bounds == (0, 0, 0, 0):
-            active_bounds = [grid.shape[0], 0, grid.shape[1], 0]
-        else:
-            active_bounds = list(base.bounds)
-        for index in grown:
-            pp, sc = entries[index]
-            _apply_footprint(fusion, memo, grid, place_pose=pp, scan=sc, radius=radius, bounds=active_bounds)
-        for place_pose, scan in entries[known:]:
-            _apply_scan(fusion, memo, place_pose, scan=scan, setting=setting, bounds=active_bounds)
-    else:
-        fusion = Fusion.empty(grid.shape)
-        active_bounds = [grid.shape[0], 0, grid.shape[1], 0]
-        for place_pose, scan in entries:
-            _apply_scan(fusion, memo, place_pose, scan=scan, setting=setting, bounds=active_bounds)
-    if not extend or len(memo) > 3 * len(entries) + 64:
+    for place_pose, scan in grown:
+        _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=active_bounds)
+    for place_pose, scan in added:
+        _apply_scan(fusion, memo, place_pose, scan=scan, setting=setting, bounds=active_bounds)
+    if len(memo) > 3 * len(entries) + 64:
         live = {key for place_pose, scan in entries for key in _memo_keys(place_pose, scan)}
         memo = {key: value for key, value in memo.items() if key in live}
     frozen_bounds: tuple[int, int, int, int] | None = None
@@ -390,11 +383,38 @@ def project_incremental(
     return observations, FusionCache(meta, entries, fusion, observations, memo, frozen_bounds)
 
 
-def _extends(before: tuple[tuple[Pose, Scan], ...], after: tuple[tuple[Pose, Scan], ...]) -> bool:
-    return len(after) >= len(before) and all(
-        a[0] == b[0] and a[1].pose == b[1].pose and a[1].rays is b[1].rays and a[1].floor_rays is b[1].floor_rays
-        and a[1].contacts is b[1].contacts for a, b in zip(before, after, strict=False)
-    )
+def _fused_key(place_pose: Pose, scan: Scan) -> tuple:
+    """Name a retained scan by where and when it was acquired; growing its footprint keeps the name."""
+    return place_pose, scan.pose, scan.tick
+
+
+def _unfused(
+    fused: tuple[tuple[Pose, Scan], ...], entries: tuple[tuple[Pose, Scan], ...],
+) -> tuple[list[tuple[Pose, Scan]], list[tuple[Pose, Scan]]]:
+    """Split the retained scans into those not fused yet and fused ones whose footprint has since grown."""
+    before = {_fused_key(place_pose, scan): scan for place_pose, scan in fused}
+    added, grown = [], []
+    for place_pose, scan in entries:
+        previous = before.get(_fused_key(place_pose, scan))
+        if previous is None:
+            added.append((place_pose, scan))
+        elif previous.footprint is not scan.footprint:
+            grown.append((place_pose, scan))
+    return added, grown
+
+
+def _footprints_add(
+    fusion: Fusion, memo: dict, grid: FloorGrid, grown: list[tuple[Pose, Scan]], radius: float,
+) -> bool:
+    """Whether any grown footprint covers cells the fusion has not yet marked traversed."""
+    return any(_footprint_adds(fusion, memo, grid, place_pose=pose, scan=scan, radius=radius) for pose, scan in grown)
+
+
+def _open_bounds(bounds: tuple[int, int, int, int] | None, shape: tuple[int, int]) -> list[int] | None:
+    """Resume tracking the region the fused cells cover; an empty region starts from nothing."""
+    if bounds is None:
+        return None
+    return [shape[0], 0, shape[1], 0] if bounds == (0, 0, 0, 0) else list(bounds)
 
 
 def _memo_keys(place_pose: Pose, scan: Scan) -> tuple[tuple, tuple, tuple]:

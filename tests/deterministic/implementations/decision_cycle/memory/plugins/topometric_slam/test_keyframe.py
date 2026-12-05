@@ -567,14 +567,35 @@ class KeyframeTests(unittest.TestCase):
         np.testing.assert_array_equal(obs2.free, fresh.free)
         np.testing.assert_array_equal(obs2.wall_moat, fresh.wall_moat)
         np.testing.assert_array_equal(obs2.prior_free, fresh.prior_free)
-        # Dropping a scan falls back cleanly and matches fresh project.
+        # Dropping a scan keeps what it saw: its floor and wall moat stay in the map.
         obs_drop, _ = project_incremental(cache2, grid, p1, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
-        np.testing.assert_array_equal(obs_drop.verified, obs1.verified)
+        self.assertFalse(np.array_equal(obs2.prior_free, obs1.prior_free))
+        np.testing.assert_array_equal(obs_drop.prior_free, obs2.prior_free)
+        np.testing.assert_array_equal(obs_drop.wall_moat, obs2.wall_moat)
         # Unlocalized very high-sigma prior does not emit wall moat.
         far_blurry = self._floor_scan(2.5, 0.08, prior=8, odds=0)
         obs_blurry = project(grid, (Keyframe("place-0", Pose(), (0,) * 9, (far_blurry,)),),
                              height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
         self.assertFalse(obs_blurry.wall_moat.any())
+
+    def test_project_incremental_fuses_a_revisit_scan_without_replaying_the_rest(self):
+        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import raster
+        grid = FloorGrid(4, 4, 0.025)
+        scan1 = self._floor_scan(0.8, 0.008, prior=8, odds=2 * A)
+        scan2 = replace(self._floor_scan(1.1, 0.008, prior=8, odds=0), pose=Pose(0.2, 0.0, 0.0), tick=2)
+        revisit = replace(self._floor_scan(0.9, 0.008, prior=8, odds=2 * A), pose=Pose(0.0, 0.1, 0.3), tick=3)
+        second = Keyframe("place-1", Pose(0.3, 0, 0), (0,) * 9, (scan2,))
+        before = (Keyframe("place-0", Pose(), (0,) * 9, (scan1,)), second)
+        # Returning to place-0 stores a scan ahead of place-1's in the retained order.
+        after = (Keyframe("place-0", Pose(), (0,) * 9, (scan1, revisit)), second)
+        _, cache = raster.project_incremental(None, grid, before, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        with patch.object(raster, "_apply_scan", wraps=raster._apply_scan) as applied:
+            observed, _ = raster.project_incremental(cache, grid, after, height=HEIGHT, optics=OPTICS, far=3.0,
+                                                     radius=0.05)
+        self.assertEqual(applied.call_count, 1)
+        fresh = project(grid, after, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
+        for layer in ("verified", "free", "footprint", "prior_free", "wall_moat"):
+            np.testing.assert_array_equal(getattr(observed, layer), getattr(fresh, layer))
 
     def test_place_revisit_handles_small_radius_without_hopping_walls(self):
         slam = KeyframeTopometricSlam(footprint_radius=0.0207)

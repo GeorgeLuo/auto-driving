@@ -1,6 +1,7 @@
 """Homing: routes back to place 0, docks on the origin fix, and stops.
 
-Home follows the cheapest route over traversed portals, one place at a time.
+Home follows the cheapest route over traversed portals, one place at a time,
+keeping the place it heads for until it reaches it or no clear arc leads there.
 Dock drives onto the origin arriving at its heading, since a car-like body
 cannot turn in place to fix its heading afterwards. Stop holds zero
 throttle; the mission confirms the stop.
@@ -14,7 +15,7 @@ from statistics import NormalDist
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
-from implementations.decision_cycle.memory.shared.spatial_contract.values import SpatialContract
+from implementations.decision_cycle.memory.shared.spatial_contract.values import OriginFix, SpatialContract
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     Driving,
     body_point,
@@ -25,11 +26,14 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     open_bearing,
     sweep_command,
 )
+from implementations.decision_cycle.proposal.shared.traversal_strategy.commitment import Subgoal, drive_committed
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import (
-    DOCK_RADIUS, FIX_MAX_AGE, dock_fix, route_waypoint,
+    DOCK_RADIUS, FIX_MAX_AGE, WAYPOINT_REACHED, dock_fix, route_waypoint,
 )
+
+SUBGOAL_KEY = "proposal.homing.subgoal"
 
 
 class Homing:
@@ -57,23 +61,43 @@ class Homing:
         if mission.phase == "dock":
             if dock_fix(contract.origin_fix, self.fix_max_age) is None:
                 return inactive(self.plugin_id, context, "waiting for origin registration")
-            goal, heading, reason = (0.0, 0.0), 0.0, "origin"
+            goal, reason = (0.0, 0.0), "origin"
+            command = drive_toward(contract, goal, self.docking, eps=mission.eps, heading=0.0,
+                                   moving=moving_direction(context.shared_memory))
         else:
-            (goal, reason), heading = home_goal(contract, mission.eps), None
-            fix = contract.origin_fix
-            if (fix is not None and fix.valid and fix.source == "graph" and goal == (0.0, 0.0)
-                    and math.hypot(fix.x, fix.z) <= self.dock_radius):
-                # Aim for the heading of the stored origin view to regain overlap.
-                heading = 0.0
-        command = drive_toward(contract, goal, self.docking if mission.phase == "dock" else self.driving,
-                               eps=mission.eps, heading=heading,
-                               moving=moving_direction(context.shared_memory))
+            command, goal, reason = self._home(context, contract, mission.eps)
         if command is None and mission.serving is not None:
             command = sweep_command(contract, mission.serving, goal=goal, creep=mission.creep_speed)
             reason = "near-field sweep"
         if command is None:
             return inactive(self.plugin_id, context, f"no clear arc toward {reason}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
+
+    def _home(self, context: DecisionFrameContext, contract: SpatialContract, eps: float
+              ) -> tuple[ProposedVehicleCommand | None, tuple[float, float], str]:
+        """Drive toward the kept place on the way home, or the next one when it is reached or out of reach."""
+        moving = moving_direction(context.shared_memory)
+        tried: list[Subgoal] = []
+
+        def toward(subgoal: Subgoal) -> ProposedVehicleCommand | None:
+            tried.append(subgoal)
+            heading = _origin_view_heading(contract.origin_fix, subgoal.point, self.dock_radius)
+            return drive_toward(contract, subgoal.point, self.driving, eps=eps, heading=heading, moving=moving)
+
+        def choose() -> tuple[tuple[float, float], None, str]:
+            point, label = home_goal(contract, eps)
+            return point, None, label
+
+        command = drive_committed(context.shared_memory, SUBGOAL_KEY, "home", contract, choose=choose, drive=toward,
+                                  tolerance=WAYPOINT_REACHED, heading_tolerance=self.driving.heading_tolerance)
+        return command, tried[-1].point, tried[-1].label
+
+
+def _origin_view_heading(fix: OriginFix | None, goal: tuple[float, float], dock_radius: float) -> float | None:
+    """Near the origin on a graph fix, aim for the heading of the stored origin view to regain overlap."""
+    if fix is None or not fix.valid or fix.source != "graph" or goal != (0.0, 0.0):
+        return None
+    return 0.0 if math.hypot(fix.x, fix.z) <= dock_radius else None
 
 
 def home_goal(contract: SpatialContract, eps: float) -> tuple[tuple[float, float], str]:

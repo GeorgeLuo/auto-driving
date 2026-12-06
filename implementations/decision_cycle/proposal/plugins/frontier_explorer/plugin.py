@@ -5,7 +5,9 @@ says to look. Unseen space on the way is no reason to detour, since driving
 on reveals it. When a known obstacle hides the point it routes over the place
 graph to the frontier's anchor place, one place at a time. From the anchor,
 or when no route helps, it heads through the open stretch of the clearance
-envelope nearest the point, lined up with it, as through a doorway.
+envelope nearest the point, lined up with it, as through a doorway. A goal,
+once chosen, is kept until it is reached or no clear arc leads to it, so the
+body does not rock between two goals whose thresholds its own motion crosses.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from dataclasses import dataclass, replace
 from statistics import NormalDist
 
 from autonomy.decision_cycle.context import DecisionFrameContext
-from autonomy.decision_cycle.proposal.values import ActionProposal
+from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Frontier, SpatialContract
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
@@ -27,6 +29,11 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     open_bearing,
     sweep_command,
 )
+from implementations.decision_cycle.proposal.shared.traversal_strategy.commitment import (
+    Subgoal,
+    drive_committed,
+    kept_subgoal,
+)
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import Opening, opening_toward, route_waypoint
@@ -37,6 +44,7 @@ GAP_MARGIN = 0.15  # action-seconds kept short of the far side of a way through
 ALIGN_WITHIN = 0.4  # action-seconds from a viewpoint to start its final alignment
 RETRY_ALIGN_WITHIN = 0.25  # close in farther before repeating an unsuccessful approach
 APPROACH_KEY = "proposal.frontier_explorer.opening"
+SUBGOAL_KEY = "proposal.frontier_explorer.subgoal"
 
 
 @dataclass(frozen=True)
@@ -61,25 +69,47 @@ class FrontierExplorer:
             return inactive(self.plugin_id, context, "not in charge")
         frontier = next((item for item in contract.graph.frontiers if item.frontier_id == mission.target), None)
         if mission.serving is not None and mission.serving.excitation == "rotational_sweep":
-            goal = None if frontier is None else goal_for(contract, frontier, mission.eps)[0]
+            kept = None if frontier is None else self._kept(context, contract, frontier)
+            goal = (None if frontier is None else kept.point if kept is not None
+                    else goal_for(contract, frontier, mission.eps)[0])
             command = sweep_command(contract, mission.serving, goal=goal, creep=mission.creep_speed)
             return drive(self.plugin_id, context, command, f"{mission.phase}: near-field sweep", confidence=0.8)
         if frontier is None:
             return inactive(self.plugin_id, context, "no frontier to explore")
-        goal, heading, via = goal_for(contract, frontier, mission.eps)
-        if frontier.failed_attempts > 0 and context.shared_memory is not None:
-            held = context.shared_memory.get(APPROACH_KEY)
-            approach = held if isinstance(held, OpeningApproach) else None
-            approach, staged = stage_opening(contract, frontier, approach, mission.eps)
-            context.shared_memory[APPROACH_KEY] = approach
-            if staged is not None:
-                goal, heading, via = staged
-        command = drive_toward(contract, goal, self.driving, eps=mission.eps, heading=heading,
-                               moving=moving_direction(context.shared_memory))
-        if command is None:
+        memory = context.shared_memory
+
+        def toward(subgoal: Subgoal) -> tuple[ProposedVehicleCommand, str] | None:
+            goal, heading, via = subgoal.point, subgoal.heading, subgoal.label
+            if frontier.failed_attempts > 0 and memory is not None:
+                held = memory.get(APPROACH_KEY)
+                approach = held if isinstance(held, OpeningApproach) else None
+                approach, staged = stage_opening(contract, frontier, approach, mission.eps)
+                memory[APPROACH_KEY] = approach
+                if staged is not None:
+                    goal, heading, via = staged
+            command = drive_toward(contract, goal, self.driving, eps=mission.eps, heading=heading,
+                                   moving=moving_direction(memory))
+            return None if command is None else (command, via)
+
+        driven = drive_committed(memory, SUBGOAL_KEY, _objective(frontier), contract,
+                                 choose=lambda: goal_for(contract, frontier, mission.eps), drive=toward,
+                                 tolerance=self.driving.position_tolerance,
+                                 heading_tolerance=self.driving.heading_tolerance)
+        if driven is None:
             return inactive(self.plugin_id, context, f"no clear arc toward {frontier.frontier_id}")
+        command, via = driven
         return drive(self.plugin_id, context, command, f"{mission.phase}: {frontier.frontier_id} via {via}",
                      confidence=0.8)
+
+    def _kept(self, context: DecisionFrameContext, contract: SpatialContract, frontier: Frontier) -> Subgoal | None:
+        return kept_subgoal(context.shared_memory, SUBGOAL_KEY, _objective(frontier), contract,
+                            tolerance=self.driving.position_tolerance,
+                            heading_tolerance=self.driving.heading_tolerance)
+
+
+def _objective(frontier: Frontier) -> tuple[str, float, float, float]:
+    """A frontier and the view it publishes: a moved view is a new objective."""
+    return frontier.frontier_id, frontier.x, frontier.z, frontier.facing
 
 
 def stage_opening(contract: SpatialContract, frontier: Frontier, approach: OpeningApproach | None, eps: float

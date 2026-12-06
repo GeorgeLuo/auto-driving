@@ -1,4 +1,5 @@
 from dataclasses import replace
+from math import pi
 import unittest
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import PlaceGraph
@@ -43,3 +44,22 @@ class HomingTests(unittest.TestCase):
         env = replace(envelope(0.2), provenance=("abstain",) * len(envelope(0.2).bearings))
         candidate = plugin.propose(context({}, 1, contract(graph=graph, envelope=env, origin_fix=replace(fix(0.5, 0.5), source="graph")), active=active))
         self.assertIn("place-1", candidate.reason)
+
+    def test_home_keeps_its_place_while_a_clear_arc_leads_there(self):
+        from tests.deterministic.implementations.decision_cycle.spatial_fixtures import envelope
+        plugin, shared = Homing(), {}
+        active = mission("home", "homing", target=None)
+        graph = PlaceGraph(
+            places=(replace(place("place-0", 0.0, 0.0), is_origin=True), place("place-1", 0.0, 0.5),
+                    place("place-2", 0.5, 0.5)),
+            portals=(portal("place-0", "place-1"), portal("place-1", "place-2")),
+            current_place="place-2",
+        )
+        start = replace(fix(0.5, 0.5, heading=-3 * pi / 4), source="graph")
+        direct = plugin.propose(context(shared, 1, contract(graph=graph, origin_fix=start), active=active))
+        self.assertIn("place-0", direct.reason)
+        # The direct bearing turns unverified: chosen afresh, home would route via place-1.
+        unverified = replace(envelope(0.2), provenance=("abstain",) * len(envelope(0.2).bearings))
+        later = contract(frame_index=2, graph=graph, envelope=unverified, origin_fix=start)
+        self.assertIn("place-1", plugin.propose(context({}, 2, later, active=active)).reason)
+        self.assertIn("place-0", plugin.propose(context(shared, 2, later, active=active)).reason)

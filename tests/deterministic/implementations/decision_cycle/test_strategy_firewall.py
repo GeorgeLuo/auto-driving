@@ -28,6 +28,8 @@ from implementations.decision_cycle.plan.plugins.risk_filter.plugin import RiskF
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
 from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import APPROACH_KEY, FrontierExplorer
+from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import SUBGOAL_KEY as EXPLORE_SUBGOAL_KEY
+from implementations.decision_cycle.proposal.plugins.homing.plugin import SUBGOAL_KEY as HOME_SUBGOAL_KEY
 from implementations.decision_cycle.proposal.plugins.homing.plugin import Homing
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
@@ -37,8 +39,8 @@ from tests.deterministic.implementations.decision_cycle.spatial_fixtures import 
 
 
 READABLE = frozenset({
-    SEAM.key, MISSION.key, RECOVERY.key, FILTER.key, STATE_KEY, APPROACH_KEY, EPISODE_KEY,
-    CONTROL_APPLICATIONS_KEY, MODE_KEY,
+    SEAM.key, MISSION.key, RECOVERY.key, FILTER.key, STATE_KEY, APPROACH_KEY, EXPLORE_SUBGOAL_KEY, HOME_SUBGOAL_KEY,
+    EPISODE_KEY, CONTROL_APPLICATIONS_KEY, MODE_KEY,
 })
 
 

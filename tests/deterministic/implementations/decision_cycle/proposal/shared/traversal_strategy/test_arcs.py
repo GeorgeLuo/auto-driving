@@ -5,7 +5,7 @@ from itertools import product
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import EpistemicNeed
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
-    Driving, clear_travel, drive_toward, dubins, path_to_point, path_to_pose, pose_on_arc,
+    Arc, Driving, best_arc, clear_travel, drive_toward, dubins, path_to_point, path_to_pose, pose_on_arc,
     steering_curvature, steering_for_curvature, sweep_command, to_go,
 )
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, envelope
@@ -100,3 +100,16 @@ class ArcTests(unittest.TestCase):
         switching = to_go(pose, point, None, 0.5, 1.5, moving=1, cusp=0.18)
         self.assertAlmostEqual(continuing, 0.3)
         self.assertAlmostEqual(switching - continuing, 0.18)
+
+    def test_best_arc_does_not_clamp_goals_beyond_turn_circumference(self):
+        radius = 0.28
+        point = (2.0, 2.0)  # > math.tau * radius (~1.76)
+        candidates = [
+            Arc(0.0, 1, 0.5, pose_on_arc(0.0, 0.5)),
+            Arc(1.0 / radius, 1, 0.5, pose_on_arc(1.0 / radius, 0.5)),
+            Arc(-1.0 / radius, 1, 0.5, pose_on_arc(-1.0 / radius, 0.5)),
+        ]
+        chosen = best_arc(candidates, point, None, radius=radius, min_travel=0.05,
+                          reverse_weight=1.5, moving=1, cusp=0.18)
+        self.assertIsNotNone(chosen)
+        self.assertGreater(chosen.curvature, 0.0)

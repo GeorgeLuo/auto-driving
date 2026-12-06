@@ -95,15 +95,29 @@ class MissionTests(unittest.TestCase):
 
     def test_epistemic_probe_rejection_resumes_explore_not_epistemic_probe(self):
         self.shared[STATE_KEY] = PhaseState(phase="epistemic_probe")
+        seam = contract()
+        seam = replace(seam, graph=replace(seam.graph, frontiers=(frontier(),)))
         FILTER.write(self.shared, FilterOutcome(1, "rejected", None, None, "blocked probe"))
-        self.assertEqual(self.decide(2, contract(), feasible=False).phase, "safe_hold")
+        self.assertEqual(self.decide(2, seam, feasible=False).phase, "safe_hold")
         for tick in (3, 4):
-            self.assertEqual(self.decide(tick, contract()).phase, "safe_hold")
-        self.assertEqual(self.decide(5, contract()).phase, "explore")
+            self.assertEqual(self.decide(tick, seam).phase, "safe_hold")
+        self.assertEqual(self.decide(5, seam).phase, "explore")
+
+    def test_safe_hold_resuming_explore_chooses_a_target_at_once(self):
+        # An escalated recovery sets its target aside before the hold. Resuming
+        # without choosing again would leave an idle explore probing instead.
+        self.shared[STATE_KEY] = PhaseState(phase="safe_hold", resume="explore")
+        seam = contract()
+        seam = replace(seam, graph=replace(seam.graph, frontiers=(frontier(),)))
+        for tick in (1, 2):
+            self.assertEqual(self.decide(tick, seam).phase, "safe_hold")
+        resumed = self.decide(3, seam)
+        self.assertEqual((resumed.phase, resumed.target), ("explore", frontier().frontier_id))
 
     def test_safe_hold_waits_until_the_lower_bound_is_clear(self):
         self.shared[STATE_KEY] = PhaseState(phase="safe_hold")
         uncertain = contract(envelope=envelope(0.24, sigma=0.05))
+        uncertain = replace(uncertain, graph=replace(uncertain.graph, frontiers=(frontier(),)))
         for tick in range(1, 5):
             self.assertEqual(self.decide(tick, uncertain).phase, "safe_hold")
         certain = replace(uncertain, envelope=envelope(0.24))
@@ -211,3 +225,9 @@ class MissionTests(unittest.TestCase):
                     after_handoff = self.decide(5, seam)
                     self.assertEqual(after_handoff.active_plugin, "frontier_explorer")
                     self.assertIsNone(after_handoff.abandoned)
+
+    def test_dock_exits_to_home_when_graph_fix_exceeds_fix_max_age(self):
+        self.plugin = MissionFsm(fix_max_age=2)
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        stale_graph = replace(fix(0.3), source="graph", age=3)
+        self.assertEqual(self.decide(1, contract(origin_fix=stale_graph)).phase, "home")

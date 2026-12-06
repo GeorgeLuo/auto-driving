@@ -41,9 +41,9 @@ class _TimedKeyframeSlam(KeyframeTopometricSlam):
         super().__init__(footprint_radius=footprint_radius, frame_end_delivery=True)
         self.polar_ms: list[float] = []
 
-    def _envelope(self, state: TopometricState):
+    def _envelope(self, state: TopometricState, current=None):
         started = time.perf_counter()
-        result = super()._envelope(state)
+        result = super()._envelope(state, current)
         self.polar_ms.append((time.perf_counter() - started) * 1000)
         return result
 

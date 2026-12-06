@@ -12,6 +12,11 @@ from autonomy.runtime.execution import ControlApplication
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Kinematics
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import FeatureTracks, Optics
 
+ODOMETRY_TRANSLATION_FLOOR = 0.0005
+ODOMETRY_TRANSLATION_DRIFT = 0.02
+ODOMETRY_HEADING_FLOOR = 0.001
+ODOMETRY_HEADING_DRIFT = 0.03
+
 
 @dataclass(frozen=True)
 class Pose:
@@ -45,6 +50,7 @@ class TrackBearings:
     previous: np.ndarray  # forward, left, up, with unit horizontal norm
     current: np.ndarray
     texture: np.ndarray
+    track_ids: np.ndarray | None = None
 
 
 def level_rays(pixels: np.ndarray, image_size: tuple[float, float], optics: Optics) -> np.ndarray:
@@ -67,7 +73,10 @@ def bearings_from_tracks(tracks: FeatureTracks | None, optics: Optics) -> TrackB
     a = level_rays(np.array([track.previous for track in tracks.tracks]), tracks.image_size, optics)
     b = level_rays(np.array([track.current for track in tracks.tracks]), tracks.image_size, optics)
     texture = np.array([track.min_eigenvalue for track in tracks.tracks])
-    return TrackBearings(a, b, texture)
+    ids = np.array([track.track_id for track in tracks.tracks], dtype=np.int64) if all(
+        track.track_id is not None for track in tracks.tracks
+    ) else None
+    return TrackBearings(a, b, texture, ids)
 
 
 def _curvature(steering: float, kinematics: Kinematics) -> float:
@@ -127,8 +136,8 @@ def integrate(
     if clamped or not covered:
         return Odometry(pose, (0.025 ** 2, 0.025 ** 2, 0.08 ** 2), (), command, tuple(delayed))
     slip = 1 - kinematics.slip_health
-    translation = 0.0005 + (0.02 + slip) * travel
-    angle = 0.001 + (0.03 + slip) * yaw
+    translation = ODOMETRY_TRANSLATION_FLOOR + (ODOMETRY_TRANSLATION_DRIFT + slip) * travel
+    angle = ODOMETRY_HEADING_FLOOR + (ODOMETRY_HEADING_DRIFT + slip) * yaw
     return Odometry(pose, (translation ** 2, translation ** 2, angle ** 2), tuple(path), command, tuple(delayed))
 
 

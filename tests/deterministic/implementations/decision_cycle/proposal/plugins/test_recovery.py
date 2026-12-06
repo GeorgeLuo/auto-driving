@@ -105,3 +105,15 @@ class RecoveryTests(unittest.TestCase):
         plugin.propose(context(shared, 3, seam, active=active))
         outcome = RECOVERY.read(shared)
         self.assertEqual((outcome.status, outcome.attempts, outcome.blamed), ("escalated", 1, "edge"))
+
+    def test_safe_hold_sweep_prefers_mobile_escape_arc(self):
+        from tests.deterministic.implementations.decision_cycle.spatial_fixtures import envelope
+        plugin = Recovery()
+        # Tightly blocked right in front (0 deg) and left (+15 deg), open on the right (-90 deg).
+        base = envelope(1.0)
+        tau = [0.01 if abs(b) < 0.6 else 1.0 for b in base.bearings]
+        blocked = replace(base, tau=tuple(tau))
+        active = mission("safe_hold", "recovery", target=None)
+        candidate = plugin.propose(context({}, 1, contract(envelope=blocked), active=active))
+        self.assertEqual(candidate.lifecycle, "fresh")
+        self.assertNotEqual(candidate.command.throttle, 0.0)

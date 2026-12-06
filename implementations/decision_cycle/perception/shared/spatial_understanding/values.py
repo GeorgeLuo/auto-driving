@@ -59,6 +59,7 @@ class FeatureTrack:
     previous: tuple[Pixels, Pixels]
     current: tuple[Pixels, Pixels]
     min_eigenvalue: float  # of the structure tensor: how observable the feature's motion is
+    track_id: int | None = None
 
 
 @dataclass(frozen=True)

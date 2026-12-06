@@ -34,7 +34,18 @@ def main() -> None:
     run.add_argument("--render-every", type=int, metavar="N", help="write a debug PNG every N decisions and at the end")
     run.add_argument("--strict", action="store_true", help="end at the strict grading window")
     run.add_argument("--diagnostic", choices=("streaks", "replay", "evidence"), help="record a safety audit, paired replay or bottleneck timeline")
+    view = commands.add_parser("view", help="draw evidence recordings against the spec grade")
+    view.add_argument("--pure", type=Path, action="append", default=[], help="pure-oracle evidence directory")
+    view.add_argument("--handicapped", type=Path, action="append", default=[], help="handicapped-oracle evidence directory")
+    view.add_argument("--keyframe", type=Path, action="append", default=[], help="keyframe evidence directory")
+    view.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.command == "view":
+        from scripts.spatial_benchmark.view import render
+
+        render({"pure": args.pure, "handicapped": args.handicapped, "keyframe": args.keyframe}, args.out)
+        print(f"view: {args.out / 'index.html'}")
+        return
     handicapped_reference = args.slam == "handicapped" or (args.slam == "keyframe" and args.diagnostic == "replay")
     if not handicapped_reference and (args.handicap is not None or args.zp_scope is not None):
         parser.error("--handicap and --zp-scope require handicapped driving or shadow SLAM")

@@ -137,10 +137,12 @@ class OracleFeatureTracks:
         current = self._project(self.trajectory.latest.pose, frame.captured_at_ms)
         if state is None:
             return current, None
-        jointly_visible = state.visible & current.visible
+        visible_ids = np.flatnonzero(state.visible & current.visible)
         tracks = tuple(
-            FeatureTrack((float(u0), float(v0)), (float(u1), float(v1)), MIN_EIGENVALUE)
-            for (u0, v0), (u1, v1) in zip(state.pixels[jointly_visible], current.pixels[jointly_visible], strict=True)
+            FeatureTrack((float(u0), float(v0)), (float(u1), float(v1)), MIN_EIGENVALUE, track_id=int(idx))
+            for idx, (u0, v0), (u1, v1) in zip(
+                visible_ids, state.pixels[visible_ids], current.pixels[visible_ids], strict=True,
+            )
         )
         return current, FeatureTracks(current.captured_at_ms, state.captured_at_ms, tracks, image_size=(WIDTH, HEIGHT))
 

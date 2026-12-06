@@ -212,17 +212,21 @@ class Recovery:
         return 1 if left >= right else -1
 
     def _sweep(self, contract: SpatialContract, mission: Mission, *, side: int) -> ProposedVehicleCommand:
-        """A minimum-radius arc at creep speed toward the more open side, backing up when blocked ahead."""
+        """A minimum-radius arc at creep speed toward the more open side, backing up when blocked ahead.
+
+        Motion the envelope already clears comes first. Only when no arc moves does the hold probe the unknown
+        floor a survey asks about, so a survey the filter refuses cannot hold the vehicle still while it could turn.
+        """
         kinematics = contract.kinematics
         if kinematics is None:
             return ProposedVehicleCommand(steering=0.0, throttle=0.0)
-        if mission.serving is not None:
-            probe = sweep_command(contract, mission.serving, goal=None, creep=mission.creep_speed)
-            direction = 1 if probe.throttle > 0 else -1
-            # A probe that goes straight still has to turn toward the open side.
-            return replace(probe, steering=-direction * side * max(abs(probe.steering), 1.0))
         z_score = NormalDist().inv_cdf(1.0 - mission.eps)
         candidates = arcs(kinematics, contract.envelope, horizon=0.3, count=5,
                           z_score=z_score, reverse=True, margin=MARGIN)
         sweep = max(candidates, key=lambda arc: (arc.travel > 0.0, side * arc.end[2], arc.travel))
-        return command(sweep, kinematics, mission.creep_speed if sweep.travel > 0.0 else 0.0)
+        if sweep.travel > 0.0 or mission.serving is None:
+            return command(sweep, kinematics, mission.creep_speed if sweep.travel > 0.0 else 0.0)
+        probe = sweep_command(contract, mission.serving, goal=None, creep=mission.creep_speed)
+        direction = 1 if probe.throttle > 0 else -1
+        # A probe that goes straight still has to turn toward the open side.
+        return replace(probe, steering=-direction * side * max(abs(probe.steering), 1.0))

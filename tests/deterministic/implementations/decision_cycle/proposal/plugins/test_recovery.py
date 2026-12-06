@@ -117,3 +117,15 @@ class RecoveryTests(unittest.TestCase):
         candidate = plugin.propose(context({}, 1, contract(envelope=blocked), active=active))
         self.assertEqual(candidate.lifecycle, "fresh")
         self.assertNotEqual(candidate.command.throttle, 0.0)
+
+    def test_safe_hold_moves_on_a_clear_arc_before_probing_a_survey(self):
+        behind = EpistemicNeed("parallax_at", "rotational_sweep", pi, 1.0, "moderate_speed", 2, 0.15)
+        active = mission("safe_hold", "recovery", target=None)
+        base = envelope(1.0)
+        open_ahead = replace(base, tau=tuple(1.0 if abs(b) < pi / 2 else 0.0 for b in base.bearings))
+        candidate = Recovery().propose(context({}, 1, contract(envelope=open_ahead), active=replace(active, serving=behind)))
+        self.assertGreater(candidate.command.throttle, 0.0)
+        # With no arc that moves, the hold still probes toward the survey.
+        closed = replace(base, tau=(0.0,) * len(base.bearings))
+        candidate = Recovery().propose(context({}, 1, contract(envelope=closed), active=replace(active, serving=behind)))
+        self.assertLess(candidate.command.throttle, 0.0)

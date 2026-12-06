@@ -229,10 +229,7 @@ def _after_recovery(state: PhaseState, contract: SpatialContract, outcome: Recov
         return state
     handled = replace(state, handled_episode=outcome.episode_id)
     if outcome.status == "recovered":
-        resumed = _enter(handled, handled.resume, tick)
-        if handled.resume in EXPLORING:
-            return _explore(resumed, contract, config, tick)
-        return resumed
+        return _resume(handled, contract, config, tick)
     if outcome.status == "escalated" and state.target is not None:
         handled = _defer_target(handled, config, tick)
     return _enter(handled, "safe_hold" if outcome.status == "escalated" else "stuck_reported", tick)
@@ -272,10 +269,17 @@ def _holding(state: PhaseState, contract: SpatialContract, outcome: RecoveryOutc
     room = max(lower_bound(contract.envelope, bearing, z_score) for bearing in (0.0, math.pi))
     clear = state.clear + 1 if room >= config.clear_tau else 0
     if clear >= config.clear_ticks:
-        return _enter(state, state.resume, tick)
+        return _resume(state, contract, config, tick)
     if tick - state.since > config.t_hold_ticks:
         return _enter(state, "stuck_reported", tick)
     return replace(state, clear=clear)
+
+
+def _resume(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
+    """Return to the interrupted phase. Exploring chooses its target at once, since an escalation set the last
+    one aside and an idle explore would otherwise go straight back to probing."""
+    resumed = _enter(state, state.resume, tick)
+    return _explore(resumed, contract, config, tick) if resumed.phase in EXPLORING else resumed
 
 
 def _enter(state: PhaseState, phase: Phase, tick: int, *, resume: Phase | None = None) -> PhaseState:

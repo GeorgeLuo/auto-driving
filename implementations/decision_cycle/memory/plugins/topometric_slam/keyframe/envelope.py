@@ -552,12 +552,11 @@ def _contact_points(selected: list[tuple[Pose, Scan]], pose: Pose, far: float, r
 
 
 def _travel_batch(
-    batch: np.ndarray, radius: np.float32, radius2: np.float32, eps_overlap: np.float32,
+    batch: np.ndarray, overlap: np.ndarray, radius: np.float32, radius2: np.float32,
 ) -> tuple[np.ndarray, np.ndarray]:
     along = batch @ _DIRECTIONS_F32.T
     across = batch @ _NORMALS_F32.T
     arc = np.sqrt(np.maximum(radius2 - across * across, np.float32(0.0)))
-    overlap = np.sum(batch * batch, axis=1) < eps_overlap
     hit = (np.abs(across) <= radius) & ((along > np.float32(1e-12)) | overlap[:, None])
     travel = np.where(hit, np.maximum(np.float32(0.0), along - arc), np.float32(np.inf))
     choice = np.argmin(travel, axis=0)
@@ -570,10 +569,13 @@ def _travel(points: np.ndarray, radius: float, far: float) -> tuple[np.ndarray, 
     if not len(points):
         return reach, nearest
     r32, r2_32 = np.float32(radius), np.float32(radius * radius)
-    eps_overlap = np.float32(radius * radius - 1e-12)
+    # A point already inside the body blocks every direction. Decide that in full precision: a point
+    # placed on the body's edge must block only the half-plane facing it, and float32 rounding would
+    # put some edge points inside.
+    inside = np.einsum("ij,ij->i", points, points) < radius * radius - 1e-12
     for start in range(0, len(points), 1024):
         batch = np.asarray(points[start:start + 1024], dtype=np.float32)
-        distance, choice = _travel_batch(batch, r32, r2_32, eps_overlap)
+        distance, choice = _travel_batch(batch, inside[start:start + 1024], r32, r2_32)
         closer = distance < reach
         reach[closer], nearest[closer] = distance[closer], start + choice[closer]
     return reach, nearest

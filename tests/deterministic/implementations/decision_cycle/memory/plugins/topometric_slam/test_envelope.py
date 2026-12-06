@@ -314,3 +314,18 @@ class PolarEnvelopeTests(unittest.TestCase):
         barrier = envelope.DIRECTIONS[dirs] * np.maximum(0.0207, edge - half_step)[:, None]
         reach, _ = envelope._travel(barrier, 0.0207, FAR)
         self.assertGreater(reach[FORWARD], 0.20)
+
+    def test_unknown_floor_at_the_body_edge_blocks_only_the_half_plane_facing_it(self):
+        rings = envelope._rings(FAR)
+        for radius in (0.0207, 0.0173):  # the nominal body and P2's smaller one
+            for bearing in range(envelope.ENVELOPE_BEARINGS):
+                known = np.ones((envelope.ENVELOPE_BEARINGS, len(rings)), dtype=bool)
+                known[bearing, 0] = False
+                reach = envelope._unknown_reach(known, rings, radius, FAR)
+                away = (bearing + envelope.ENVELOPE_BEARINGS // 2) % envelope.ENVELOPE_BEARINGS
+                self.assertLess(reach[bearing], 1e-6, (radius, bearing))
+                self.assertGreater(reach[away], 0.5 * FAR, (radius, bearing))
+
+    def test_a_point_inside_the_body_blocks_every_direction(self):
+        reach, _ = envelope._travel(np.array([[0.01, 0.0]]), 0.0207, FAR)
+        self.assertTrue(np.all(reach < 1e-6))

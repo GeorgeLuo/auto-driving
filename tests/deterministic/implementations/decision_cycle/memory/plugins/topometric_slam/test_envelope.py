@@ -188,6 +188,21 @@ class PolarEnvelopeTests(unittest.TestCase):
                 self.assertEqual(imaged.item(), expected)
                 self.assertFalse(verified.item())
 
+    def test_stored_view_margin_is_the_uncertainty_added_since_its_acquisition(self):
+        angles = np.linspace(-0.9, 0.9, 65)
+        current = _view(angles, 1.6, 0.01, PRIOR, tick=3)
+        previous = replace(_view(angles, 1.6, 0.01, PRIOR, pose=Pose(-0.13, 0, 0), tick=2), floor_position_margin=0.2)
+        point = np.array([[0.105, 0.0]])  # in the current camera's blind band, 0.235 from the previous camera
+        # Absolute 0.2 widens the test past the fan; a vehicle as uncertain as the scan shares all of it; a vehicle
+        # 0.3 uncertain is 0.22 apart from it.
+        for margins, expected in ((None, False), ((0.2, 0.0), True), ((0.3, 0.0), False)):
+            with self.subTest(margins=margins):
+                _, imaged = envelope.polar_floor_mask(
+                    point, (_place(previous, current),), height=HEIGHT, optics=OPTICS, far=FAR,
+                    radius=RADIUS, scale=1, mapped=UNMAPPED, pose=Pose(), margins=margins,
+                )
+                self.assertEqual(imaged.item(), expected)
+
     def test_turn_does_not_evict_blind_band_history(self):
         history = _view(np.linspace(-0.9, 0.9, 65), 1.0, 0.02, FLOOR, pose=Pose(-0.25, 0, 0))
         turn = [Scan(Pose(0, 0, yaw), tick) for tick, yaw in enumerate(

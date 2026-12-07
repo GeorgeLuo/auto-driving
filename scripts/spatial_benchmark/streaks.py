@@ -13,7 +13,7 @@ import numpy as np
 
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import VIEW_RANGE, KeyframeTopometricSlam
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.envelope import (
-    DIRECTIONS, OBSTACLE_PAD, _rings, polar_floor_mask,
+    DIRECTIONS, OBSTACLE_PAD, _rings, floor_margins, polar_floor_mask,
 )
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose, rotation
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import FLAT, PRIOR, VERIFIED
@@ -242,6 +242,7 @@ class StreakSlam(KeyframeTopometricSlam):
         verified, imaged = polar_floor_mask(
             points, state.places, height=state.height, optics=state.optics, far=VIEW_RANGE, radius=self.radius,
             scale=state.prior_scale, mapped=MappedFloor(self.grid, observations), pose=state.pose,
+            margins=floor_margins(state.covariance),
         )
         x, z = world_point(self.trajectory.origin, *points.T, self.trajectory.scene.full_speed)
         solid = np.zeros(len(points), dtype=bool)

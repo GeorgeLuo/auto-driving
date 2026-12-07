@@ -416,25 +416,44 @@ def _within(points: np.ndarray, indices: np.ndarray, pose: Pose, distance: float
 def polar_floor_mask(
     points_world: np.ndarray, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
     far: float, radius: float, scale: float, mapped: MappedFloor, pose: Pose,
+    margins: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Evaluate the production floor predicate at arbitrary points in the place-0 frame."""
     visible, tracks, footprint = _scan_window(pose, places, far, radius)
-    return _floor_mask(points_world, footprint, _views(visible, height, optics, far, scale, observer=pose),
-                       _views(tracks, height, optics, far, scale, observer=pose), radius,
+    return _floor_mask(points_world, footprint, _views(visible, height, optics, far, scale, observer=pose, margins=margins),
+                       _views(tracks, height, optics, far, scale, observer=pose, margins=margins), radius,
                        remembered=_remembered_floor(mapped, points_world, pose))
 
 
-def _relative(view: _View, tick: int | None) -> _View:
-    """Zero out acquisition pose margins only for the live current scan."""
+def floor_margins(covariance: np.ndarray) -> tuple[float, float]:
+    """Two-sigma translation and heading of a pose covariance."""
+    return (2 * math.sqrt(max(0.0, float(np.linalg.eigvalsh(covariance[:2, :2])[-1]))),
+            2 * math.sqrt(max(0.0, float(covariance[2, 2]))))
+
+
+def _relative(view: _View, tick: int | None, margins: tuple[float, float] | None) -> _View:
+    """Give a stored view the pose uncertainty between its acquisition and the vehicle now.
+
+    Uncertainty accumulates along one chain: odometry adds to it and registration returns it to an earlier place's.
+    A scan and the vehicle share everything up to their common point, so what separates them is the difference of
+    their margins, in either direction. The live scan has none.
+    """
     bounds = view.bounds
-    if tick is None or view.tick != tick or not (bounds.position or bounds.heading):
+    if tick is not None and view.tick == tick:
+        position = heading = 0.0
+    elif margins is not None:
+        position = math.sqrt(abs(margins[0] ** 2 - bounds.position ** 2))
+        heading = math.sqrt(abs(margins[1] ** 2 - bounds.heading ** 2))
+    else:
         return view
-    return replace(view, bounds=_FloorBounds(bounds.bearings, bounds.limits, 0.0, 0.0, bounds.minima))
+    if position == bounds.position and heading == bounds.heading:
+        return view
+    return replace(view, bounds=_FloorBounds(bounds.bearings, bounds.limits, position, heading, bounds.minima))
 
 
 def _views(
     selected: list[tuple[Pose, Scan]], height: float | None, optics: Optics | None, far: float, scale: float, *,
-    observer: Pose | None = None, tick: int | None = None,
+    observer: Pose | None = None, tick: int | None = None, margins: tuple[float, float] | None = None,
 ) -> list[_View]:
     if height is None or optics is None:
         return []
@@ -449,7 +468,7 @@ def _views(
         else:
             view = _view(point, scan, height=height, optics=optics, far=far, scale=scale)
             object.__setattr__(scan, "_polar_view", (token, view))
-        built.append(view if observer is None else _relative(view, tick))
+        built.append(view if observer is None else _relative(view, tick, margins))
     return built
 
 
@@ -769,6 +788,7 @@ def _sweep_needs(obstacle: np.ndarray, gap: np.ndarray, *, reverse_known: bool, 
 def build_polar_envelope(
     pose: Pose, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
     far: float, radius: float, scale: float, tick: int, mapped: MappedFloor, current: Scan | None = None,
+    margins: tuple[float, float] | None = None,
 ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
     """Fuse local obstacles and floor support in the current counterclockwise body frame."""
     nearby = _nearby_scans(pose, places, far, current)
@@ -776,8 +796,8 @@ def build_polar_envelope(
     tracks = _visible_scans([item for item in nearby if item[1].floor_rays], radius=radius,
                             cap=MAX_FLOOR_TRACK_SCANS, keep_contacts=False)
     footprint = _binned_footprint(nearby, pose, far, radius)
-    vis_views = _views(visible, height, optics, far, scale, observer=pose, tick=tick)
-    track_views = _views(tracks, height, optics, far, scale, observer=pose, tick=tick)
+    vis_views = _views(visible, height, optics, far, scale, observer=pose, tick=tick, margins=margins)
+    track_views = _views(tracks, height, optics, far, scale, observer=pose, tick=tick, margins=margins)
     limits = _obstacle_clearance(
         pose, visible, vis_views, height=height, optics=optics, far=far, radius=radius, scale=scale,
     )

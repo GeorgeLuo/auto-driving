@@ -20,7 +20,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.values i
 )
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import Optics
 
-from .envelope import build_polar_envelope
+from .envelope import build_polar_envelope, floor_margins
 from .motion import Odometry, Pose, bearings_from_tracks, integrate, rotation
 from .parallax import BearingEvidence, TrackAnchor, arbitrate
 from .raster import (
@@ -176,6 +176,7 @@ class KeyframeTopometricSlam:
             state.pose, state.places, height=state.height, optics=state.optics, far=VIEW_RANGE,
             radius=self.radius, scale=state.prior_scale, tick=state.frame_index,
             mapped=MappedFloor(self.grid, state.fusion.observations), current=current,
+            margins=floor_margins(state.covariance),
         )
 
     def _observe_tick(
@@ -293,11 +294,9 @@ class KeyframeTopometricSlam:
         places, current, links = self._select_place(
             state, pose, covariance, scan, overlap, height=height, optics=optics,
         )
-        scan = replace(
-            scan, pose=pose.relative_to(current.pose),
-            floor_position_margin=2 * math.sqrt(max(0.0, float(np.linalg.eigvalsh(covariance[:2, :2])[-1]))),
-            floor_heading_margin=2 * math.sqrt(max(0.0, float(covariance[2, 2]))),
-        )
+        position, heading = floor_margins(covariance)
+        scan = replace(scan, pose=pose.relative_to(current.pose), floor_position_margin=position,
+                       floor_heading_margin=heading)
         latest = current.scans[-1] if current.scans else None
         if _new_acquisition(scan, current.scans):
             current = replace(current, scans=(*current.scans, scan))

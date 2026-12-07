@@ -22,11 +22,15 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     wrap,
 )
 
-MIN_FRONTIER_CELLS = 6
+MIN_FRONTIER_CELLS = 6  # cells to found a frontier
+KEEP_FRONTIER_CELLS = 2  # cells a tracked frontier keeps its identity down to, while a view of it still gains
 FRONTIER_MATCH = 0.18  # action-seconds
 FACING_RADIUS = 0.225  # action-seconds
 UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
-STANDOFFS = (0.0, 0.15, 0.3)  # candidate distances from the edge, in action-seconds
+STANDOFFS = (0.15, 0.35, 0.55)  # candidate distances from the edge, in action-seconds
+GAIN_RANGE = 1.25  # action-seconds: a view gains only the unseen cells it could confirm, within this range
+BAN_DISTANCE = 0.10  # action-seconds: a failed view bans candidates this close (under the 0.20 standoff spacing)
+BAN_TURN = 0.35  # radians: and facing this close (under the fov/3 facing spacing)
 VIEW_CACHE_SIZE = 512
 
 
@@ -65,6 +69,7 @@ class FrontierTracker:
         self.turn_radius = turn_radius
         self.frontier_match = FRONTIER_MATCH * full_speed if frontier_match is None else frontier_match
         self.facing_radius = FACING_RADIUS * full_speed if facing_radius is None else facing_radius
+        self.gain_view = replace(view, far=min(view.far, GAIN_RANGE * full_speed))
 
     def detect(
         self, state: MapState, maybe: np.ndarray, pose: MapPose, search: FrontierSearch,
@@ -79,19 +84,27 @@ class FrontierTracker:
         found: list[tuple[str, float, float]] = []
         frontiers = []
         unmatched = list(state.frontiers)
-        minimum = MIN_FRONTIER_CELLS if search.traversed_centres is None else 1
+        minimum = KEEP_FRONTIER_CELLS if search.traversed_centres is None else 1
         standable_places = [
             (name, place) for name, place in state.places.items()
             if search.standable[self.grid.cell(place.x, place.z)]
         ]
         for cells in g.clusters(edge, min_cells=minimum):
-            if len(cells) < MIN_FRONTIER_CELLS and not search.traversed_centres[tuple(cells.T)].any():
-                continue
             cell = _edge_middle(cells, search.distance)
             wx, wz = self.grid.centre(*cell)
+            founding = len(cells) >= MIN_FRONTIER_CELLS or (
+                search.traversed_centres is not None and search.traversed_centres[tuple(cells.T)].any())
+            tracked = self._match(unmatched, wx, wz)
+            if not founding and tracked is None:
+                continue
+            failed = () if tracked is None else state.failed_views.get(tracked, ())
+            viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
+                                        failed=failed)
+            if not founding and (viewpoint.gain <= 0 or not np.isfinite(search.distance[cell])):
+                continue  # a shrunken frontier keeps its identity only while it can still be seen into and reached
             state, frontier_id = self._identity(state, unmatched, wx, wz)
             found.append((frontier_id, wx, wz))
-            viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places)
+            state.views[frontier_id] = (*self.grid.centre(*viewpoint.cell), viewpoint.facing)
             frontiers.append(self._frontier(state, pose, frontier_id, viewpoint, cell=cell, distance=search.distance))
         return replace(state, frontiers=found), tuple(frontiers)
 
@@ -100,8 +113,9 @@ class FrontierTracker:
         cell: tuple[int, int], distance: np.ndarray,
     ) -> Frontier:
         failures = state.failed.get(frontier_id, 0)
+        # An open frontier must promise something: one no reachable view gains from is set aside, not chased.
         status = ("unreachable" if not np.isfinite(distance[cell]) else
-                  "unresolved" if failures >= UNRESOLVED_AFTER else "open")
+                  "unresolved" if failures >= UNRESOLVED_AFTER or view.gain <= 0 else "open")
         target = MapPose(*self.grid.centre(*view.cell), view.facing)
         x, z, facing = target.relative_to(self.origin, self.full_speed)
         path = float(distance[view.cell]) if np.isfinite(distance[view.cell]) else float(distance[cell])
@@ -125,24 +139,37 @@ class FrontierTracker:
         ux, uz = self.grid.centre(int(window[:, 0].mean()) + i0, int(window[:, 1].mean()) + j0)
         return math.atan2(uz - wz, ux - wx)
 
+    def _match(self, unmatched: list[tuple[str, float, float]], wx: float, wz: float) -> str | None:
+        """The tracked frontier this edge continues, if any."""
+        best = min(unmatched, key=lambda entry: math.hypot(entry[1] - wx, entry[2] - wz), default=None)
+        return best[0] if best is not None and math.hypot(best[1] - wx, best[2] - wz) <= self.frontier_match else None
+
     def _identity(self, state: MapState, unmatched: list[tuple[str, float, float]], wx: float, wz: float
                   ) -> tuple[MapState, str]:
-        best = min(unmatched, key=lambda entry: math.hypot(entry[1] - wx, entry[2] - wz), default=None)
-        if best is not None and math.hypot(best[1] - wx, best[2] - wz) <= self.frontier_match:
-            unmatched.remove(best)
-            return state, best[0]
+        tracked = self._match(unmatched, wx, wz)
+        if tracked is not None:
+            unmatched[:] = [entry for entry in unmatched if entry[0] != tracked]
+            return state, tracked
         return replace(state, next_frontier=state.next_frontier + 1), f"frontier-{state.next_frontier}"
 
     def _viewpoint(
         self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, *, search: FrontierSearch,
         standable_places: list[tuple[str, MapPose]] | None = None,
+        failed: tuple[tuple[float, float, float], ...] = (),
     ) -> _Viewpoint:
-        """Choose a view of the edge that pays for its approach with new information."""
-        best = _Viewpoint(middle, state.current, self._facing(search.unknown, middle, pose), 0.0)
+        """Choose a view of the edge that pays for its approach with new information.
+
+        A view an approach already failed from is not offered again. Standing on the edge itself is the view of last
+        resort, worth what it would see; when no view is left, the frontier gains nothing and is not open.
+        """
+        facing = self._facing(search.unknown, middle, pose)
+        banned = self._same_view(middle, facing, failed)
+        best = _Viewpoint(middle, state.current, facing,
+                          0.0 if banned else self._view_gain(state, search.unknown, middle, facing))
         best_score = -1.0
         place_items = list(state.places.items()) if standable_places is None else standable_places
         for point, facing in self._viewpoint_candidates(middle, cells, pose, search.unknown):
-            if not np.isfinite(search.distance[point]):
+            if not np.isfinite(search.distance[point]) or self._same_view(point, facing, failed):
                 continue
             gain = self._view_gain(state, search.unknown, point, facing)
             turn = self.turn_radius * abs(wrap(facing - pose.heading))
@@ -160,18 +187,21 @@ class FrontierTracker:
 
     def _viewpoint_candidates(self, middle: tuple[int, int], cells: np.ndarray, pose: MapPose,
                               unknown: np.ndarray) -> Iterator[tuple[tuple[int, int], float]]:
-        """Sample on the long axis of the edge and at standoffs from each sample."""
+        """Sample on the long axis of the edge, at standoffs from each sample, looking toward the unseen side and a
+        third of the field of view to either side of it."""
         major = int(np.argmax(np.ptp(cells, axis=0)))
         ordered = cells[np.argsort(cells[:, major], kind="stable")]
         first, last = ordered[len(ordered) // 4], ordered[3 * len(ordered) // 4]
         edges = dict.fromkeys((middle, (int(first[0]), int(first[1])), (int(last[0]), int(last[1]))))
+        swing = self.view.horizontal_fov / 3
         for edge in edges:
             wx, wz = self.grid.centre(*edge)
-            facing = self._facing(unknown, edge, pose)
+            toward = self._facing(unknown, edge, pose)
             for standoff in STANDOFFS:
                 back = standoff * self.full_speed
-                point = self.grid.cell(wx - back * math.cos(facing), wz - back * math.sin(facing))
-                yield point, facing
+                point = self.grid.cell(wx - back * math.cos(toward), wz - back * math.sin(toward))
+                for facing in (toward, wrap(toward - swing), wrap(toward + swing)):
+                    yield point, facing
 
     def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float) -> float:
         """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles."""
@@ -180,11 +210,23 @@ class FrontierTracker:
         entry = state.view_rays.get(key)
         if entry is None:
             px, pz = self.grid.centre(*point)
-            entry = g.visible_floor_trace(self.grid, state.observed == g.OCCUPIED, self.view, x=px, z=pz, heading=facing)
+            entry = g.visible_floor_trace(self.grid, state.observed == g.OCCUPIED, self.gain_view, x=px, z=pz,
+                                          heading=facing)
             if len(state.view_rays) >= VIEW_CACHE_SIZE:
                 del state.view_rays[next(iter(state.view_rays))]
             state.view_rays[key] = entry
         return NATS_PER_CELL * int(unknown.ravel()[entry[0]].sum())
+
+    def _same_view(self, point: tuple[int, int], facing: float, views: tuple[tuple[float, float, float], ...]) -> bool:
+        px, pz = self.grid.centre(*point)
+        return any(math.hypot(px - x, pz - z) <= BAN_DISTANCE * self.full_speed and abs(wrap(facing - heading)) <= BAN_TURN
+                   for x, z, heading in views)
+
+    @staticmethod
+    def _strike(state: MapState, frontier_id: str) -> None:
+        state.failed[frontier_id] = state.failed.get(frontier_id, 0) + 1
+        if frontier_id in state.views:
+            state.failed_views[frontier_id] = (*state.failed_views.get(frontier_id, ()), state.views[frontier_id])
 
     def count_failed_approaches(self, state: MapState, inputs: UnderstandingInputs) -> MapState:
         """Count each mission abandonment and recovery escalation once against its frontier."""
@@ -192,7 +234,7 @@ class FrontierTracker:
         if mission is not None and mission.abandoned is not None:
             if mission.frame_index > state.last_abandonment:
                 state = replace(state, last_abandonment=mission.frame_index)
-                state.failed[mission.abandoned] = state.failed.get(mission.abandoned, 0) + 1
+                self._strike(state, mission.abandoned)
         outcome = inputs.recovery
         if outcome is None or outcome.blamed is None:
             return state
@@ -200,7 +242,7 @@ class FrontierTracker:
         if episode in state.handled_episodes or outcome.status not in ("escalated", "stuck"):
             return state
         state.handled_episodes.add(episode)
-        state.failed[outcome.blamed] = state.failed.get(outcome.blamed, 0) + 1
+        self._strike(state, outcome.blamed)
         if outcome.blacklist_until is not None:
             state.blacklist[outcome.blamed] = outcome.blacklist_until
         return state

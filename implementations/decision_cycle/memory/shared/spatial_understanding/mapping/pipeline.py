@@ -156,6 +156,8 @@ class MapPipeline:
             state.history(),
             failed={key: value for key, value in state.failed.items() if key in active},
             blacklist={key: value for key, value in state.blacklist.items() if key in active},
+            views={key: value for key, value in state.views.items() if key in active},
+            failed_views={key: value for key, value in state.failed_views.items() if key in active},
             view_cache=(self.view, occupied, state.view_rays),
         ), estimate
 
@@ -216,14 +218,15 @@ class MapPipeline:
         unknown = g.within_radius(observed == g.UNKNOWN, self.radius, self.grid.resolution)
         base = ~blocked & ~unknown
         known = ~unknown if traversed is None else (~unknown | traversed)
-        frontier_unknown = unknown if moat is None else g.within_radius(
-            (observed == g.UNKNOWN) & ~moat, self.radius, self.grid.resolution,
-        )
+        # The wall moat was seen; only its wall's position is uncertain. Exploration neither founds frontiers on it nor
+        # counts it as something a view would reveal.
+        unseen = observed == g.UNKNOWN if moat is None else (observed == g.UNKNOWN) & ~moat
+        frontier_unknown = unknown if moat is None else g.within_radius(unseen, self.radius, self.grid.resolution)
         standable = ~blocked & known
         maybe = ~blocked & frontier_unknown & ~known
         distance = g.wavefront(standable, self._seed(base, pose), self.grid.resolution)
         isolated = traversed if not np.isfinite(distance[base]).any() else None
-        return FrontierSearch(standable, observed == g.UNKNOWN, distance, isolated), maybe
+        return FrontierSearch(standable, unseen, distance, isolated), maybe
 
     def _footprint(
         self, observed: np.ndarray, traversed: np.ndarray | None = None, *, wall_moat: np.ndarray | None = None,

@@ -63,6 +63,8 @@ class MapHistory:
     frontiers: list[tuple[str, float, float]] = field(default_factory=list)  # id, world target
     next_frontier: int = 1
     failed: dict[str, int] = field(default_factory=dict)
+    views: dict[str, tuple[float, float, float]] = field(default_factory=dict)  # each frontier's viewpoint: x, z, facing
+    failed_views: dict[str, tuple[tuple[float, float, float], ...]] = field(default_factory=dict)  # tried and failed
     blacklist: dict[str, int] = field(default_factory=dict)
     handled_episodes: set[str] = field(default_factory=set)
     last_abandonment: int = -1
@@ -86,6 +88,7 @@ class MapState(MapHistory):
         return replace(
             self, observed=self.observed.copy(), footprint_clear=self.footprint_clear.copy(),
             places=self.places.copy(), surveys=self.surveys.copy(), portals=self.portals.copy(),
-            failed=self.failed.copy(), blacklist=self.blacklist.copy(),
+            failed=self.failed.copy(), views=self.views.copy(), failed_views=self.failed_views.copy(),
+            blacklist=self.blacklist.copy(),
             handled_episodes=self.handled_episodes.copy(), view_rays=self.view_rays.copy(),
         )

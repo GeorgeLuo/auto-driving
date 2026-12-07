@@ -1,0 +1,78 @@
+"""Check frontier identity hysteresis and that an open frontier always promises a view."""
+
+import unittest
+from dataclasses import replace
+
+import numpy as np
+
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import (
+    MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker,
+)
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.state import MapPose, MapState
+
+GRID = g.FloorGrid(4, 4, 0.025)
+POSE = MapPose(0, 0, 0)
+
+
+def _search(width: int, *, wall: bool = False) -> tuple[MapState, np.ndarray, FrontierSearch]:
+    """Standable floor up to a cut; beyond it, ``width`` cells of unseen floor the disk might reach (or a wall)."""
+    x, _ = GRID.centres()
+    cut = GRID.cell(0.5, 0)[0]
+    centre = GRID.cell(0, 0)[1]
+    standable = np.zeros(GRID.shape, bool)
+    standable[:cut] = True
+    maybe = np.zeros(GRID.shape, bool)
+    maybe[cut:cut + 2, centre:centre + width] = True
+    observed = np.full(GRID.shape, g.FREE, np.int8)
+    observed[cut:] = g.OCCUPIED if wall else g.UNKNOWN
+    observed[maybe] = g.OCCUPIED if wall else g.UNKNOWN
+    distance = np.where(standable, np.hypot(x, 0), np.inf)
+    state = MapState(observed, np.zeros(GRID.shape, bool), places={"place-0": POSE})
+    return state, maybe, FrontierSearch(standable, observed == g.UNKNOWN, distance)
+
+
+class FrontierTrackingTests(unittest.TestCase):
+    def setUp(self):
+        self.tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)
+
+    def test_tracked_frontier_keeps_its_identity_below_the_founding_size(self):
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, founded = self.tracker.detect(state, maybe, POSE, search)
+        self.assertEqual(len(founded), 1)
+        shrunk, maybe, search = _search(1)
+        _, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
+        self.assertEqual([f.frontier_id for f in kept], [founded[0].frontier_id])
+        _, fresh = self.tracker.detect(shrunk, maybe, POSE, search)
+        self.assertEqual(fresh, ())
+
+    def test_open_frontier_never_promises_nothing(self):
+        state, maybe, search = _search(MIN_FRONTIER_CELLS, wall=True)
+        _, frontiers = self.tracker.detect(state, maybe, POSE, search)
+        self.assertTrue(frontiers)
+        self.assertTrue(all(f.status != "open" or f.expected_gain > 0 for f in frontiers))
+
+    def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, (frontier,) = self.tracker.detect(state, maybe, POSE, search)
+        name = frontier.frontier_id
+        for failures in (1, 2, 3):
+            self.tracker._strike(state, name)
+            fresh, maybe, search = _search(MIN_FRONTIER_CELLS)
+            state, (frontier,) = self.tracker.detect(replace_observed(state, fresh), maybe, POSE, search)
+            self.assertEqual((frontier.frontier_id, frontier.failed_attempts), (name, failures))
+            self.assertEqual(len(state.failed_views[name]), failures)
+            view = state.views[name]
+            self.assertFalse(self.tracker._same_view(GRID.cell(view[0], view[1]), view[2], state.failed_views[name]))
+            self.assertTrue(frontier.status != "open" or frontier.expected_gain > 0)
+        self.assertEqual(frontier.status, "unresolved")
+
+
+def replace_observed(previous: MapState, current: MapState) -> MapState:
+    """The next raster, carrying the identities and approach history the previous detection left."""
+    return replace(current, frontiers=previous.frontiers, next_frontier=previous.next_frontier, failed=previous.failed,
+                   views=previous.views, failed_views=previous.failed_views)
+
+
+if __name__ == "__main__":
+    unittest.main()

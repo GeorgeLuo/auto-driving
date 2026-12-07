@@ -107,6 +107,7 @@ class Scan:
     image_size: tuple[float, float] | None = None
     floor_position_margin: float = 0.0  # two-sigma translation at acquisition
     floor_heading_margin: float = 0.0  # two-sigma heading at acquisition
+    reference: str = "place-0"  # the place whose registration that uncertainty is measured from
 
     @property
     def cost(self) -> int:

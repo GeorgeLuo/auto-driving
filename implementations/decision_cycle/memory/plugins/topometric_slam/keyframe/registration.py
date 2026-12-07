@@ -11,6 +11,7 @@ from .motion import Pose
 
 MIN_INLIERS = 6
 MATCH_DISTANCE = 0.12
+MIN_INFORMATION = 100.0  # weakest-direction information of an independent fix: one sigma within 0.1
 MAX_CONTOUR_GAP = 0.22
 MIN_SIGMA = 0.008
 
@@ -36,6 +37,7 @@ class Registration:
 
 def register(
     scan: Contour, target: Contour, seed: Pose, *, odometry_variance: tuple[float, float, float] | None = None,
+    min_information: float = MIN_INFORMATION,
 ) -> Registration:
     """Fit a robust SE(2) correction, optionally with an odometry prior."""
     segments = _segments(target)
@@ -58,7 +60,7 @@ def register(
     eigenvalues = np.linalg.eigvalsh(information)
     # The weakest observed direction must support a useful independent fix.
     correction = math.hypot(pose.x - seed.x, pose.z - seed.z)
-    valid = eigenvalues[0] >= 100 and linear.overlap >= 0.45 and correction <= MATCH_DISTANCE
+    valid = eigenvalues[0] >= min_information and linear.overlap >= 0.45 and correction <= MATCH_DISTANCE
     covariance = np.linalg.pinv(information + np.diag(prior), rcond=1e-4)
     return Registration(pose, covariance, linear.overlap, bool(valid))
 

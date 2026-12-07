@@ -219,6 +219,7 @@ class _View:
     track_half_width: float
     height: float
     tick: int = -1
+    reference: str = "place-0"
 
     def relative(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         offsets = (points - (self.pose.x, self.pose.z)) @ rotation(self.pose.heading)
@@ -262,7 +263,7 @@ def _view(pose: Pose, scan: Scan, *, height: float, optics: Optics, far: float, 
     track_near = _scan_near(track_bearings, angle, optics, height, far=far, image_size=scan.image_size)
     half_width = (angle[-1] - angle[0]) / (2 * (len(angle) - 1)) if len(angle) > 1 else 0.5 / SCALE
     return _View(pose, bounds, near, angular_sigma, float(bounds.limits.max()), tracks[retained],
-                 track_bearings, distance[retained], track_near, half_width, height, scan.tick)
+                 track_bearings, distance[retained], track_near, half_width, height, scan.tick, scan.reference)
 
 
 _DISK_OFFSETS: dict[float, tuple[np.ndarray, np.ndarray]] = {}
@@ -416,7 +417,7 @@ def _within(points: np.ndarray, indices: np.ndarray, pose: Pose, distance: float
 def polar_floor_mask(
     points_world: np.ndarray, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
     far: float, radius: float, scale: float, mapped: MappedFloor, pose: Pose,
-    margins: tuple[float, float] | None = None,
+    margins: Margins | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Evaluate the production floor predicate at arbitrary points in the place-0 frame."""
     visible, tracks, footprint = _scan_window(pose, places, far, radius)
@@ -425,23 +426,32 @@ def polar_floor_mask(
                        remembered=_remembered_floor(mapped, points_world, pose))
 
 
-def floor_margins(covariance: np.ndarray) -> tuple[float, float]:
+class Margins(NamedTuple):
+    """Two-sigma translation and heading of a pose, and the place whose registration they are measured from."""
+
+    position: float
+    heading: float
+    reference: str = "place-0"
+
+
+def floor_margins(covariance: np.ndarray, reference: str = "place-0") -> Margins:
     """Two-sigma translation and heading of a pose covariance."""
-    return (2 * math.sqrt(max(0.0, float(np.linalg.eigvalsh(covariance[:2, :2])[-1]))),
-            2 * math.sqrt(max(0.0, float(covariance[2, 2]))))
+    return Margins(2 * math.sqrt(max(0.0, float(np.linalg.eigvalsh(covariance[:2, :2])[-1]))),
+                   2 * math.sqrt(max(0.0, float(covariance[2, 2]))), reference)
 
 
-def _relative(view: _View, tick: int | None, margins: tuple[float, float] | None) -> _View:
+def _relative(view: _View, tick: int | None, margins: Margins | None) -> _View:
     """Give a stored view the pose uncertainty between its acquisition and the vehicle now.
 
-    Uncertainty accumulates along one chain: odometry adds to it and registration returns it to an earlier place's.
-    A scan and the vehicle share everything up to their common point, so what separates them is the difference of
-    their margins, in either direction. The live scan has none.
+    Odometry adds uncertainty to the last registration's place. A scan and the vehicle measured from the same place
+    share everything up to their common point, so what separates them is the difference of their margins, in either
+    direction. Measured from different places, their errors are independent: the scan keeps its own margins, the
+    least the relative uncertainty can be. The live scan has none.
     """
     bounds = view.bounds
     if tick is not None and view.tick == tick:
         position = heading = 0.0
-    elif margins is not None:
+    elif margins is not None and margins.reference == view.reference:
         position = math.sqrt(abs(margins[0] ** 2 - bounds.position ** 2))
         heading = math.sqrt(abs(margins[1] ** 2 - bounds.heading ** 2))
     else:
@@ -453,7 +463,7 @@ def _relative(view: _View, tick: int | None, margins: tuple[float, float] | None
 
 def _views(
     selected: list[tuple[Pose, Scan]], height: float | None, optics: Optics | None, far: float, scale: float, *,
-    observer: Pose | None = None, tick: int | None = None, margins: tuple[float, float] | None = None,
+    observer: Pose | None = None, tick: int | None = None, margins: Margins | None = None,
 ) -> list[_View]:
     if height is None or optics is None:
         return []
@@ -788,7 +798,7 @@ def _sweep_needs(obstacle: np.ndarray, gap: np.ndarray, *, reverse_known: bool, 
 def build_polar_envelope(
     pose: Pose, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
     far: float, radius: float, scale: float, tick: int, mapped: MappedFloor, current: Scan | None = None,
-    margins: tuple[float, float] | None = None,
+    margins: Margins | None = None,
 ) -> tuple[ClearanceEnvelope, tuple[EpistemicNeed, ...]]:
     """Fuse local obstacles and floor support in the current counterclockwise body frame."""
     nearby = _nearby_scans(pose, places, far, current)

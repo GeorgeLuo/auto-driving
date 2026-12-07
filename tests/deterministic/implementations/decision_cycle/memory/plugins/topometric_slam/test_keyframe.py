@@ -9,7 +9,9 @@ import numpy as np
 
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam, _initial_state
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import (
+    ORIGIN_FIX_CARRY, KeyframeTopometricSlam, _first_reference, _initial_state, _reference,
+)
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import (
     Odometry, Pose, TrackBearings, bearings_from_tracks, integrate, rotation,
 )
@@ -471,11 +473,34 @@ class KeyframeTests(unittest.TestCase):
         self.assertTrue(fix.valid)
         self.assertEqual((fix.source, fix.age), ("ray_registration", 0))
         np.testing.assert_allclose((fix.x, fix.z, fix.heading), (expected.x, expected.z, expected.heading), atol=0.008)
-        lost = replace(step, frame_index=3, timestamp_ms=200, boundary=None)
-        _, estimate = slam.update(state, lost, calibration=calib, contacts=contacts, clearance=None)
-        self.assertTrue(estimate.origin_fix.valid)
-        self.assertEqual(estimate.origin_fix.source, "graph")
-        self.assertEqual(estimate.origin_fix.age, 1)
+        # Odometry carries the registration for ORIGIN_FIX_CARRY decisions without one, then the graph pose returns.
+        for frame in range(3, 4 + ORIGIN_FIX_CARRY):
+            lost = replace(step, frame_index=frame, timestamp_ms=100 * (frame - 1), boundary=None)
+            state, estimate = slam.update(state, lost, calibration=calib, contacts=contacts, clearance=None)
+            carried = estimate.origin_fix
+            self.assertTrue(carried.valid)
+            if frame - 2 <= ORIGIN_FIX_CARRY:
+                self.assertEqual((carried.source, carried.age), ("ray_registration", frame - 2))
+                np.testing.assert_allclose((carried.x, carried.z, carried.heading), (fix.x, fix.z, fix.heading),
+                                           atol=1e-9)
+            else:
+                self.assertEqual((carried.source, carried.age), ("graph", frame - 2))
+
+    def test_origin_registers_against_the_start_view_not_a_later_visit(self):
+        calib = Calibration(OPTICS, KINEMATICS, False, (), (), camera_height_tau=HEIGHT)
+        contacts = Contacts((), Progress(1, 0, 0, False), RiskBudget(0, 0, 0, 0, 0, 0), 0)
+        slam = KeyframeTopometricSlam(footprint_radius=0.1)
+        initial = UnderstandingInputs(1, 0, corner_prior(Pose()), None, None, None, None)
+        state, _ = slam.update(None, initial, calibration=calib, contacts=contacts, clearance=None)
+        origin = state.places[0]
+        start = origin.scans[0]
+        revisit = replace(start, tick=50, pose=Pose(0.3, 0.0, 0.5))
+        origin = replace(origin, scans=(start, revisit))
+        nearest = _reference(origin, revisit.pose, HEIGHT, OPTICS, before_tick=60)
+        first = _first_reference(origin, HEIGHT, OPTICS, before_tick=60)
+        expected = _first_reference(replace(origin, scans=(start,)), HEIGHT, OPTICS, before_tick=60)
+        self.assertFalse(np.allclose(nearest.points, first.points))
+        np.testing.assert_array_equal(first.points, expected.points)
 
     def test_ray_envelope_carries_prior_uncertainty_and_abstains_at_range_cap(self):
         grid = FloorGrid(4, 4, 0.025)

@@ -242,7 +242,7 @@ class StreakSlam(KeyframeTopometricSlam):
         verified, imaged = polar_floor_mask(
             points, state.places, height=state.height, optics=state.optics, far=VIEW_RANGE, radius=self.radius,
             scale=state.prior_scale, mapped=MappedFloor(self.grid, observations), pose=state.pose,
-            margins=floor_margins(state.covariance),
+            margins=floor_margins(state.covariance, state.reference),
         )
         x, z = world_point(self.trajectory.origin, *points.T, self.trajectory.scene.full_speed)
         solid = np.zeros(len(points), dtype=bool)

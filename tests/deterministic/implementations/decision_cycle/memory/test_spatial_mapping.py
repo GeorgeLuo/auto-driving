@@ -87,8 +87,8 @@ class MappingTests(unittest.TestCase):
         )
         state, _ = self.update()
         old_edge = ("existing-frontier", 0, 0)
-        _, metre_id = metres._identity(state, [old_edge], 0.39, 0)
-        _, tau_id = tau._identity(state, [old_edge], 0.195, 0)
+        _, metre_id = metres.frontiers._identity(state, [old_edge], 0.39, 0)
+        _, tau_id = tau.frontiers._identity(state, [old_edge], 0.195, 0)
         self.assertEqual(metre_id, tau_id)
         self.assertNotEqual(metre_id, old_edge[0])
 
@@ -96,8 +96,8 @@ class MappingTests(unittest.TestCase):
         unknown = np.zeros(self.grid.shape, bool)
         unknown[edge[0], edge[1] + 6] = True
         unknown[edge[0] + 14, edge[1]] = True
-        self.assertAlmostEqual(metres._facing(unknown, edge, self.origin), pi / 2)
-        self.assertAlmostEqual(tau._facing(unknown, edge, self.origin), pi / 2)
+        self.assertAlmostEqual(metres.frontiers._facing(unknown, edge, self.origin), pi / 2)
+        self.assertAlmostEqual(tau.frontiers._facing(unknown, edge, self.origin), pi / 2)
 
     def test_grid_unit_overrides_keep_legacy_distances_at_higher_speed(self):
         fixed = MapPipeline(
@@ -109,11 +109,11 @@ class MappingTests(unittest.TestCase):
         unknown = np.zeros(self.grid.shape, bool)
         unknown[edge[0], edge[1] + 10] = True
         unknown[edge[0] + 11, edge[1]] = True
-        self.assertAlmostEqual(fixed._facing(unknown, edge, self.origin), pi / 2)
+        self.assertAlmostEqual(fixed.frontiers._facing(unknown, edge, self.origin), pi / 2)
 
         state, _ = self.update()
         old_edge = ("existing-frontier", 0, 0)
-        _, frontier_id = fixed._identity(state, [old_edge], 0.44, 0)
+        _, frontier_id = fixed.frontiers._identity(state, [old_edge], 0.44, 0)
         self.assertNotEqual(frontier_id, old_edge[0])
 
         standable = np.zeros(self.grid.shape, bool)

@@ -14,8 +14,9 @@ from implementations.decision_cycle.perception.shared.spatial_understanding.valu
 from .motion import Pose, rotation
 from .parallax import A, B, FLAT, VERIFIED, W_min
 from .raster import (
-    EVIDENCE_SCALE, FLOOR_RAY, MIN_PRIOR_ODDS, MISSING, RAY, SCALE,
-    Keyframe, MappedFloor, Scan, _FloorBounds, _intersect, _localization_weight, _nearest_column, _scan_near, endpoints, ray_angles,
+    EVIDENCE_SCALE, FLOOR_RAY, RAY, SCALE,
+    Keyframe, MappedFloor, Scan, _FloorBounds, _localization_weight, _nearest_column, _scan_near, endpoints, project_scan,
+    ray_angles,
 )
 
 ENVELOPE_BEARINGS = 72
@@ -240,19 +241,12 @@ def _view_bounds(
     scan: Scan, *, height: float, optics: Optics, far: float, scale: float,
 ) -> tuple[_FloorBounds, np.ndarray, np.ndarray]:
     """Reproject the conservative visibility limits of the stored departure rays."""
-    raw = np.frombuffer(scan.rays, dtype=RAY)
-    angle, elevation = ray_angles(raw, scan.optics, optics)
-    angular_sigma = raw["sigma"] / SCALE
-    ranges, sigma, capped = _intersect(elevation, angular_sigma, raw["prior"], height=height, far=far)
-    visible = (raw["kind"] != MISSING) & (elevation > 0)
-    stops = visible & (raw["prior"] > 0) & ~capped
-    safe = np.where(stops, ranges - 2 * scale * sigma, ranges)
-    safe = np.where(visible & (np.abs(raw["prior"]) >= MIN_PRIOR_ODDS * EVIDENCE_SCALE), safe, 0)
-    order = np.argsort(angle)
-    angle, safe = angle[order], safe[order]
+    p = project_scan(scan, height, optics, far=far)
+    order = np.argsort(p.bearing)
+    angle, safe = p.bearing[order], p.floor_limit(scale)[order]
     bounds = _FloorBounds(angle, safe, scan.floor_position_margin, scan.floor_heading_margin)
     near = _scan_near(angle, angle, optics, height, far=far, image_size=scan.image_size)
-    return bounds, near, angular_sigma[order]
+    return bounds, near, p.angular_sigma[order]
 
 
 def _view(pose: Pose, scan: Scan, *, height: float, optics: Optics, far: float, scale: float) -> _View:

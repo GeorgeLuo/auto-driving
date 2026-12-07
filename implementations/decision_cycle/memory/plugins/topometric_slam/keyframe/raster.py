@@ -149,7 +149,7 @@ def encode_floor(columns: Columns, tracks: TrackBearings, samples: Samples, *, f
     elevation = np.arctan(-tracks.current[:, 2])
     distance = columns.height / np.maximum(-tracks.current[:, 2], 1e-6)
     nearest = np.abs(columns.bearings[:, None] - bearings).argmin(axis=0)
-    safe = np.where(columns.stops, columns.ranges - 2 * scale * columns.sigma, columns.ranges)
+    safe = floor_limit(columns.ranges, columns.sigma, columns.stops, scale)
     valid = ((samples.weight > 0) & columns.visible[nearest] & (distance < np.minimum(far, safe[nearest]))
              & (bearings >= columns.bearings[0]) & (bearings <= columns.bearings[-1]))
     elevated = samples.odds > 0
@@ -192,6 +192,40 @@ def _polar(bearings: np.ndarray, distance: np.ndarray) -> np.ndarray:
     return np.column_stack((np.cos(bearings) * distance, np.sin(bearings) * distance))
 
 
+def floor_limit(ranges: np.ndarray, sigma: np.ndarray, stops: np.ndarray, scale: float) -> np.ndarray:
+    """Claim floor along a column up to its departure less two standard deviations, or to its range if it has none."""
+    return np.where(stops, ranges - 2 * scale * sigma, ranges)
+
+
+@dataclass(frozen=True, eq=False)
+class ScanProjection:
+    """A stored scan's departure columns on the ground plane: one projection for walls, floor and visibility."""
+
+    raw: np.ndarray
+    bearing: np.ndarray
+    elevation: np.ndarray
+    angular_sigma: np.ndarray
+    ranges: np.ndarray
+    sigma: np.ndarray
+    visible: np.ndarray
+    stops: np.ndarray
+
+    def floor_limit(self, scale: float) -> np.ndarray:
+        """Floor claimed per column. A column whose prior is too weak to place a boundary claims none."""
+        safe = floor_limit(self.ranges, self.sigma, self.stops, scale)
+        return np.where(self.visible & (np.abs(self.raw["prior"]) >= MIN_PRIOR_ODDS * EVIDENCE_SCALE), safe, 0)
+
+
+def project_scan(scan: Scan, height: float, optics: Optics, *, far: float) -> ScanProjection:
+    raw = np.frombuffer(scan.rays, dtype=RAY)
+    bearing, elevation = ray_angles(raw, scan.optics, optics)
+    angular_sigma = raw["sigma"] / SCALE
+    ranges, sigma, capped = _intersect(elevation, angular_sigma, raw["prior"], height=height, far=far)
+    visible = (raw["kind"] != MISSING) & (elevation > 0)
+    return ScanProjection(raw, bearing, elevation, angular_sigma, ranges, sigma, visible,
+                          visible & (raw["prior"] > 0) & ~capped)
+
+
 @dataclass(frozen=True, eq=False)
 class Endpoints:
     """Associate each reprojected stop with its original ray and uncertainty."""
@@ -203,12 +237,10 @@ class Endpoints:
 
 
 def endpoints(scan: Scan, height: float, optics: Optics, *, far: float) -> Endpoints:
-    raw = np.frombuffer(scan.rays, dtype=RAY)
-    bearings, elevation = ray_angles(raw, scan.optics, optics)
-    ranges, sigma, capped = _intersect(elevation, raw["sigma"] / SCALE, raw["prior"], height=height, far=far)
-    stops = np.flatnonzero((raw["prior"] > 0) & ~capped & (elevation > 0) & (raw["kind"] != MISSING))
-    joins = (np.diff(stops) == 1) & (np.abs(np.diff(ranges[stops])) <= MAX_JUMP)
-    return Endpoints(_polar(bearings[stops], ranges[stops]), sigma[stops], stops, joins)
+    p = project_scan(scan, height, optics, far=far)
+    stops = np.flatnonzero(p.stops)
+    joins = (np.diff(stops) == 1) & (np.abs(np.diff(p.ranges[stops])) <= MAX_JUMP)
+    return Endpoints(_polar(p.bearing[stops], p.ranges[stops]), p.sigma[stops], stops, joins)
 
 
 def contour(scan: Scan, height: float | None, optics: Optics | None, *, far: float) -> Contour:
@@ -597,21 +629,16 @@ def _imaged_floor(
     grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, far: float, scale: float,
 ) -> tuple[np.ndarray, np.ndarray, _FloorBounds, np.ndarray]:
     """Project each visible column up to its conservative departure range."""
-    raw = np.frombuffer(scan.rays, dtype=RAY)
-    bearing, elevation = ray_angles(raw, scan.optics, optics)
-    ranges, sigma, capped = _intersect(elevation, raw["sigma"] / SCALE, raw["prior"], height=height, far=far)
-    visible = (raw["kind"] != MISSING) & (elevation > 0)
-    stops = visible & (raw["prior"] > 0) & ~capped
-    safe = np.where(stops, ranges - 2 * scale * sigma, ranges)
-    safe = np.where(visible & (np.abs(raw["prior"]) >= MIN_PRIOR_ODDS * EVIDENCE_SCALE), safe, 0)
-    order = np.argsort(bearing)
-    bounds = _FloorBounds(bearing[order], safe[order], scan.floor_position_margin, scan.floor_heading_margin)
-    near = _scan_near(bearing, bearing, optics, height, far=far, image_size=scan.image_size)
+    p = project_scan(scan, height, optics, far=far)
+    safe = p.floor_limit(scale)
+    order = np.argsort(p.bearing)
+    bounds = _FloorBounds(p.bearing[order], safe[order], scan.floor_position_margin, scan.floor_heading_margin)
+    near = _scan_near(p.bearing, p.bearing, optics, height, far=far, image_size=scan.image_size)
     cells, columns, distance = _sector_cells(grid, pose, near=near, safe=safe, order=order, bounds=bounds)
     return (
-        cells, _floor_odds(raw[columns], distance, height=height, scale=scale, resolution=grid.resolution), bounds,
-        _wall_moat_cells(grid, pose, bounds, near=near, safe=safe, bearing=bearing,
-                         ranges=ranges, sigma=sigma, raw=raw, stops=stops, order=order, scale=scale),
+        cells, _floor_odds(p.raw[columns], distance, height=height, scale=scale, resolution=grid.resolution), bounds,
+        _wall_moat_cells(grid, pose, bounds, near=near, safe=safe, bearing=p.bearing,
+                         ranges=p.ranges, sigma=p.sigma, raw=p.raw, stops=p.stops, order=order, scale=scale),
     )
 
 

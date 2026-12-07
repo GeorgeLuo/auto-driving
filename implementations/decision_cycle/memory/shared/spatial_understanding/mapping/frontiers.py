@@ -22,8 +22,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     wrap,
 )
 
-MIN_FRONTIER_CELLS = 6  # cells to found a frontier
-KEEP_FRONTIER_CELLS = 2  # cells a tracked frontier keeps its identity down to, while a view of it still gains
+MIN_FRONTIER_CELLS = 6  # cells to found or keep a frontier
 FRONTIER_MATCH = 0.18  # action-seconds
 FACING_RADIUS = 0.225  # action-seconds
 UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
@@ -84,7 +83,7 @@ class FrontierTracker:
         found: list[tuple[str, float, float]] = []
         frontiers = []
         unmatched = list(state.frontiers)
-        minimum = KEEP_FRONTIER_CELLS if search.traversed_centres is None else 1
+        minimum = MIN_FRONTIER_CELLS if search.traversed_centres is None else 1
         standable_places = [
             (name, place) for name, place in state.places.items()
             if search.standable[self.grid.cell(place.x, place.z)]

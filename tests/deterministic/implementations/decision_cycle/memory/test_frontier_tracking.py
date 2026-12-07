@@ -36,15 +36,15 @@ class FrontierTrackingTests(unittest.TestCase):
     def setUp(self):
         self.tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)
 
-    def test_tracked_frontier_keeps_its_identity_below_the_founding_size(self):
+    def test_frontier_ends_below_the_founding_size(self):
+        # Keeping shrunken frontiers kept wall slivers alive: with it, every room was at least 80% seen in 30 of 48
+        # runs; without it, in 36 (runtime/consult/node2-gate-n2-keep6.txt).
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         state, founded = self.tracker.detect(state, maybe, POSE, search)
         self.assertEqual(len(founded), 1)
-        shrunk, maybe, search = _search(1)
+        shrunk, maybe, search = _search(1)  # two cells
         _, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
-        self.assertEqual([f.frontier_id for f in kept], [founded[0].frontier_id])
-        _, fresh = self.tracker.detect(shrunk, maybe, POSE, search)
-        self.assertEqual(fresh, ())
+        self.assertEqual(kept, ())
 
     def test_open_frontier_never_promises_nothing(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS, wall=True)

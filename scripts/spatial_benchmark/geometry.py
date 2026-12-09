@@ -91,11 +91,24 @@ class OracleCamera:
         return visible(self.scene, self.grid, self.occluders, pose, max_range)
 
     def boundary_ranges(self, pose: SimPose, bearings: np.ndarray, max_range: float) -> tuple[np.ndarray, np.ndarray]:
-        """Range to the first rasterized occluder and a hit mask for the requested bearings."""
+        """Range to the first occluder or floor-rectangle exit, and a hit mask.
+
+        ``first_stop`` already indexes the first occluder or the first sample
+        that leaves the floor grid. Leaving the grid is a hit. The simulator
+        stops the disk on the map rectangle (``vehicle.cpp`` ``contact_fraction``,
+        axes at ``columns/2 - radius`` and ``rows/2 - radius``), and
+        ``truth.contact_point`` places that obstacle on the rectangle edge at
+        ``±columns/2``, ``±rows/2``. The range is the existing half-cell sample
+        where the ray is first outside that rectangle. No map-specific distance
+        is added.
+        """
         samples, cells = ray_cells(self.grid, pose.x, pose.z, pose.heading - bearings, max_range)
         first = first_stop(self.occluders, cells)
         sample = np.minimum(first, samples.size - 1)
         rows = np.arange(bearings.size)
         i, j, inside = cells
-        hit = (first < samples.size) & inside[rows, sample] & self.occluders[i[rows, sample], j[rows, sample]]
+        on_grid = inside[rows, sample]
+        occluder_hit = on_grid & self.occluders[i[rows, sample], j[rows, sample]]
+        exited = ~on_grid
+        hit = (first < samples.size) & (occluder_hit | exited)
         return np.where(hit, samples[sample], max_range), hit

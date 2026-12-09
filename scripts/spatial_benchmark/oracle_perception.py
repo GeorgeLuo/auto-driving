@@ -10,7 +10,9 @@ The boundary prior samples 65 uniformly spaced body-relative bearings across
 the rectified horizontal field by default. It uses the same conservative
 5 cm occluder raster and half-cell ray steps as OracleCamera, with a range of
 three action-seconds. Height does not affect this floor-level stop test. A ray
-with no occluder reports the far limit, including at an unmarked map edge.
+with no occluder reports the far limit while it stays on the floor grid. A ray
+that leaves the floor rectangle stops on that sample, the map edge the vehicle
+clamp refuses to cross.
 Departure is rounded to the nearest virtual rectified row along the ray,
 even if the base falls in the camera's blind band. Sigma is one central row.
 Stop log-odds are ±8. A range jump of at least 0.25 action-seconds scores 0.95

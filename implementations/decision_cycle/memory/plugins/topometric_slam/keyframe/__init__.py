@@ -64,6 +64,7 @@ class TopometricState:
     fusion: FusionCache | None = None
     track_anchors: tuple[TrackAnchor, ...] = ()
     graph_cache: tuple[PlaceGraph, Pose, int, str, str, object, int, int, float | None, Optics | None, float] | None = None
+    planning_fusion: FusionCache | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -125,7 +126,8 @@ class KeyframeTopometricSlam:
     def _build_graph(
         self, state: TopometricState, inputs: UnderstandingInputs, columns: Columns | None, calibration: Calibration,
     ) -> tuple[TopometricState, PlaceGraph]:
-        observations, fusion = self._fuse(state)
+        _, fusion = self._fuse(state)
+        observations, planning_fusion = self._fuse_planning(state)
         mapper = MapPipeline(self.grid, MapPose(0, 0, 0), view=self._view(columns), full_speed=1.0,
                              radius=self.radius, turn_radius=calibration.kinematics.turn_radius)
         rays = RayMap(
@@ -145,7 +147,8 @@ class KeyframeTopometricSlam:
             mapped.graph, state.pose, inputs.frame_index, state.current, state.last_safe,
             target, scan_count, last_scan_tick, state.height, state.optics, state.prior_scale,
         )
-        return replace(state, fusion=fusion, history=history, graph_cache=cache), mapped.graph
+        return replace(state, fusion=fusion, planning_fusion=planning_fusion, history=history,
+                       graph_cache=cache), mapped.graph
 
     @staticmethod
     def _reusable_graph(state: TopometricState, inputs: UnderstandingInputs) -> PlaceGraph | None:
@@ -379,11 +382,16 @@ class KeyframeTopometricSlam:
         return project_incremental(state.fusion, self.grid, state.places, height=state.height, optics=state.optics,
                                    far=VIEW_RANGE, radius=self.radius, scale=state.prior_scale)
 
+    def _fuse_planning(self, state: TopometricState) -> tuple[Observations, FusionCache]:
+        return project_incremental(state.planning_fusion, self.grid, state.places, height=state.height,
+                                   optics=state.optics, far=VIEW_RANGE, radius=self.radius, scale=state.prior_scale,
+                                   place_relative=True)
+
     def _project(self, state: TopometricState) -> Observations:
         return self._fuse(state)[0]
 
     def belief_raster(self, state: TopometricState) -> g.BeliefRaster:
-        return self._belief_raster(self._project(state))
+        return self._belief_raster(self._fuse_planning(state)[0])
 
     def _belief_raster(self, observations: Observations) -> g.BeliefRaster:
         observed = np.full(self.grid.shape, g.UNKNOWN, np.int8)

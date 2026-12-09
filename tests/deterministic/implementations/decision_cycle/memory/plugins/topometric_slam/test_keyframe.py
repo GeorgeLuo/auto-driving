@@ -15,7 +15,7 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.moti
 )
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import A, B, W_min, FLAT, PRIOR, VERIFIED, Samples, arbitrate
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
-    CAPPED, RAY, Fusion, Keyframe, Scan, encode_columns, encode_floor, endpoints, floor_columns, project,
+    CAPPED, RAY, Fusion, Keyframe, Scan, encode_columns, encode_floor, endpoints, floor_columns, project, project_incremental,
 )
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import Contour, Registration, register
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Kinematics, Progress, RiskBudget
@@ -404,6 +404,50 @@ class KeyframeTests(unittest.TestCase):
         self.assertFalse(cautious.prior_free[candidate])
         self.assertTrue(cautious.prior_free[grid.cell(0.6125, -0.0125)])
 
+    def test_place_relative_floor_opens_jamb_and_keeps_clearance_fusion_absolute(self):
+        slam = KeyframeTopometricSlam(footprint_radius=0.05)
+        grid = slam.grid
+        boundary = BoundaryPrior(
+            tuple(ColumnPrior(angle, math.atan2(HEIGHT, distance), 0.001, 8, 0, False)
+                  for angle, distance in ((-0.4, 1.5), (-0.04, 1.5), (0.03, 0.7), (0.4, 0.7))),
+            (), (), OPTICS.epoch,
+        )
+        columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        rays = np.array([[1, -0.045, -HEIGHT / 1.2]])
+        tracks = TrackBearings(rays, rays, np.ones(1))
+        floor = encode_floor(columns, tracks, Samples(np.array([2 * B]), np.array([3])),
+                             far=3, scale=1, resolution=grid.resolution)
+        covariance = tuple(np.diag([0.01 ** 2, 0.005 ** 2, 0.04 ** 2]).ravel())
+        scan = Scan(Pose(), 1, encode_columns(columns, np.full(4, PRIOR)), optics=OPTICS,
+                    floor_rays=floor, floor_optics=OPTICS, image_size=IMAGE_SIZE,
+                    floor_position_margin=0.02, floor_heading_margin=0.08)
+        place = Keyframe("place-0", Pose(), covariance, (scan,))
+        inputs = UnderstandingInputs(1, 1, None, None, None, None, None)
+        state = replace(_initial_state(inputs), places=(place,), height=HEIGHT, optics=OPTICS)
+        _, absolute = slam._fuse(state)
+        state, _ = slam._build_graph(state, inputs, columns, Calibration(OPTICS, KINEMATICS, False, (), ()))
+        tracked = grid.cell(0.8375, -0.0375)
+        untracked = grid.cell(0.8375, -0.0875)
+        self.assertTrue(state.planning_fusion.observations.free[tracked])
+        self.assertTrue(state.planning_fusion.observations.prior_free[untracked])
+        self.assertFalse(state.fusion.observations.free[tracked])
+        self.assertFalse(state.fusion.observations.prior_free[untracked])
+        self.assertEqual(slam.belief_raster(state).observed[tracked], FREE)
+        with patch.object(slam, "_fuse_planning", side_effect=AssertionError):
+            before = slam._envelope(replace(state, fusion=absolute, planning_fusion=None))
+            after = slam._envelope(state)
+        self.assertEqual(before, after)
+
+        revisit = replace(scan, floor_position_margin=math.hypot(0.02, 0.03),
+                          floor_heading_margin=math.hypot(0.08, 0.12))
+        residual = replace(scan, floor_position_margin=0.03, floor_heading_margin=0.12)
+        settings = dict(height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        relative = project(grid, (replace(place, scans=(revisit,)),), place_relative=True, **settings)
+        expected = project(grid, (replace(place, scans=(residual,)),), **settings)
+        for layer in ("free", "prior_free", "wall_moat"):
+            np.testing.assert_array_equal(getattr(relative, layer), getattr(expected, layer))
+        self.assertFalse(relative.free[tracked])
+
     def test_prior_floor_cannot_erase_verified_wall_or_contact(self):
         fusion = Fusion.empty((1, 3))
         fusion.prior_floor[:] = 10
@@ -584,18 +628,24 @@ class KeyframeTests(unittest.TestCase):
         scan1 = self._floor_scan(0.8, 0.008, prior=8, odds=2 * A)
         scan2 = replace(self._floor_scan(1.1, 0.008, prior=8, odds=0), pose=Pose(0.2, 0.0, 0.0), tick=2)
         revisit = replace(self._floor_scan(0.9, 0.008, prior=8, odds=2 * A), pose=Pose(0.0, 0.1, 0.3), tick=3)
-        second = Keyframe("place-1", Pose(0.3, 0, 0), (0,) * 9, (scan2,))
+        covariance = tuple(np.diag([0.01 ** 2, 0.01 ** 2, 0.02 ** 2]).ravel())
+        scan2 = replace(scan2, floor_position_margin=0.02, floor_heading_margin=0.04)
+        second = Keyframe("place-1", Pose(0.3, 0, 0), covariance, (scan2,))
         before = (Keyframe("place-0", Pose(), (0,) * 9, (scan1,)), second)
         # Returning to place-0 stores a scan ahead of place-1's in the retained order.
         after = (Keyframe("place-0", Pose(), (0,) * 9, (scan1, revisit)), second)
-        _, cache = raster.project_incremental(None, grid, before, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
-        with patch.object(raster, "_apply_scan", wraps=raster._apply_scan) as applied:
-            observed, _ = raster.project_incremental(cache, grid, after, height=HEIGHT, optics=OPTICS, far=3.0,
-                                                     radius=0.05)
-        self.assertEqual(applied.call_count, 1)
-        fresh = project(grid, after, height=HEIGHT, optics=OPTICS, far=3.0, radius=0.05)
-        for layer in ("verified", "free", "footprint", "prior_free", "wall_moat"):
-            np.testing.assert_array_equal(getattr(observed, layer), getattr(fresh, layer))
+        for place_relative in (False, True):
+            with self.subTest(place_relative=place_relative):
+                settings = dict(height=HEIGHT, optics=OPTICS, far=3, radius=0.05, place_relative=place_relative)
+                _, cache = project_incremental(None, grid, before, **settings)
+                with patch.object(raster, "_apply_scan", wraps=raster._apply_scan) as applied:
+                    observed, cache = project_incremental(cache, grid, after, **settings)
+                self.assertEqual(applied.call_count, 1)
+                fresh = project(grid, after, **settings)
+                thinned, _ = project_incremental(cache, grid, before, **settings)
+                for layer in ("verified", "free", "footprint", "prior_free", "wall_moat"):
+                    np.testing.assert_array_equal(getattr(observed, layer), getattr(fresh, layer))
+                    np.testing.assert_array_equal(getattr(thinned, layer), getattr(fresh, layer))
 
     def test_place_revisit_handles_small_radius_without_hopping_walls(self):
         slam = KeyframeTopometricSlam(footprint_radius=0.0207)

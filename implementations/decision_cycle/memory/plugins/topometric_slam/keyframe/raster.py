@@ -360,6 +360,17 @@ class MappedFloor:
         return verified | (clear & seen.prior_free[i, j]), verified
 
 
+_Margins = tuple[float, float]
+_ScanEntry = tuple[Pose, Scan, _Margins | None]
+
+
+def covariance_margins(covariance: tuple[float, ...] | np.ndarray) -> _Margins:
+    """Two-sigma translation and heading of the owning place."""
+    matrix = np.asarray(covariance).reshape(3, 3)
+    return (2 * math.sqrt(max(0.0, float(np.linalg.eigvalsh(matrix[:2, :2])[-1]))),
+            2 * math.sqrt(max(0.0, float(matrix[2, 2]))))
+
+
 @dataclass(frozen=True, eq=False)
 class FusionCache:
     """Hold the fused cells of every scan fused so far, so each tick adds only what changed.
@@ -370,7 +381,7 @@ class FusionCache:
     """
 
     meta: tuple
-    entries: tuple[tuple[Pose, Scan], ...]
+    entries: tuple[_ScanEntry, ...]
     fusion: Fusion
     observations: Observations
     memo: dict
@@ -384,7 +395,7 @@ class FusionCache:
 
 def project(
     grid: FloorGrid, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
-    far: float, radius: float, scale: float = 1.0,
+    far: float, radius: float, scale: float = 1.0, place_relative: bool = False,
 ) -> Observations:
     """Derive temporary cells from polar evidence at the current height and optics.
 
@@ -393,12 +404,12 @@ def project(
     two-frame fit for every acquired pair after an optics update.
     """
     return project_incremental(None, grid, places, height=height, optics=optics, far=far, radius=radius,
-                               scale=scale)[0]
+                               scale=scale, place_relative=place_relative)[0]
 
 
 def project_incremental(
     cache: FusionCache | None, grid: FloorGrid, places: tuple[Keyframe, ...], *, height: float | None,
-    optics: Optics | None, far: float, radius: float, scale: float = 1.0,
+    optics: Optics | None, far: float, radius: float, scale: float = 1.0, place_relative: bool = False,
 ) -> tuple[Observations, FusionCache]:
     """Fuse each retained scan once, starting from ``cache`` while the geometry is unchanged.
 
@@ -410,8 +421,10 @@ def project_incremental(
     Places keep the pose they were created with; a scan under a different pose is
     fused as a new scan.
     """
-    meta = (grid, height, optics, far, radius, scale)
-    entries = tuple((place.pose, scan) for place in places for scan in place.scans)
+    meta = (grid, height, optics, far, radius, scale, place_relative)
+    place_margins = [covariance_margins(place.covariance) if place_relative else None for place in places]
+    entries = tuple((place.pose, scan, margins)
+                    for place, margins in zip(places, place_margins, strict=True) for scan in place.scans)
     base = cache if cache is not None and cache.meta == meta else FusionCache.empty(meta, grid.shape)
     added, grown = _unfused(base.entries, entries)
     memo = base.memo
@@ -420,12 +433,13 @@ def project_incremental(
     fusion = base.fusion.copy()
     active_bounds = _open_bounds(base.bounds, grid.shape)
     setting = (grid, height, optics, far, radius, scale)
-    for place_pose, scan in grown:
+    for place_pose, scan, _ in grown:
         _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=active_bounds)
-    for place_pose, scan in added:
-        _apply_scan(fusion, memo, place_pose, scan=scan, setting=setting, bounds=active_bounds)
+    for place_pose, scan, place_margins in added:
+        _apply_scan(fusion, memo, place_pose, scan=scan, setting=setting, bounds=active_bounds,
+                    place_margins=place_margins)
     if len(memo) > 3 * len(entries) + 64:
-        live = {key for place_pose, scan in entries for key in _memo_keys(place_pose, scan)}
+        live = {key for entry in entries for key in _memo_keys(*entry)}
         memo = {key: value for key, value in memo.items() if key in live}
     frozen_bounds: tuple[int, int, int, int] | None = None
     if active_bounds is not None:
@@ -435,31 +449,32 @@ def project_incremental(
     return observations, FusionCache(meta, entries, fusion, observations, memo, frozen_bounds)
 
 
-def _fused_key(place_pose: Pose, scan: Scan) -> tuple:
+def _fused_key(place_pose: Pose, scan: Scan, place_margins: _Margins | None) -> tuple:
     """Name a retained scan by where and when it was acquired; growing its footprint keeps the name."""
-    return place_pose, scan.pose, scan.tick
+    return place_pose, scan.pose, scan.tick, place_margins
 
 
 def _unfused(
-    fused: tuple[tuple[Pose, Scan], ...], entries: tuple[tuple[Pose, Scan], ...],
-) -> tuple[list[tuple[Pose, Scan]], list[tuple[Pose, Scan]]]:
+    fused: tuple[_ScanEntry, ...], entries: tuple[_ScanEntry, ...],
+) -> tuple[list[_ScanEntry], list[_ScanEntry]]:
     """Split the retained scans into those not fused yet and fused ones whose footprint has since grown."""
-    before = {_fused_key(place_pose, scan): scan for place_pose, scan in fused}
+    before = {_fused_key(*entry): entry[1] for entry in fused}
     added, grown = [], []
-    for place_pose, scan in entries:
-        previous = before.get(_fused_key(place_pose, scan))
+    for entry in entries:
+        previous = before.get(_fused_key(*entry))
+        _, scan, _ = entry
         if previous is None:
-            added.append((place_pose, scan))
+            added.append(entry)
         elif previous.footprint is not scan.footprint:
-            grown.append((place_pose, scan))
+            grown.append(entry)
     return added, grown
 
 
 def _footprints_add(
-    fusion: Fusion, memo: dict, grid: FloorGrid, grown: list[tuple[Pose, Scan]], radius: float,
+    fusion: Fusion, memo: dict, grid: FloorGrid, grown: list[_ScanEntry], radius: float,
 ) -> bool:
     """Whether any grown footprint covers cells the fusion has not yet marked traversed."""
-    return any(_footprint_adds(fusion, memo, grid, place_pose=pose, scan=scan, radius=radius) for pose, scan in grown)
+    return any(_footprint_adds(fusion, memo, grid, place_pose=pose, scan=scan, radius=radius) for pose, scan, _ in grown)
 
 
 def _open_bounds(bounds: tuple[int, int, int, int] | None, shape: tuple[int, int]) -> list[int] | None:
@@ -469,9 +484,9 @@ def _open_bounds(bounds: tuple[int, int, int, int] | None, shape: tuple[int, int
     return [shape[0], 0, shape[1], 0] if bounds == (0, 0, 0, 0) else list(bounds)
 
 
-def _memo_keys(place_pose: Pose, scan: Scan) -> tuple[tuple, tuple, tuple]:
+def _memo_keys(place_pose: Pose, scan: Scan, place_margins: _Margins | None = None) -> tuple[tuple, tuple, tuple]:
     where = (place_pose, scan.pose)
-    return (("rays", id(scan.rays), id(scan.floor_rays), where), ("footprint", id(scan.footprint), where),
+    return (("rays", id(scan.rays), id(scan.floor_rays), where, place_margins), ("footprint", id(scan.footprint), where),
             ("contacts", id(scan.contacts), where))
 
 
@@ -497,10 +512,10 @@ def _expand_bounds(bounds: list[int] | None, cells: np.ndarray, ncols: int) -> N
 
 def _apply_scan(
     fusion: Fusion, memo: dict, place_pose: Pose, *, scan: Scan, setting: tuple,
-    bounds: list[int] | None = None,
+    bounds: list[int] | None = None, place_margins: _Margins | None = None,
 ) -> None:
     grid, height, optics, far, radius, scale = setting
-    rays_key, _, contacts_key = _memo_keys(place_pose, scan)
+    rays_key, _, contacts_key = _memo_keys(place_pose, scan, place_margins)
     ncols = grid.shape[1]
 
     def acquired() -> Pose:
@@ -508,7 +523,8 @@ def _apply_scan(
 
     if height is not None and optics is not None:
         rays = _cached(memo, rays_key, (scan.rays, scan.floor_rays), lambda: _ray_cells(
-            grid, scan, acquired(), height=height, optics=optics, far=far, scale=scale))
+            grid, scan, acquired(), height=height, optics=optics, far=far, scale=scale,
+            place_margins=place_margins))
         _apply_rays(fusion, rays, bounds, ncols)
     _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=bounds)
     contact = _cached(memo, contacts_key, (scan.contacts,), lambda: _contact_cells(grid, scan, acquired(), radius))
@@ -613,9 +629,12 @@ class _FloorBounds:
 
 def floor_contributions(
     grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, far: float, scale: float,
+    place_margins: _Margins | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Share the production floor projections with diagnostics in flat grid indices."""
-    prior_cells, prior_odds, bounds, moat = _imaged_floor(grid, scan, pose, height=height, optics=optics, far=far, scale=scale)
+    prior_cells, prior_odds, bounds, moat = _imaged_floor(
+        grid, scan, pose, height=height, optics=optics, far=far, scale=scale, place_margins=place_margins,
+    )
     floor = np.frombuffer(scan.floor_rays, dtype=FLOOR_RAY)
     bearing, elevation = ray_angles(floor, scan.floor_optics, optics)
     distance = height / np.maximum(np.tan(elevation), 1e-6)
@@ -627,12 +646,19 @@ def floor_contributions(
 
 def _imaged_floor(
     grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, far: float, scale: float,
+    place_margins: _Margins | None = None,
 ) -> tuple[np.ndarray, np.ndarray, _FloorBounds, np.ndarray]:
     """Project each visible column up to its conservative departure range."""
     p = project_scan(scan, height, optics, far=far)
     safe = p.floor_limit(scale)
     order = np.argsort(p.bearing)
-    bounds = _FloorBounds(p.bearing[order], safe[order], scan.floor_position_margin, scan.floor_heading_margin)
+    position, heading = scan.floor_position_margin, scan.floor_heading_margin
+    if place_margins is not None:
+        # The scan and its place share the accumulated drift up to their common point.
+        place_position, place_heading = place_margins
+        position = math.sqrt(abs(position ** 2 - place_position ** 2))
+        heading = math.sqrt(abs(heading ** 2 - place_heading ** 2))
+    bounds = _FloorBounds(p.bearing[order], safe[order], position, heading)
     near = _scan_near(p.bearing, p.bearing, optics, height, far=far, image_size=scan.image_size)
     cells, columns, distance = _sector_cells(grid, pose, near=near, safe=safe, order=order, bounds=bounds)
     return (
@@ -779,6 +805,7 @@ def _parallax_cells(
 
 def _ray_cells(
     grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, far: float, scale: float,
+    place_margins: _Margins | None = None,
 ) -> tuple[tuple, tuple, tuple]:
     """One scan's prior, imaged-floor and parallax cells, as flat grid indices with their values."""
     ends = endpoints(scan, height, optics, far=far)
@@ -786,7 +813,7 @@ def _ray_cells(
     xy = pose.points(ends.points)
     prior = _prior_cells(grid, ends, raw, xy, scale=scale)
     imaged, imaged_odds, floor_cells, tracks, moat = floor_contributions(
-        grid, scan, pose, height=height, optics=optics, far=far, scale=scale,
+        grid, scan, pose, height=height, optics=optics, far=far, scale=scale, place_margins=place_margins,
     )
     parallax = _parallax_cells(grid, ends, raw, xy, floor_cells=floor_cells, tracks=tracks, scale=scale)
     return prior, (imaged, imaged_odds.astype(np.float32), moat), parallax

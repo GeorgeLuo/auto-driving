@@ -7,7 +7,7 @@ import numpy as np
 
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import (
-    MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker,
+    MAX_STAND_CELLS, MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.state import MapPose, MapState
 
@@ -56,22 +56,40 @@ class FrontierTrackingTests(unittest.TestCase):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         state, (frontier,) = self.tracker.detect(state, maybe, POSE, search)
         name = frontier.frontier_id
+        # Three facing bans are not the retirement. The frontier stays open while a positive-gain view remains.
         for failures in (1, 2, 3):
-            self.tracker._strike(state, name)
+            self.tracker._strike(state, name, stand=False, tick=failures)
             fresh, maybe, search = _search(MIN_FRONTIER_CELLS)
-            state, (frontier,) = self.tracker.detect(replace_observed(state, fresh), maybe, POSE, search)
+            state, (frontier,) = self.tracker.detect(replace_observed(state, fresh), maybe, POSE, search, tick=failures)
             self.assertEqual((frontier.frontier_id, frontier.failed_attempts), (name, failures))
             self.assertEqual(len(state.failed_views[name]), failures)
             view = state.views[name]
             self.assertFalse(self.tracker._same_view(GRID.cell(view[0], view[1]), view[2], state.failed_views[name]))
             self.assertTrue(frontier.status != "open" or frontier.expected_gain > 0)
+        self.assertEqual(frontier.status, "open")
+        self.assertGreater(frontier.expected_gain, 0)
+        # Approach failures ban the stand cell. The stand budget is the candidate geometry, and
+        # filling it retires the frontier even though unknown cells remain.
+        failures = 3
+        while frontier.status == "open":
+            failures += 1
+            self.assertLessEqual(failures, 3 + MAX_STAND_CELLS)
+            self.tracker._strike(state, name, stand=True, tick=failures)
+            fresh, maybe, search = _search(MIN_FRONTIER_CELLS)
+            state, (frontier,) = self.tracker.detect(replace_observed(state, fresh), maybe, POSE, search, tick=failures)
+            self.assertTrue(frontier.status != "open" or frontier.expected_gain > 0)
         self.assertEqual(frontier.status, "unresolved")
+        self.assertLessEqual(frontier.expected_gain, 0)
+        kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
+        self.assertIn("viewpoints_exhausted", kinds)
 
 
 def replace_observed(previous: MapState, current: MapState) -> MapState:
     """The next raster, carrying the identities and approach history the previous detection left."""
     return replace(current, frontiers=previous.frontiers, next_frontier=previous.next_frontier, failed=previous.failed,
-                   views=previous.views, failed_views=previous.failed_views)
+                   views=previous.views, failed_views=previous.failed_views,
+                   frontier_lips=previous.frontier_lips, frontier_status=previous.frontier_status,
+                   frontier_unbanned=previous.frontier_unbanned, last_frontier_closures=previous.last_frontier_closures)
 
 
 if __name__ == "__main__":

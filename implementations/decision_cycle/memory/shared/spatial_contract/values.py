@@ -39,6 +39,12 @@ FrontierKind = Literal["occlusion_jump", "open_sector"]
 # A frontier leaves the open set only when visited, proven closed or proven unreachable.
 # Repeated failed approaches leave it unresolved, which still counts against coverage.
 FrontierStatus = Literal["open", "closed", "unreachable", "unresolved"]
+# Why a frontier left the open set, or why its identity left the raster.
+# attempt_horizon is c2299918's failure counter firing while a positive-gain
+# view remains. The per-viewpoint rule does not emit it.
+FrontierClosureKind = Literal[
+    "viewpoints_exhausted", "unreachable", "observed_closed", "identity_lost", "attempt_horizon",
+]
 ContactStatus = Literal["suspected", "confirmed"]
 ContactKind = Literal["bump", "stall", "wedge", "motion_mismatch", "probe_contact"]
 CalibrationAxis = Literal["optical_f", "optical_k1", "horizon_pitch", "yaw_rate_asym", "speed_scale"]
@@ -101,6 +107,22 @@ class Frontier:
 
 
 @dataclass(frozen=True)
+class FrontierClosure:
+    """One frontier retirement. Telemetry only: strategy does not read it.
+
+    ``retained_support_tau2`` is ``retained_support_cells * resolution**2`` in the
+    grid's own length unit. The keyframe grid is already in action-seconds, so
+    that product is an area in τ². It is not scaled by a second speed.
+    """
+
+    frontier_id: str
+    closure_kind: FrontierClosureKind
+    retained_support_cells: int
+    retained_support_tau2: float
+    unbanned_candidates: int
+
+
+@dataclass(frozen=True)
 class PlaceGraph:
     """Tier 1. Empty until the first place is anchored."""
 
@@ -110,6 +132,11 @@ class PlaceGraph:
     current_place: str | None = None
     last_safe_place: str | None = None  # the latest place whose surroundings were verified
     accepted_closures: int = 0
+    # This tick's retirements, the most recent batch, and the decision that built them.
+    # A reused graph keeps the old frame so a trace can emit each retirement once.
+    frontier_closures: tuple[FrontierClosure, ...] = ()
+    last_frontier_closures: tuple[FrontierClosure, ...] = ()
+    frontier_closure_frame: int = -1
 
 
 @dataclass(frozen=True)

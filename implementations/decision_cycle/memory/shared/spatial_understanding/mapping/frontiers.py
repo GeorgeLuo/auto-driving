@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from implementations.decision_cycle.memory.shared.spatial_contract.values import Frontier
+from implementations.decision_cycle.memory.shared.spatial_contract.values import Frontier, FrontierClosure
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.state import (
@@ -31,6 +31,24 @@ GAIN_RANGE = 1.25  # action-seconds: a view gains only the unseen cells it could
 BAN_DISTANCE = 0.10  # action-seconds: a failed view bans candidates this close (under the 0.20 standoff spacing)
 BAN_TURN = 0.35  # radians: and facing this close (under the fov/3 facing spacing)
 VIEW_CACHE_SIZE = 512
+# _viewpoint_candidates samples the edge middle and both quartile cells, at each standoff.
+# _viewpoint also keeps the on-edge middle when every standoff is banned. That is the
+# stand-cell budget of one generation; approach failures may not retry past it.
+EDGE_SAMPLES = 3
+MAX_STAND_CELLS = EDGE_SAMPLES * len(STANDOFFS) + 1
+
+# T1b. A reachable frontier retires only when no unbanned positive-gain candidate remains.
+# False restores the c2299918 attempt counter so telemetry can be checked alone.
+PER_VIEWPOINT_RETIREMENT = True
+# Same-state fork: decisions at or before this index keep the attempt counter and facing bans.
+FORK_AT: int | None = None
+
+
+def legacy_retirement(tick: int) -> bool:
+    """True when this decision still uses the three-strike retirement and facing-only bans."""
+    if FORK_AT is not None and tick <= FORK_AT:
+        return True
+    return not PER_VIEWPOINT_RETIREMENT
 
 
 @dataclass(frozen=True, eq=False)
@@ -51,6 +69,7 @@ class _Viewpoint:
     anchor: str
     facing: float
     gain: float
+    unbanned: int = 0
 
 
 class FrontierTracker:
@@ -69,9 +88,10 @@ class FrontierTracker:
         self.frontier_match = FRONTIER_MATCH * full_speed if frontier_match is None else frontier_match
         self.facing_radius = FACING_RADIUS * full_speed if facing_radius is None else facing_radius
         self.gain_view = replace(view, far=min(view.far, GAIN_RANGE * full_speed))
+        self.frontier_closures: tuple[FrontierClosure, ...] = ()
 
     def detect(
-        self, state: MapState, maybe: np.ndarray, pose: MapPose, search: FrontierSearch,
+        self, state: MapState, maybe: np.ndarray, pose: MapPose, search: FrontierSearch, *, tick: int = 0,
     ) -> tuple[MapState, tuple[Frontier, ...]]:
         """Standable cells bordering ones the disk might reach once seen, grouped and tracked by identity.
 
@@ -82,12 +102,19 @@ class FrontierTracker:
         edge = search.standable & g.within_radius(maybe, 1.5 * self.grid.resolution, self.grid.resolution)
         found: list[tuple[str, float, float]] = []
         frontiers = []
+        previous = list(state.frontiers)
         unmatched = list(state.frontiers)
         minimum = MIN_FRONTIER_CELLS if search.traversed_centres is None else 1
         standable_places = [
             (name, place) for name, place in state.places.items()
             if search.standable[self.grid.cell(place.x, place.z)]
         ]
+        drop_reason: dict[str, str] = {}
+        drop_unbanned: dict[str, int] = {}
+        lips: dict[str, tuple[int, ...]] = {}
+        statuses: dict[str, str] = {}
+        unbanned: dict[str, int] = {}
+        closures: list[FrontierClosure] = []
         for cells in g.clusters(edge, min_cells=minimum):
             cell = _edge_middle(cells, search.distance)
             wx, wz = self.grid.centre(*cell)
@@ -98,23 +125,71 @@ class FrontierTracker:
                 continue
             failed = () if tracked is None else state.failed_views.get(tracked, ())
             viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
-                                        failed=failed)
+                                        failed=failed, tick=tick)
             if not founding and (viewpoint.gain <= 0 or not np.isfinite(search.distance[cell])):
-                continue  # a shrunken frontier keeps its identity only while it can still be seen into and reached
+                # A shrunken frontier keeps its identity only while it can still be seen into and reached.
+                if tracked is not None:
+                    drop_reason[tracked] = (
+                        "unreachable" if not np.isfinite(search.distance[cell]) else "viewpoints_exhausted"
+                    )
+                    drop_unbanned[tracked] = viewpoint.unbanned
+                continue
             state, frontier_id = self._identity(state, unmatched, wx, wz)
             found.append((frontier_id, wx, wz))
+            previous_view = state.views.get(frontier_id)
             state.views[frontier_id] = (*self.grid.centre(*viewpoint.cell), viewpoint.facing)
-            frontiers.append(self._frontier(state, pose, frontier_id, viewpoint, cell=cell, distance=search.distance))
+            frontier, kind = self._frontier(
+                state, pose, frontier_id, viewpoint, cell=cell, distance=search.distance, tick=tick,
+            )
+            frontiers.append(frontier)
+            lips[frontier_id] = self._lip_indices(cells, maybe)
+            statuses[frontier_id] = frontier.status
+            unbanned[frontier_id] = viewpoint.unbanned
+            previous_status = state.frontier_status.get(frontier_id)
+            if kind is not None and previous_status != frontier.status and previous_status in (None, "open"):
+                support_view = previous_view if previous_view is not None else state.views.get(frontier_id)
+                closures.append(self._closure(
+                    state, frontier_id, kind, viewpoint.unbanned, support_view, lips[frontier_id],
+                ))
+        found_ids = {item[0] for item in found}
+        for frontier_id, _wx, _wz in previous:
+            if frontier_id in found_ids:
+                continue
+            kind = self._disappearance_kind(state, frontier_id, drop_reason.get(frontier_id))
+            closures.append(self._closure(
+                state, frontier_id, kind,
+                drop_unbanned.get(frontier_id, state.frontier_unbanned.get(frontier_id, 0)),
+                state.views.get(frontier_id), state.frontier_lips.get(frontier_id, ()),
+            ))
+        state.frontier_lips.clear()
+        state.frontier_lips.update(lips)
+        state.frontier_status.clear()
+        state.frontier_status.update(statuses)
+        state.frontier_unbanned.clear()
+        state.frontier_unbanned.update(unbanned)
+        self.frontier_closures = tuple(closures)
+        if closures:
+            state = replace(state, last_frontier_closures=self.frontier_closures)
         return replace(state, frontiers=found), tuple(frontiers)
 
     def _frontier(
         self, state: MapState, pose: MapPose, frontier_id: str, view: _Viewpoint, *,
-        cell: tuple[int, int], distance: np.ndarray,
-    ) -> Frontier:
+        cell: tuple[int, int], distance: np.ndarray, tick: int = 0,
+    ) -> tuple[Frontier, str | None]:
         failures = state.failed.get(frontier_id, 0)
         # An open frontier must promise something: one no reachable view gains from is set aside, not chased.
-        status = ("unreachable" if not np.isfinite(distance[cell]) else
-                  "unresolved" if failures >= UNRESOLVED_AFTER or view.gain <= 0 else "open")
+        # The attempt counter retires a frontier only on the legacy path. Per-viewpoint retirement
+        # waits until every unbanned candidate gains nothing.
+        finite = bool(np.isfinite(distance[cell]))
+        legacy = legacy_retirement(tick)
+        if not finite:
+            status, kind = "unreachable", "unreachable"
+        elif view.gain <= 0:
+            status, kind = "unresolved", "viewpoints_exhausted"
+        elif legacy and failures >= UNRESOLVED_AFTER:
+            status, kind = "unresolved", "attempt_horizon"
+        else:
+            status, kind = "open", None
         target = MapPose(*self.grid.centre(*view.cell), view.facing)
         x, z, facing = target.relative_to(self.origin, self.full_speed)
         path = float(distance[view.cell]) if np.isfinite(distance[view.cell]) else float(distance[cell])
@@ -124,7 +199,7 @@ class FrontierTracker:
             frontier_id, view.anchor, x, z, facing, "open_sector", view.gain,
             (path + turn) / self.full_speed if status != "unreachable" else math.inf, 0.0, status, failures,
             state.blacklist.get(frontier_id, 0),
-        )
+        ), kind
 
     def _facing(self, unknown: np.ndarray, cell: tuple[int, int], pose: MapPose) -> float:
         """The world heading from ``cell`` toward the unseen cells around it."""
@@ -154,21 +229,30 @@ class FrontierTracker:
     def _viewpoint(
         self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, *, search: FrontierSearch,
         standable_places: list[tuple[str, MapPose]] | None = None,
-        failed: tuple[tuple[float, float, float], ...] = (),
+        failed: tuple[tuple[float, float, float], ...] = (), tick: int = 0,
     ) -> _Viewpoint:
         """Choose a view of the edge that pays for its approach with new information.
 
         A view an approach already failed from is not offered again. Standing on the edge itself is the view of last
         resort, worth what it would see; when no view is left, the frontier gains nothing and is not open.
+        Approach failures ban the whole stand cell. Once those stands fill the candidate budget, nothing further
+        is offered, including a stand the edge has drifted onto.
         """
         facing = self._facing(search.unknown, middle, pose)
+        if not legacy_retirement(tick) and self._approach_stands(failed) >= MAX_STAND_CELLS:
+            return _Viewpoint(middle, state.current, facing, 0.0, 0)
         banned = self._same_view(middle, facing, failed)
         best = _Viewpoint(middle, state.current, facing,
                           0.0 if banned else self._view_gain(state, search.unknown, middle, facing))
         best_score = -1.0
+        unbanned = 0 if banned or not np.isfinite(search.distance[middle]) else 1
         place_items = list(state.places.items()) if standable_places is None else standable_places
         for point, facing in self._viewpoint_candidates(middle, cells, pose, search.unknown):
-            if not np.isfinite(search.distance[point]) or self._same_view(point, facing, failed):
+            reachable = bool(np.isfinite(search.distance[point]))
+            same = self._same_view(point, facing, failed)
+            if reachable and not same:
+                unbanned += 1
+            if not reachable or same:
                 continue
             gain = self._view_gain(state, search.unknown, point, facing)
             turn = self.turn_radius * abs(wrap(facing - pose.heading))
@@ -182,7 +266,7 @@ class FrontierTracker:
             if anchor is None:
                 continue
             best_score, best = score, _Viewpoint(point, anchor, facing, gain)
-        return best
+        return replace(best, unbanned=unbanned)
 
     def _viewpoint_candidates(self, middle: tuple[int, int], cells: np.ndarray, pose: MapPose,
                               unknown: np.ndarray) -> Iterator[tuple[tuple[int, int], float]]:
@@ -217,15 +301,41 @@ class FrontierTracker:
         return NATS_PER_CELL * int(unknown.ravel()[entry[0]].sum())
 
     def _same_view(self, point: tuple[int, int], facing: float, views: tuple[tuple[float, float, float], ...]) -> bool:
+        """A facing ban matches distance and heading. A stand-cell ban (NaN heading) matches distance only."""
         px, pz = self.grid.centre(*point)
-        return any(math.hypot(px - x, pz - z) <= BAN_DISTANCE * self.full_speed and abs(wrap(facing - heading)) <= BAN_TURN
-                   for x, z, heading in views)
+        limit = BAN_DISTANCE * self.full_speed
+        for x, z, heading in views:
+            if math.hypot(px - x, pz - z) > limit:
+                continue
+            if math.isnan(heading) or abs(wrap(facing - heading)) <= BAN_TURN:
+                return True
+        return False
 
-    @staticmethod
-    def _strike(state: MapState, frontier_id: str) -> None:
+    def _approach_stands(self, views: tuple[tuple[float, float, float], ...]) -> int:
+        """Distinct stand cells banned across every facing, clustered inside the ban radius."""
+        limit = BAN_DISTANCE * self.full_speed
+        stands: list[tuple[float, float]] = []
+        for x, z, heading in views:
+            if not math.isnan(heading):
+                continue
+            if any(math.hypot(x - sx, z - sz) <= limit for sx, sz in stands):
+                continue
+            stands.append((x, z))
+        return len(stands)
+
+    def _strike(self, state: MapState, frontier_id: str, *, stand: bool = False, tick: int = 0) -> None:
+        """Record one failed approach.
+
+        Arrival bans the reached ``(x, z, facing)``. An approach failure (timeout or recovery
+        escalation without arrival) bans the stand cell across every facing. The legacy path
+        always bans the facing, which is what c2299918 recorded.
+        """
         state.failed[frontier_id] = state.failed.get(frontier_id, 0) + 1
-        if frontier_id in state.views:
-            state.failed_views[frontier_id] = (*state.failed_views.get(frontier_id, ()), state.views[frontier_id])
+        if frontier_id not in state.views:
+            return
+        x, z, facing = state.views[frontier_id]
+        banned_facing = math.nan if stand and not legacy_retirement(tick) else facing
+        state.failed_views[frontier_id] = (*state.failed_views.get(frontier_id, ()), (x, z, banned_facing))
 
     def count_failed_approaches(self, state: MapState, inputs: UnderstandingInputs) -> MapState:
         """Count each mission abandonment and recovery escalation once against its frontier."""
@@ -233,7 +343,10 @@ class FrontierTracker:
         if mission is not None and mission.abandoned is not None:
             if mission.frame_index > state.last_abandonment:
                 state = replace(state, last_abandonment=mission.frame_index)
-                self._strike(state, mission.abandoned)
+                # The strike lands on this memory tick. The fork gate uses that tick, so the
+                # abandonment published at FORK_AT is the first one scored under the new rule.
+                stand = getattr(mission, "abandon_kind", None) == "approach"
+                self._strike(state, mission.abandoned, stand=stand, tick=inputs.frame_index)
         outcome = inputs.recovery
         if outcome is None or outcome.blamed is None:
             return state
@@ -241,10 +354,79 @@ class FrontierTracker:
         if episode in state.handled_episodes or outcome.status not in ("escalated", "stuck"):
             return state
         state.handled_episodes.add(episode)
-        self._strike(state, outcome.blamed)
+        # Recovery escalation did not arrive: ban the stand cell, not one facing.
+        self._strike(state, outcome.blamed, stand=True, tick=inputs.frame_index)
         if outcome.blacklist_until is not None:
             state.blacklist[outcome.blamed] = outcome.blacklist_until
         return state
+
+    def _lip_indices(self, cells: np.ndarray, maybe: np.ndarray) -> tuple[int, ...]:
+        """Unknown cells of this edge: the maybe-lip touching the standable cluster."""
+        height, width = maybe.shape
+        found: list[int] = []
+        seen: set[int] = set()
+        for i, j in cells:
+            ii, jj = int(i), int(j)
+            for di in (-1, 0, 1):
+                ni = ii + di
+                if ni < 0 or ni >= height:
+                    continue
+                for dj in (-1, 0, 1):
+                    nj = jj + dj
+                    if nj < 0 or nj >= width or not maybe[ni, nj]:
+                        continue
+                    flat = ni * width + nj
+                    if flat in seen:
+                        continue
+                    seen.add(flat)
+                    found.append(flat)
+        return tuple(found)
+
+    def _count_unknown_flat(self, state: MapState, indices: tuple[int, ...]) -> int:
+        if not indices:
+            return 0
+        observed = state.observed.ravel()
+        return sum(1 for index in indices if observed[index] == g.UNKNOWN)
+
+    def _unknown_in_view(self, state: MapState, view: tuple[float, float, float] | None) -> int:
+        """Unknown cells the stored viewpoint would still confirm. Does not touch the ray cache."""
+        if view is None:
+            return 0
+        px, pz, facing = view
+        point = self.grid.cell(px, pz)
+        step = self.view.facing_step
+        key = (point, facing if step is None else round(facing / step) * step)
+        entry = state.view_rays.get(key)
+        if entry is None:
+            entry = g.visible_floor_trace(
+                self.grid, state.observed == g.OCCUPIED, self.gain_view, x=px, z=pz, heading=facing,
+            )
+        return int((state.observed.ravel()[entry[0]] == g.UNKNOWN).sum())
+
+    def _closure(
+        self, state: MapState, frontier_id: str, kind: str, unbanned: int,
+        view: tuple[float, float, float] | None, lip: tuple[int, ...],
+    ) -> FrontierClosure:
+        # The obligation is the previous viewpoint's unseen cells. The lip is the fallback
+        # when that view was never stored. A legacy counter retirement can still show a remainder.
+        retained = self._unknown_in_view(state, view)
+        if retained == 0:
+            retained = self._count_unknown_flat(state, lip)
+        return FrontierClosure(
+            frontier_id, kind, retained, retained * self.grid.resolution ** 2, unbanned,  # type: ignore[arg-type]
+        )
+
+    def _disappearance_kind(self, state: MapState, frontier_id: str, drop: str | None) -> str:
+        """An identity that left the raster: observed if its lip is no longer unknown."""
+        had_lip = frontier_id in state.frontier_lips
+        lip_unknown = self._count_unknown_flat(state, state.frontier_lips.get(frontier_id, ()))
+        if had_lip and lip_unknown == 0:
+            return "observed_closed"
+        if drop == "unreachable":
+            return "unreachable"
+        if drop == "viewpoints_exhausted":
+            return "viewpoints_exhausted"
+        return "identity_lost"
 
 
 def _edge_middle(cells: np.ndarray, distance: np.ndarray) -> tuple[int, int]:

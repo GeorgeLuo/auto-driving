@@ -135,7 +135,13 @@ class MappingTests(unittest.TestCase):
             by_id = {f.frontier_id: f for f in estimate.graph.frontiers}
             self.assertEqual(by_id[first.frontier_id].failed_attempts, failures)
             self.assertNotIn("next-frontier", state.failed)
-            self.assertEqual(by_id[first.frontier_id].status, "unresolved" if failures == 3 else "open")
+            # Three facing-level abandonments no longer retire a frontier that still has a
+            # positive-gain unbanned view. Retirement waits for that view to be gone.
+            frontier = by_id[first.frontier_id]
+            if frontier.expected_gain > 0:
+                self.assertEqual(frontier.status, "open")
+            else:
+                self.assertEqual(frontier.status, "unresolved")
 
     def test_recovery_escalation_counts_once_and_carries_its_blacklist(self):
         state, estimate = self.update()

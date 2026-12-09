@@ -74,6 +74,7 @@ class PhaseState:
     reached: tuple[tuple[str, int, int], ...] = ()  # frontier, times reached while still open, tick it waits until
     target_budget: int = 0  # the tick by which it should have been reached
     abandoned: str | None = None  # this tick's failed approach
+    abandon_kind: str | None = None  # "arrival" if the viewpoint was reached, else "approach"
 
     def risk_eps(self, config: MissionConfig) -> float:
         """Keep the same clearance quantile through recovery, safe hold and resumption."""
@@ -87,7 +88,8 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
         return state
     latest_contact = max((event.tick for event in contract.contact_events), default=state.handled_contact)
     fresh_contact = latest_contact > state.handled_contact
-    state = replace(state, handled_contact=max(state.handled_contact, latest_contact), abandoned=None)
+    state = replace(state, handled_contact=max(state.handled_contact, latest_contact),
+                    abandoned=None, abandon_kind=None)
     if fresh_contact and (state.phase in MOVING or state.phase == "cold_start"):
         return _enter(state, "recover", tick, resume=_resume_phase(state.phase))
     if state.phase == "recover":
@@ -204,7 +206,9 @@ def _note_arrival(state: PhaseState, contract: SpatialContract, config: MissionC
                and abs(math.remainder(frontier.facing - fix.heading, math.tau)) <= config.arrived_heading)
     if not reached and tick <= state.target_budget:
         return state
-    return replace(_defer_target(state, config, tick), abandoned=frontier.frontier_id)
+    # Arrival bans one facing. A timeout has not arrived, so memory bans the stand cell.
+    return replace(_defer_target(state, config, tick), abandoned=frontier.frontier_id,
+                   abandon_kind="arrival" if reached else "approach")
 
 
 def _defer_target(state: PhaseState, config: MissionConfig, tick: int) -> PhaseState:

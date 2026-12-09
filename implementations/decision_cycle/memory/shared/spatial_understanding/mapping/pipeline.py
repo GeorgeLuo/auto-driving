@@ -158,6 +158,9 @@ class MapPipeline:
             blacklist={key: value for key, value in state.blacklist.items() if key in active},
             views={key: value for key, value in state.views.items() if key in active},
             failed_views={key: value for key, value in state.failed_views.items() if key in active},
+            frontier_lips={key: value for key, value in state.frontier_lips.items() if key in active},
+            frontier_status={key: value for key, value in state.frontier_status.items() if key in active},
+            frontier_unbanned={key: value for key, value in state.frontier_unbanned.items() if key in active},
             view_cache=(self.view, occupied, state.view_rays),
         ), estimate
 
@@ -188,13 +191,16 @@ class MapPipeline:
             space[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1] = sub_space
         else:
             space = np.empty(0, np.float32)
-        state, frontiers = self.frontiers.detect(state, maybe, pose, search)
+        state, frontiers = self.frontiers.detect(state, maybe, pose, search, tick=inputs.frame_index)
         graph = PlaceGraph(
             places=tuple(self._place(state, place_id) for place_id in state.places),
             portals=tuple(self._portal(state, space, pair, count) for pair, count in state.portals.items()),
             frontiers=frontiers,
             current_place=state.current, last_safe_place=state.current if anchored else rays.last_safe,
             accepted_closures=state.closures,
+            frontier_closures=self.frontiers.frontier_closures,
+            last_frontier_closures=state.last_frontier_closures,
+            frontier_closure_frame=inputs.frame_index,
         )
         if graph_only:
             return state, MapEstimate(graph, ClearanceEnvelope(), ())

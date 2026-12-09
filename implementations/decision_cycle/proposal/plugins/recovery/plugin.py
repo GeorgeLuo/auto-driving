@@ -36,6 +36,10 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import route
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import (
+    UNRESOLVED_AFTER,
+    legacy_retirement,
+)
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import (
     Mission,
     RecoveryOutcome,
@@ -198,10 +202,13 @@ class Recovery:
         blamed = mission.target if episode.status == "escalated" else None
         failures = next((frontier.failed_attempts for frontier in contract.graph.frontiers
                          if frontier.frontier_id == blamed), 0)
+        # The old horizon is the exponent cap. A longer per-viewpoint search must not mint
+        # a back-off that grows with the map. At or below the horizon the value is unchanged.
+        exponent = failures if legacy_retirement(tick) else min(failures, UNRESOLVED_AFTER)
         return RecoveryOutcome(
             episode_id=episode.episode_id, status=episode.status,  # pyright: ignore[reportArgumentType]
             rung=RUNGS[episode.rung], attempts=episode.attempts, blamed=blamed,
-            blacklist_until=None if blamed is None else tick + self.t_bl_ticks * 2 ** failures,
+            blacklist_until=None if blamed is None else tick + self.t_bl_ticks * 2 ** exponent,
         )
 
     @staticmethod

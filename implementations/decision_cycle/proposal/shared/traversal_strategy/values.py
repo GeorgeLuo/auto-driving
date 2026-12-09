@@ -36,9 +36,11 @@ class Mission:
     creep_speed: Normalized  # the probe speed cap: the filter's always-admissible floor
     # A target given up on at this decision because approaching it did not resolve it: its
     # approach ran out of time, or the body reached it and it stayed open. Memory counts a failed
-    # approach, and repeated failures make a frontier unresolved. A target dropped for a better
-    # one is not abandoned, and a recovery escalation is reported in RecoveryOutcome instead.
+    # approach. A target dropped for a better one is not abandoned, and a recovery escalation is
+    # reported in RecoveryOutcome instead.
     abandoned: str | None = None
+    # "arrival" bans that facing. "approach" (timeout, not reached) bans the stand cell.
+    abandon_kind: Literal["arrival", "approach"] | None = None
 
 
 @dataclass(frozen=True)

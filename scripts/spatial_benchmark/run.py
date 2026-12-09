@@ -198,6 +198,7 @@ def run_trial(
     truth, estimated, exposure = [], [], []
     travelled_tau = 0.0
     perception_ms = 0.0
+    previous_phase = None
     out_dir.mkdir(parents=True, exist_ok=True)
     with (out_dir / "trace.jsonl").open("w", encoding="utf-8") as trace:
         for decision in range(1, run_budget + 1):
@@ -233,7 +234,9 @@ def run_trial(
                 travelled_tau += scene.action_seconds(hypot(stepped.pose.x - previous.x, stepped.pose.z - previous.z))
             sample = _sample(decision, sim.frame, trajectory, control, shared, contact)
             samples.append(sample)
-            line = _trace_line(sample, shared)
+            entering_home = sample.phase == "home" and previous_phase in ("explore", "epistemic_probe", "loop_close")
+            line = _trace_line(sample, shared, entering_home=entering_home)
+            previous_phase = sample.phase
             line["plan_reason"] = None if result.plan is None else result.plan.reason
             if slam_kind != "oracle" and fix is not None:
                 line["origin_fix"] = asdict(fix)
@@ -316,14 +319,25 @@ def _sample(decision: int, frame: int, trajectory: Trajectory, control: Autonomy
     )
 
 
-def _trace_line(sample: DecisionSample, shared: dict[str, object]) -> dict[str, Any]:
+def _closure_record(item, at: str) -> dict[str, Any]:
+    return {
+        "frontier_id": item.frontier_id,
+        "closure_kind": item.closure_kind,
+        "retained_support_cells": item.retained_support_cells,
+        "retained_support_tau2": item.retained_support_tau2,
+        "unbanned_candidates": item.unbanned_candidates,
+        "at": at,
+    }
+
+
+def _trace_line(sample: DecisionSample, shared: dict[str, object], *, entering_home: bool = False) -> dict[str, Any]:
     contract = SEAM.read(shared)
     mission = MISSION.read(shared)
     graph = None if contract is None else contract.graph
     frontier = None if graph is None or sample.target is None else next(
         (item for item in graph.frontiers if item.frontier_id == sample.target), None,
     )
-    return {
+    line = {
         "decision": sample.decision, "frame": sample.frame,
         "pose": {"x": round(sample.pose.x, 4), "z": round(sample.pose.z, 4), "heading": round(sample.pose.heading, 4)},
         "throttle": round(sample.throttle, 3), "steering": round(sample.steering, 3), "phase": sample.phase,
@@ -341,3 +355,11 @@ def _trace_line(sample: DecisionSample, shared: dict[str, object]) -> dict[str, 
         ],
         "sweep_bearing": None if mission is None or mission.serving is None else mission.serving.bearing,
     }
+    closures = []
+    if graph is not None and graph.frontier_closure_frame == sample.decision:
+        closures.extend(_closure_record(item, "retirement") for item in graph.frontier_closures)
+    if entering_home and graph is not None:
+        closures.extend(_closure_record(item, "explore_home") for item in graph.last_frontier_closures)
+    if closures:
+        line["frontier_closures"] = closures
+    return line

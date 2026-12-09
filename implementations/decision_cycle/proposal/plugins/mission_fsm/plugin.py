@@ -60,6 +60,6 @@ class MissionFsm:
             serving=survey_need(state, contract) if state.phase in ("cold_start", "epistemic_probe", "safe_hold")
             or (homing and state.idle) else None,
             eps=state.risk_eps(self.config), creep_speed=self.config.creep_speed,
-            abandoned=state.abandoned,
+            abandoned=state.abandoned, abandon_kind=state.abandon_kind,
         ))
         return inactive(self.plugin_id, context, f"phase {state.phase}")

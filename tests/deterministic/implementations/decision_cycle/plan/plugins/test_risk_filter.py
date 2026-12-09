@@ -1,10 +1,14 @@
 from dataclasses import replace
+from statistics import NormalDist
 import unittest
 
 from autonomy.decision_cycle.proposal.values import ProposedVehicleCommand
 from implementations.decision_cycle.memory.shared.spatial_contract.values import EpistemicNeed, RiskBudget
 from implementations.decision_cycle.plan.plugins.risk_filter.plugin import RiskFilter
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
+    STEP, ZERO_PARALLAX_MARGIN, clear_travel, crosses_zero_parallax, steering_curvature,
+)
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, mission
 
@@ -71,12 +75,41 @@ class RiskFilterTests(unittest.TestCase):
         self.assertEqual((plan.status, verdict.status), ("selected", "feasible"))
         self.assertAlmostEqual(plan.command.throttle, 0.85)
 
-    def test_dock_drops_the_creep_floor_when_braking_on_unverified_floor(self):
+    def test_one_step_zero_parallax_bound_keeps_the_creep_floor(self):
+        """bound 0.05 < ZERO_PARALLAX_MARGIN 0.06 used to filter a dock arc to 0.
+
+        clear_travel quantizes by STEP. Clearance that admits 0.05 and refuses
+        0.10 yields bound 0.05. The R04-1 dock branch then took
+        max(0, (bound - margin) / reaction) = 0 and returned filtered at 0.0,
+        including a dock request already below creep_speed. The floor is
+        mission.creep_speed whenever bound > 0, in every phase.
+        """
         clearance = envelope(0.08)
         clearance = replace(clearance, zero_parallax=tuple(bearing == 0.0 for bearing in clearance.bearings))
         seam = contract(envelope=clearance)
+        dock = mission("dock", "homing", target=None)
+        command = ProposedVehicleCommand(0.0, 0.8)
+        filt = RiskFilter()
+        reaction = seam.kinematics.lag + filt.horizon_s
+        stopping = abs(command.throttle) * reaction
+        curvature = steering_curvature(command.steering, seam.kinematics)
+        need = max(stopping + ZERO_PARALLAX_MARGIN + STEP, 2 * STEP)
+        bound, _ = clear_travel(
+            seam.envelope, curvature, 1, length=need,
+            z_score=NormalDist().inv_cdf(1.0 - dock.eps), margin=filt.margin,
+        )
+        self.assertEqual(bound, 0.05)
+        self.assertLess(bound, ZERO_PARALLAX_MARGIN)
+        self.assertTrue(crosses_zero_parallax(seam.envelope, curvature, 1, min(stopping, bound)))
+        self.assertEqual(max(0.0, (bound - ZERO_PARALLAX_MARGIN) / reaction), 0.0)
+
+        fast, fast_verdict = self.plan(seam, dock, 0.8)
         explore, _ = self.plan(seam, mission(), 0.8)
-        dock, _ = self.plan(seam, mission("dock", "homing", target=None), 0.8)
-        self.assertAlmostEqual(explore.command.throttle, mission().creep_speed)
-        self.assertLess(dock.command.throttle, mission().creep_speed)
-        self.assertGreaterEqual(dock.command.throttle, 0.0)
+        self.assertEqual(fast_verdict.status, "filtered")
+        self.assertGreaterEqual(abs(fast.command.throttle), dock.creep_speed)
+        self.assertNotEqual(fast.command.throttle, 0.0)
+        self.assertAlmostEqual(fast.command.throttle, explore.command.throttle)
+        self.assertAlmostEqual(fast.command.throttle, dock.creep_speed)
+
+        slow, slow_verdict = self.plan(seam, dock, 0.10)
+        self.assertEqual((slow.status, slow_verdict.status, slow.command.throttle), ("selected", "feasible", 0.10))

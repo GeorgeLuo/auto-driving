@@ -35,6 +35,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     dock_body_goal,
     dock_throttle,
     drive_toward,
+    to_go,
     moving_direction,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import (
@@ -250,12 +251,33 @@ class CommitmentTests(unittest.TestCase):
 
 
 class DockCommandTests(unittest.TestCase):
-    def test_dock_throttle_falls_below_the_old_floor_and_is_zero_in_the_box(self):
-        near = dock_throttle(0.4, 0.5, 0.05, 0.1, outside_stop=True)
-        self.assertLess(near, 0.15)
-        self.assertGreaterEqual(near, 0.02)
-        self.assertEqual(dock_throttle(0.4, 0.5, 0.0, 0.1, outside_stop=False), 0.0)
-        self.assertAlmostEqual(dock_throttle(0.4, 0.5, 2.0, 0.2, outside_stop=True), 0.4)
+    def test_dock_throttle_is_positive_off_the_goal_and_zero_at_it(self):
+        # The dropped 0.02 floor is not reintroduced. A short remaining path stays positive.
+        near = dock_throttle(0.4, 0.5, 0.01, 0.1)
+        self.assertAlmostEqual(near, min(0.4, max(0.0, 0.4 * 0.01 / 0.5), 0.01 / 0.1))
+        self.assertGreater(near, 0.0)
+        self.assertLess(near, 0.02)
+        self.assertEqual(dock_throttle(0.4, 0.5, 0.0, 0.1), 0.0)
+        self.assertAlmostEqual(dock_throttle(0.4, 0.5, 2.0, 0.2), 0.4)
+        radius = 0.5
+        self.assertEqual(to_go((0.0, 0.0, 0.0), (0.0, 0.0), 0.0, radius, 1.5), 0.0)
+        for point, heading in (((0.01, 0.0), 0.0), ((0.0, 0.01), 0.0), ((0.0, 0.0), 0.01), ((0.05, -0.02), 0.2)):
+            remaining = to_go((0.0, 0.0, 0.0), point, heading, radius, 1.5)
+            self.assertGreater(remaining, 0.0)
+            self.assertGreater(dock_throttle(0.4, 0.5, remaining, 0.12), 0.0)
+
+    def test_homing_dock_is_positive_off_the_exact_goal_and_stop_is_zero(self):
+        plugin = Homing()
+        active = mission("dock", "homing", target=None)
+        at_goal = plugin.propose(context({}, 1, contract(origin_fix=fix(0.0, 0.0, 0.0)), active=active))
+        self.assertIsNotNone(at_goal.command)
+        self.assertEqual(at_goal.command.throttle, 0.0)
+        for pose in (fix(0.05), fix(0.0, 0.0, 0.2), fix(0.02, -0.01, 0.05)):
+            command = plugin.propose(context({}, 1, contract(origin_fix=pose), active=active)).command
+            self.assertIsNotNone(command)
+            self.assertGreater(abs(command.throttle), 0.0)
+        stopped = plugin.propose(context({}, 2, contract(origin_fix=fix(0.2)), active=mission("stop", "homing", target=None)))
+        self.assertEqual(stopped.command.throttle, 0.0)
 
     def test_dock_body_goal_rotates_by_the_envelope_heading(self):
         measurement = fix(0.3, 0.1, heading=0.4)

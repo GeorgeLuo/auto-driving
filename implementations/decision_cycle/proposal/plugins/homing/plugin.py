@@ -16,7 +16,7 @@ from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import OriginFix, SpatialContract
-from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     Driving,
@@ -91,7 +91,7 @@ class Homing:
                 0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
             ))
             travel_pose = contract.envelope_pose or measurement
-            command = self._dock(context, driving_contract, measurement, goal, heading, travel_pose=travel_pose)
+            command = self._dock(context, driving_contract, goal, heading, travel_pose=travel_pose)
         else:
             (goal, reason), heading = home_goal(contract, mission.eps), None
             fix = contract.origin_fix
@@ -109,7 +109,7 @@ class Homing:
             return inactive(self.plugin_id, context, f"no clear arc toward {reason}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
 
-    def _dock(self, context: DecisionFrameContext, contract: SpatialContract, measurement: OriginFix,
+    def _dock(self, context: DecisionFrameContext, contract: SpatialContract,
               goal: tuple[float, float], heading: float, *, travel_pose: OriginFix):
         """Drive the committed leg. The mission machine decides when the pose is a stop."""
         shared = context.shared_memory
@@ -121,14 +121,11 @@ class Homing:
             context.frame_index - commit.tick >= commit_dwell_ticks(self.docking.cruise, dt)
             or travel >= radius / 2.0
         )
-        box = MissionConfig()
-        outside = (math.hypot(measurement.x, measurement.z) > box.dock_position
-                   or abs(math.remainder(measurement.heading, math.tau)) > box.dock_heading)
         reaction = 0.0 if kinematics is None else kinematics.lag + (dt if dt > 0.0 else 0.0)
         mission = MISSION.read(shared)
         driven = dock_drive(
             contract, goal, self.docking, eps=0.0 if mission is None else mission.eps, heading=heading,
-            committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction, outside_stop=outside,
+            committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction,
             moving_hint=moving_direction(shared),
         )
         if shared is not None:

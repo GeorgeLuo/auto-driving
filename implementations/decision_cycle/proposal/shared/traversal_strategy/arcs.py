@@ -86,11 +86,6 @@ def dock_body_goal(measurement: OriginFix, envelope_heading: float | None) -> tu
     return dx * cos + dz * sin, -dx * sin + dz * cos
 
 
-# Outside the stop box a dock command may creep. Inside the box the floor is
-# zero so a confirmed stop can be stationary. The contract names this floor.
-DOCK_OUTSIDE_FLOOR = 0.02
-
-
 def commit_dwell_ticks(dock_cruise: float, dt: float) -> int:
     """Ticks a dock leg is held before a cost comparison may release it.
 
@@ -104,19 +99,18 @@ def commit_dwell_ticks(dock_cruise: float, dt: float) -> int:
     return max(2, math.ceil(2 * STEP / (dock_cruise * dt) - 1e-12))
 
 
-def dock_throttle(cruise: float, slow_within: float, remaining: float, reaction: float, *,
-                  outside_stop: bool) -> float:
-    """Dock speed. Cruise when far; below the old 0.15 clamp when near.
+def dock_throttle(cruise: float, slow_within: float, remaining: float, reaction: float) -> float:
+    """Dock speed: ``min(cruise, max(0, cruise * remaining / slow_within), remaining / reaction)``.
 
-    The approach ramp and the one-reaction stopping law both apply. The old
-    ``max(min_throttle, …)`` floor is gone. Outside the stop box the command
-    does not fall below ``DOCK_OUTSIDE_FLOOR``.
+    ``remaining`` is a ``to_go`` length. ``to_go`` has no position or heading
+    tolerance, so this is 0 only at ``(x, z, h) = (0, 0, 0)`` and strictly
+    positive for any other goal pose when cruise and reaction are positive.
+    ``phase == "stop"`` commands 0 before this is called. A zero ``slow_within``
+    or ``reaction`` drops that factor rather than dividing by zero.
     """
     ramp = cruise if slow_within <= 0.0 else cruise * remaining / slow_within
     law = remaining / reaction if reaction > 0.0 else math.inf
-    speed = min(cruise, max(0.0, ramp), law)
-    floor = DOCK_OUTSIDE_FLOOR if outside_stop else 0.0
-    return min(cruise, max(floor, speed))
+    return min(cruise, max(0.0, ramp), law)
 
 
 def lower_bound(envelope: ClearanceEnvelope, bearing: float, z_score: float) -> float:
@@ -656,7 +650,7 @@ def committed_dock_arc(candidates: list[Arc], point: tuple[float, float], headin
 
 def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
                heading: float | None, committed: int, dwell_complete: bool, reaction: float,
-               outside_stop: bool, moving_hint: int = 0) -> DockDrive:
+               moving_hint: int = 0) -> DockDrive:
     """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15."""
     fix, kinematics = contract.origin_fix, contract.kinematics
     if fix is None or kinematics is None:
@@ -676,7 +670,7 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
         return DockDrive(None, 0)
     remaining = to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight)
     cruise = driving.cruise if arc.direction > 0 else driving.reverse_cruise
-    throttle = dock_throttle(cruise, driving.slow_within, remaining, reaction, outside_stop=outside_stop)
+    throttle = dock_throttle(cruise, driving.slow_within, remaining, reaction)
     if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
         throttle = min(throttle, ZERO_PARALLAX_CAP)
     return DockDrive(command(arc, kinematics, throttle), direction)

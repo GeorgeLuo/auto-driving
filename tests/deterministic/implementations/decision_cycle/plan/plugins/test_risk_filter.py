@@ -70,3 +70,13 @@ class RiskFilterTests(unittest.TestCase):
         plan, verdict = self.plan(contract(envelope=envelope(2.0)), mission(), 0.85)
         self.assertEqual((plan.status, verdict.status), ("selected", "feasible"))
         self.assertAlmostEqual(plan.command.throttle, 0.85)
+
+    def test_dock_drops_the_creep_floor_when_braking_on_unverified_floor(self):
+        clearance = envelope(0.08)
+        clearance = replace(clearance, zero_parallax=tuple(bearing == 0.0 for bearing in clearance.bearings))
+        seam = contract(envelope=clearance)
+        explore, _ = self.plan(seam, mission(), 0.8)
+        dock, _ = self.plan(seam, mission("dock", "homing", target=None), 0.8)
+        self.assertAlmostEqual(explore.command.throttle, mission().creep_speed)
+        self.assertLess(dock.command.throttle, mission().creep_speed)
+        self.assertGreaterEqual(dock.command.throttle, 0.0)

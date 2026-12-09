@@ -279,3 +279,5 @@ class SpatialContract:
     progress: Progress | None = None
     risk: RiskBudget | None = None
     origin_fix: OriginFix | None = None
+    # Body frame of the clearance envelope (the graph pose). Dock driving reads it; home steering does not.
+    envelope_pose: OriginFix | None = None

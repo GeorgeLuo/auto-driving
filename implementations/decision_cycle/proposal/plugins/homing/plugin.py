@@ -9,15 +9,21 @@ throttle; the mission confirms the stop.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, replace
 from statistics import NormalDist
 
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
-from implementations.decision_cycle.memory.shared.spatial_contract.values import SpatialContract
+from implementations.decision_cycle.memory.shared.spatial_contract.values import OriginFix, SpatialContract
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     Driving,
     body_point,
+    commit_dwell_ticks,
+    dock_body_goal,
+    dock_drive,
     drive_toward,
     lower_bound,
     moving_direction,
@@ -28,8 +34,22 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import (
-    DOCK_RADIUS, FIX_MAX_AGE, dock_fix, route_waypoint,
+    DOCK_RADIUS, FIX_MAX_AGE, dock_drive_fix, route_waypoint,
 )
+
+# Homing cannot write proposal.mission_fsm.state. The leg lives here, which this plugin owns.
+DOCK_KEY = "proposal.homing.dock_commit"
+
+
+@dataclass(frozen=True)
+class DockCommit:
+    """The dock leg in force: direction, the tick it was taken, and travel since."""
+
+    direction: int = 0
+    tick: int = 0
+    travel: float = 0.0
+    x: float | None = None
+    z: float | None = None
 
 
 class Homing:
@@ -48,16 +68,30 @@ class Homing:
         )
 
     def propose(self, context: DecisionFrameContext) -> ActionProposal:
-        contract, mission = SEAM.read(context.shared_memory), MISSION.read(context.shared_memory)
+        shared = context.shared_memory
+        contract, mission = SEAM.read(shared), MISSION.read(shared)
+        if shared is not None and (mission is None or mission.phase != "dock"):
+            shared.pop(DOCK_KEY, None)
         if contract is None or mission is None or mission.active_plugin != self.plugin_id:
             return inactive(self.plugin_id, context, "not in charge")
         if mission.phase == "stop":
             return drive(self.plugin_id, context, ProposedVehicleCommand(steering=0.0, throttle=0.0), "stop",
                          confidence=0.9)
         if mission.phase == "dock":
-            if dock_fix(contract.origin_fix, self.fix_max_age) is None:
+            measurement = dock_drive_fix(contract.origin_fix, self.fix_max_age)
+            if measurement is None:
                 return inactive(self.plugin_id, context, "waiting for origin registration")
-            goal, heading, reason = (0.0, 0.0), 0.0, "origin"
+            # The envelope lives in state.pose's body frame. Pre-rotate the origin into that
+            # frame and hand dock_drive an identity fix so it does not rotate again.
+            # The arrival heading that reaches place-0 heading 0 is -measurement.heading.
+            envelope_heading = None if contract.envelope_pose is None else contract.envelope_pose.heading
+            goal = dock_body_goal(measurement, envelope_heading)
+            heading, reason = -measurement.heading, "origin"
+            driving_contract = replace(contract, origin_fix=OriginFix(
+                0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
+            ))
+            travel_pose = contract.envelope_pose or measurement
+            command = self._dock(context, driving_contract, measurement, goal, heading, travel_pose=travel_pose)
         else:
             (goal, reason), heading = home_goal(contract, mission.eps), None
             fix = contract.origin_fix
@@ -65,15 +99,66 @@ class Homing:
                     and math.hypot(fix.x, fix.z) <= self.dock_radius):
                 # Aim for the heading of the stored origin view to regain overlap.
                 heading = 0.0
-        command = drive_toward(contract, goal, self.docking if mission.phase == "dock" else self.driving,
-                               eps=mission.eps, heading=heading,
-                               moving=moving_direction(context.shared_memory))
+            driving_contract = contract
+            command = drive_toward(contract, goal, self.driving, eps=mission.eps, heading=heading,
+                                   moving=moving_direction(context.shared_memory))
         if command is None and mission.serving is not None:
-            command = sweep_command(contract, mission.serving, goal=goal, creep=mission.creep_speed)
+            command = sweep_command(driving_contract, mission.serving, goal=goal, creep=mission.creep_speed)
             reason = "near-field sweep"
         if command is None:
             return inactive(self.plugin_id, context, f"no clear arc toward {reason}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
+
+    def _dock(self, context: DecisionFrameContext, contract: SpatialContract, measurement: OriginFix,
+              goal: tuple[float, float], heading: float, *, travel_pose: OriginFix):
+        """Drive the committed leg. The mission machine decides when the pose is a stop."""
+        shared = context.shared_memory
+        commit, dt = _commit(shared)
+        travel = _advanced_travel(commit, travel_pose)
+        kinematics = contract.kinematics
+        radius = 0.0 if kinematics is None else kinematics.turn_radius
+        dwell_complete = commit.direction != 0 and (
+            context.frame_index - commit.tick >= commit_dwell_ticks(self.docking.cruise, dt)
+            or travel >= radius / 2.0
+        )
+        box = MissionConfig()
+        outside = (math.hypot(measurement.x, measurement.z) > box.dock_position
+                   or abs(math.remainder(measurement.heading, math.tau)) > box.dock_heading)
+        reaction = 0.0 if kinematics is None else kinematics.lag + (dt if dt > 0.0 else 0.0)
+        mission = MISSION.read(shared)
+        driven = dock_drive(
+            contract, goal, self.docking, eps=0.0 if mission is None else mission.eps, heading=heading,
+            committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction, outside_stop=outside,
+            moving_hint=moving_direction(shared),
+        )
+        if shared is not None:
+            _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose)
+        return driven.command
+
+
+def _commit(shared) -> tuple[DockCommit, float]:
+    """The leg recorded last tick, and the measured decision interval."""
+    if shared is None:
+        return DockCommit(), 0.0
+    held = shared.get(DOCK_KEY)
+    commit = held if isinstance(held, DockCommit) else DockCommit()
+    raw = shared.get(STATE_KEY)
+    state = raw if isinstance(raw, PhaseState) else None
+    return commit, (0.0 if state is None else state.dt_s)
+
+
+def _advanced_travel(commit: DockCommit, pose: OriginFix) -> float:
+    if not commit.direction or commit.x is None or commit.z is None:
+        return commit.travel
+    return commit.travel + math.hypot(pose.x - commit.x, pose.z - commit.z)
+
+
+def _store_commit(shared, commit: DockCommit, direction: int, travel: float, *, tick: int, pose: OriginFix) -> None:
+    reset = direction != commit.direction
+    shared[DOCK_KEY] = DockCommit(
+        direction=direction, tick=tick if reset else commit.tick, travel=0.0 if reset else travel,
+        x=pose.x, z=pose.z,
+    )
 
 
 def home_goal(contract: SpatialContract, eps: float) -> tuple[tuple[float, float], str]:

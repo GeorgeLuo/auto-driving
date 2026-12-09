@@ -73,6 +73,52 @@ def body_point(fix: OriginFix, x: float, z: float) -> tuple[float, float]:
     return dx * cos + dz * sin, -dx * sin + dz * cos
 
 
+def dock_body_goal(measurement: OriginFix, envelope_heading: float | None) -> tuple[float, float]:
+    """Place-0 origin in the envelope body frame.
+
+    The displacement comes from the dock measurement. The rotation is the
+    heading the clearance envelope was built in (``state.pose``). With no
+    envelope heading this is ``body_point(measurement, 0, 0)``.
+    """
+    heading = measurement.heading if envelope_heading is None else envelope_heading
+    dx, dz = -measurement.x, -measurement.z
+    cos, sin = math.cos(heading), math.sin(heading)
+    return dx * cos + dz * sin, -dx * sin + dz * cos
+
+
+# Outside the stop box a dock command may creep. Inside the box the floor is
+# zero so a confirmed stop can be stationary. The contract names this floor.
+DOCK_OUTSIDE_FLOOR = 0.02
+
+
+def commit_dwell_ticks(dock_cruise: float, dt: float) -> int:
+    """Ticks a dock leg is held before a cost comparison may release it.
+
+    ``2 * STEP`` is two rollout samples. At ``dock_cruise`` that distance takes
+    ``2 * STEP / (dock_cruise * dt)`` decisions. The hold is at least two ticks,
+    so a one-tick reversal cannot satisfy the tick clause. ``dt <= 0`` has not
+    been measured; the hold stays at that minimum rather than inventing an interval.
+    """
+    if dock_cruise <= 0.0 or dt <= 0.0:
+        return 2
+    return max(2, math.ceil(2 * STEP / (dock_cruise * dt) - 1e-12))
+
+
+def dock_throttle(cruise: float, slow_within: float, remaining: float, reaction: float, *,
+                  outside_stop: bool) -> float:
+    """Dock speed. Cruise when far; below the old 0.15 clamp when near.
+
+    The approach ramp and the one-reaction stopping law both apply. The old
+    ``max(min_throttle, …)`` floor is gone. Outside the stop box the command
+    does not fall below ``DOCK_OUTSIDE_FLOOR``.
+    """
+    ramp = cruise if slow_within <= 0.0 else cruise * remaining / slow_within
+    law = remaining / reaction if reaction > 0.0 else math.inf
+    speed = min(cruise, max(0.0, ramp), law)
+    floor = DOCK_OUTSIDE_FLOOR if outside_stop else 0.0
+    return min(cruise, max(floor, speed))
+
+
 def lower_bound(envelope: ClearanceEnvelope, bearing: float, z_score: float) -> float:
     """Clearance to plan on along a bearing, using the smaller of the nearest bounds."""
     return min((envelope.tau[index] - z_score * envelope.sigma[index]
@@ -423,9 +469,21 @@ def best_arc(candidates: list[Arc], point: tuple[float, float], heading: float |
     a turn later is not penalized for it. Changing direction from ``moving``
     costs ``cusp``, so a manoeuvre is carried through rather than dithered.
     """
+    return _choose_arc(
+        candidates, point, heading, radius=radius, min_travel=min_travel, reverse_weight=reverse_weight,
+        moving=moving, cusp=cusp, clearance=clearance, position_tolerance=position_tolerance,
+        heading_tolerance=heading_tolerance,
+    )[1]
+
+
+def _choose_arc(candidates: list[Arc], point: tuple[float, float], heading: float | None, *, radius: float,
+                min_travel: float, reverse_weight: float, moving: int = 0, cusp: float = 0.0,
+                clearance: PolarClearance | None = None, position_tolerance: float = 0.0,
+                heading_tolerance: float = 0.0) -> tuple[float, Arc | None]:
+    """``best_arc`` plus the cost it minimized. ``inf`` when nothing is drivable."""
     usable = [arc for arc in candidates if arc.travel >= min_travel]
     if not usable:
-        return None
+        return math.inf, None
     best, chosen = _score_first_legs(
         usable, point, heading, radius=radius, min_travel=min_travel, reverse_weight=reverse_weight,
         moving=moving, cusp=cusp, position_tolerance=position_tolerance, heading_tolerance=heading_tolerance,
@@ -435,7 +493,7 @@ def best_arc(candidates: list[Arc], point: tuple[float, float], heading: float |
     )
     here = 0.0 if arrived0 else to_go((0.0, 0.0, 0.0), point, heading, radius, reverse_weight, moving=moving, cusp=cusp)
     if clearance is None or best < here - STEP / 4 or (chosen.travel >= 4 * STEP and best <= here + STEP / 4):
-        return chosen
+        return best, chosen
     # Look for a second clear leg before committing to the first in a tight spot.
     leg_xs, leg_ys, leg_yaws, leg_dirs, leg_costs, leg_arcs = [], [], [], [], [], []
     for arc in usable:
@@ -453,8 +511,8 @@ def best_arc(candidates: list[Arc], point: tuple[float, float], heading: float |
         leg_totals = np.asarray(leg_costs, dtype=np.float64) + leg_rem
         min_idx = int(np.argmin(leg_totals))
         if float(leg_totals[min_idx]) < best:
-            return leg_arcs[min_idx]
-    return chosen
+            return float(leg_totals[min_idx]), leg_arcs[min_idx]
+    return best, chosen
 
 
 def _second_legs(arc: Arc, clearance: PolarClearance, radius: float, reverse_weight: float,
@@ -548,6 +606,80 @@ def drive_toward(contract: SpatialContract, goal: tuple[float, float], driving: 
     if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
         throttle = min(throttle, ZERO_PARALLAX_CAP)
     return command(arc, kinematics, throttle)
+
+
+@dataclass(frozen=True)
+class DockDrive:
+    """A dock command and the direction it commits to. ``direction`` 0 means none."""
+
+    command: ProposedVehicleCommand | None
+    direction: int
+
+
+def committed_dock_arc(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
+                       radius: float, driving: Driving, clearance: PolarClearance | None,
+                       committed: int, dwell_complete: bool, moving_hint: int = 0) -> tuple[Arc | None, int]:
+    """Hold ``committed`` until the leg is blocked, or a finished dwell and a better opposite leg.
+
+    Same-pose ``to_go`` changes by at most one cusp when only ``moving`` flips, so a
+    release that compares those costs never clears two cusps. The comparison is the
+    cost ``best_arc`` assigns after a distinct first leg, including a second leg when
+    it looks, with ``moving`` left at 0 so that one-cusp term is not counted twice.
+    Release only when ``best_leg(-d) + 2 * cusp < best_leg(d)``.
+    """
+    prefer = committed if committed else moving_hint
+    kwargs = dict(
+        radius=radius, min_travel=MIN_TRAVEL, reverse_weight=driving.reverse_weight, moving=prefer,
+        cusp=driving.cusp, clearance=clearance, position_tolerance=driving.position_tolerance,
+        heading_tolerance=driving.heading_tolerance,
+    )
+    usable = [arc for arc in candidates if arc.travel >= MIN_TRAVEL]
+    held = [arc for arc in usable if arc.direction == committed] if committed else []
+    if committed == 0 or not held:
+        arc = best_arc(candidates, point, heading, **kwargs)
+        return arc, (0 if arc is None else arc.direction)
+    if dwell_complete:
+        leg_kwargs = dict(
+            radius=radius, min_travel=MIN_TRAVEL, reverse_weight=driving.reverse_weight, moving=0,
+            cusp=driving.cusp, clearance=clearance, position_tolerance=driving.position_tolerance,
+            heading_tolerance=driving.heading_tolerance,
+        )
+        held_cost = _choose_arc(held, point, heading, **leg_kwargs)[0]
+        opposite = [arc for arc in usable if arc.direction == -committed]
+        opposite_cost = math.inf if not opposite else _choose_arc(opposite, point, heading, **leg_kwargs)[0]
+        if opposite_cost + 2 * driving.cusp < held_cost:
+            arc = best_arc(opposite, point, heading, **leg_kwargs)
+            return arc, (0 if arc is None else arc.direction)
+    arc = best_arc(held, point, heading, **kwargs)
+    return arc, (committed if arc is not None else 0)
+
+
+def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
+               heading: float | None, committed: int, dwell_complete: bool, reaction: float,
+               outside_stop: bool, moving_hint: int = 0) -> DockDrive:
+    """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15."""
+    fix, kinematics = contract.origin_fix, contract.kinematics
+    if fix is None or kinematics is None:
+        return DockDrive(None, 0)
+    point = body_point(fix, *goal)
+    facing = None if heading is None else math.remainder(heading - fix.heading, math.tau)
+    radius = kinematics.turn_radius
+    z_score = NormalDist().inv_cdf(1.0 - eps)
+    sampled = arcs(kinematics, contract.envelope, horizon=driving.horizon, count=driving.count,
+                   z_score=z_score, reverse=True, margin=MARGIN)
+    clearance = PolarClearance.from_envelope(contract.envelope, z_score, MARGIN)
+    arc, direction = committed_dock_arc(
+        sampled, point, facing, radius=radius, driving=driving, clearance=clearance,
+        committed=committed, dwell_complete=dwell_complete, moving_hint=moving_hint,
+    )
+    if arc is None:
+        return DockDrive(None, 0)
+    remaining = to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight)
+    cruise = driving.cruise if arc.direction > 0 else driving.reverse_cruise
+    throttle = dock_throttle(cruise, driving.slow_within, remaining, reaction, outside_stop=outside_stop)
+    if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
+        throttle = min(throttle, ZERO_PARALLAX_CAP)
+    return DockDrive(command(arc, kinematics, throttle), direction)
 
 
 def command(arc: Arc, kinematics: Kinematics, throttle: float) -> ProposedVehicleCommand:

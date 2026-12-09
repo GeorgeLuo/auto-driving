@@ -1,0 +1,277 @@
+"""T4' dock hysteresis, graph-stop bound, and leg commitment.
+
+The bound's numbers are locked to the registration gate, the odometry model,
+and the strict stop grade. ``ODOM_BOUND_SCALE`` is the contract's factor of
+two on that 1-sigma model. ``motion.integrate`` does not name it: it stores
+variance as std squared and adds the 1-sigma terms once per decision.
+"""
+
+from dataclasses import replace
+import inspect
+import unittest
+
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import CAPTURE_RADIUS
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import (
+    ODOMETRY_HEADING_DRIFT,
+    ODOMETRY_HEADING_FLOOR,
+    ODOMETRY_TRANSLATION_DRIFT,
+    ODOMETRY_TRANSLATION_FLOOR,
+    integrate,
+)
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import MATCH_DISTANCE
+from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
+from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
+from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
+    MIN_TRAVEL,
+    Arc,
+    Driving,
+    _choose_arc,
+    body_point,
+    commit_dwell_ticks,
+    committed_dock_arc,
+    dock_body_goal,
+    dock_throttle,
+    drive_toward,
+    moving_direction,
+)
+from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import (
+    GRADE_HEADING,
+    GRADE_POSITION,
+    ODOM_BOUND_SCALE,
+    ODOM_HDG_DRIFT,
+    ODOM_HDG_FLOOR,
+    ODOM_POS_DRIFT,
+    ODOM_POS_FLOOR,
+    RAY_HEADING_GATE,
+    RAY_POSITION_GATE,
+    GraphAnchor,
+    Pose2,
+    consider,
+    graph_bound,
+    headroom_ok,
+)
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import DOCK_RADIUS
+from scripts.spatial_benchmark.evaluation import CRITERIA
+from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, fix, mission
+
+
+def _leg_kwargs(driving: Driving) -> dict:
+    return dict(
+        radius=0.5, min_travel=MIN_TRAVEL, reverse_weight=driving.reverse_weight, moving=0,
+        cusp=driving.cusp, clearance=None, position_tolerance=driving.position_tolerance,
+        heading_tolerance=driving.heading_tolerance,
+    )
+
+
+class ConstantLockTests(unittest.TestCase):
+    def test_bound_constants_match_registration_odometry_and_the_grade(self):
+        self.assertEqual(MATCH_DISTANCE, 0.12)
+        self.assertEqual(CAPTURE_RADIUS, 1.0)
+        self.assertEqual(RAY_POSITION_GATE, MATCH_DISTANCE)
+        self.assertEqual(RAY_HEADING_GATE, MATCH_DISTANCE / CAPTURE_RADIUS)
+        self.assertEqual(ODOM_POS_FLOOR, ODOMETRY_TRANSLATION_FLOOR)
+        self.assertEqual(ODOM_POS_DRIFT, ODOMETRY_TRANSLATION_DRIFT)
+        self.assertEqual(ODOM_HDG_FLOOR, ODOMETRY_HEADING_FLOOR)
+        self.assertEqual(ODOM_HDG_DRIFT, ODOMETRY_HEADING_DRIFT)
+        self.assertEqual((GRADE_POSITION, GRADE_HEADING), (CRITERIA.position, CRITERIA.heading))
+        self.assertEqual((CRITERIA.position, CRITERIA.heading), (0.34, 0.5))
+        # The factor of two is the contract's width on the published 1-sigma model, not a motion.py literal.
+        self.assertEqual(ODOM_BOUND_SCALE, 2.0)
+        source = inspect.getsource(integrate)
+        self.assertIn("translation ** 2", source)
+        self.assertIn("angle ** 2", source)
+        self.assertNotIn("ODOM_BOUND_SCALE", source)
+
+    def test_low_motion_passes_and_excess_length_turn_or_residual_refuses(self):
+        low_pos, low_hdg = graph_bound(delta_pos=0.0, delta_hdg=0.0, k=1, length=0.0, turn=0.0, slip=0.0)
+        self.assertAlmostEqual(low_hdg, 0.122)
+        self.assertAlmostEqual(low_pos, 0.121)
+        self.assertTrue(headroom_ok(0.15, 0.35, low_pos, low_hdg))
+        wide_pos, _ = graph_bound(delta_pos=0.25, delta_hdg=0.0, k=1, length=0.0, turn=0.0, slip=0.0)
+        self.assertGreaterEqual(wide_pos, 0.37)
+        self.assertFalse(headroom_ok(0.15, 0.0, wide_pos, low_hdg))
+        _, turned = graph_bound(delta_pos=0.0, delta_hdg=0.0, k=1, length=0.0, turn=1.0, slip=0.0)
+        self.assertAlmostEqual(turned, 0.182)
+        self.assertFalse(headroom_ok(0.0, 0.35, low_pos, turned))
+        travelled, _ = graph_bound(delta_pos=0.0, delta_hdg=0.0, k=1, length=1.0, turn=0.0, slip=0.0)
+        self.assertFalse(headroom_ok(0.15, 0.0, travelled, low_hdg))
+
+
+class GraphStopTests(unittest.TestCase):
+    def setUp(self):
+        self.shared = {}
+        self.plugin = MissionFsm()
+
+    def decide(self, tick, seam):
+        FILTER.write(self.shared, FilterOutcome(tick - 1, "feasible", None, None, "test plan"))
+        self.plugin.propose(context(self.shared, tick, seam))
+        return self.shared[STATE_KEY]
+
+    def test_anchored_graph_pose_stops_only_with_headroom(self):
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        ray = fix(0.40)
+        envelope = replace(ray, source="graph")
+        opened = self.decide(1, contract(origin_fix=ray, envelope_pose=envelope, timestamp_ms=1000))
+        self.assertEqual(opened.phase, "dock")
+        self.assertIsNotNone(opened.guard)
+        self.assertEqual(opened.guard.k, 0)
+
+        moved = replace(fix(0.05), source="graph")
+        stopped = self.decide(2, contract(
+            origin_fix=moved, envelope_pose=replace(moved, age=0), timestamp_ms=2000,
+        ))
+        self.assertEqual(stopped.phase, "stop")
+        self.assertIsNotNone(stopped.guard_view)
+        self.assertTrue(stopped.guard_view.stopped)
+        self.assertTrue(stopped.guard_view.guard_pass)
+        self.assertAlmostEqual(stopped.guard_view.length, 0.35)
+        self.assertLessEqual(stopped.guard_view.d + stopped.guard_view.b_pos, GRADE_POSITION)
+
+    def test_graph_pose_that_disagrees_with_the_envelope_does_not_stop(self):
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        ray = fix(0.40)
+        self.decide(1, contract(origin_fix=ray, envelope_pose=replace(ray, source="graph"), timestamp_ms=1000))
+        jumped = replace(fix(0.05), source="graph")
+        held = self.decide(2, contract(
+            origin_fix=jumped, envelope_pose=replace(ray, source="graph"), timestamp_ms=2000,
+        ))
+        self.assertEqual(held.phase, "dock")
+        self.assertFalse(held.guard_view.guard_pass)
+        self.assertGreater(held.guard_view.delta_pos, 0.30)
+        self.assertFalse(held.guard_view.stopped)
+
+    def test_graph_stop_requires_an_anchor_from_this_visit(self):
+        boxed = replace(fix(), source="graph")
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        stayed = self.decide(1, contract(origin_fix=boxed, envelope_pose=boxed))
+        self.assertEqual(stayed.phase, "dock")
+        self.assertIsNone(stayed.guard)
+
+    def test_fresh_ray_outside_the_dock_radius_does_not_arm_the_guard(self):
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        opened = self.decide(1, contract(origin_fix=fix(0.70)))
+        self.assertEqual(opened.phase, "dock")
+        self.assertIsNone(opened.guard)
+        graph = replace(fix(0.05), source="graph")
+        stayed = self.decide(2, contract(origin_fix=graph, envelope_pose=graph))
+        self.assertEqual(stayed.phase, "dock")
+
+    def test_hysteresis_holds_at_the_sum_of_the_radii(self):
+        limit = DOCK_RADIUS + 0.15
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        edge = replace(fix(limit), source="graph", age=10)
+        self.assertEqual(self.decide(1, contract(origin_fix=edge)).phase, "dock")
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        beyond = replace(fix(limit + 0.05), source="graph", age=1)
+        self.assertEqual(self.decide(2, contract(origin_fix=beyond)).phase, "home")
+
+    def test_biased_graph_pose_inside_the_stop_box_is_refused(self):
+        """Offset only the graph pose by the plan's 0.214τ / 0.212 rad stress.
+
+        x=-0.10 with a zero residual stays inside the stop box after that offset
+        and must still fail the grade headroom. The bound is not widened to force this.
+        """
+        ray = Pose2(-0.10, 0.0, 0.0)
+        anchor = GraphAnchor(ray=ray, envelope0=ray, k=0, length=0.0, turn=0.0, previous=ray)
+        graph = Pose2(-0.10 + 0.214, 0.0, 0.212)
+        view = consider(anchor, graph, ray, 0.0)
+        self.assertLessEqual(view.d, 0.15)
+        self.assertLessEqual(view.abs_h, 0.35)
+        self.assertGreaterEqual(view.b_pos + 1e-12, 0.334)
+        self.assertGreaterEqual(view.b_hdg + 1e-12, 0.332)
+        self.assertFalse(view.guard_pass)
+        self.assertGreater(view.d + view.b_pos, GRADE_POSITION)
+        self.assertGreater(view.abs_h + view.b_hdg, GRADE_HEADING)
+
+
+class CommitmentTests(unittest.TestCase):
+    def test_a_blocked_leg_releases_before_dwell_and_a_live_leg_waits(self):
+        driving = Driving(position_tolerance=0.14, heading_tolerance=0.35)
+        only_reverse = [Arc(0.0, -1, 0.4, (-0.4, 0.0, 0.0))]
+        _, released = committed_dock_arc(
+            only_reverse, (-0.3, 0.0), 0.0, radius=0.5, driving=driving, clearance=None,
+            committed=1, dwell_complete=False,
+        )
+        self.assertEqual(released, -1)
+        both = [Arc(0.0, 1, 1.0, (1.0, 0.0, 0.0)), Arc(0.0, -1, 1.0, (-1.0, 0.0, 0.0))]
+        _, held = committed_dock_arc(
+            both, (0.8, 0.0), 0.0, radius=0.5, driving=driving, clearance=None,
+            committed=-1, dwell_complete=False,
+        )
+        self.assertEqual(held, -1)
+
+    def test_release_after_dwell_requires_two_cusps(self):
+        driving = Driving(position_tolerance=0.14, heading_tolerance=0.35, cusp=0.18)
+        candidates = [
+            Arc(0.0, 1, 1.0, (1.0, 0.0, 0.0)),
+            Arc(0.0, -1, 1.0, (-1.0, 0.0, 0.0)),
+            Arc(2.0, 1, 0.8, (0.3, 0.4, 0.8)),
+            Arc(-2.0, -1, 0.8, (-0.3, -0.4, -0.8)),
+        ]
+        kwargs = _leg_kwargs(driving)
+        saw_release, saw_hold = False, False
+        for point in ((0.8, 0.0), (-0.8, 0.0), (0.2, 0.15), (-0.15, 0.2)):
+            for committed in (1, -1):
+                held = [arc for arc in candidates if arc.direction == committed]
+                opposite = [arc for arc in candidates if arc.direction == -committed]
+                held_cost = _choose_arc(held, point, 0.0, **kwargs)[0]
+                opposite_cost = _choose_arc(opposite, point, 0.0, **kwargs)[0]
+                _, direction = committed_dock_arc(
+                    candidates, point, 0.0, radius=0.5, driving=driving, clearance=None,
+                    committed=committed, dwell_complete=True,
+                )
+                if opposite_cost + 2 * driving.cusp < held_cost:
+                    self.assertEqual(direction, -committed)
+                    saw_release = True
+                else:
+                    self.assertEqual(direction, committed)
+                    saw_hold = True
+        self.assertTrue(saw_release)
+        self.assertTrue(saw_hold)
+
+    def test_goal_jitter_of_six_hundredths_does_not_flip_a_committed_leg(self):
+        plugin = Homing()
+        active = mission("dock", "homing", target=None)
+        opened = plugin.propose(context({}, 1, contract(origin_fix=fix(0.40)), active=active))
+        self.assertLess(opened.command.throttle, 0.0)
+        for dx in (-0.06, 0.0, 0.06):
+            shared = {DOCK_KEY: DockCommit(direction=-1, tick=10, travel=0.0, x=0.40, z=0.0)}
+            candidate = plugin.propose(context(shared, 11, contract(origin_fix=fix(0.40 + dx)), active=active))
+            self.assertIsNotNone(candidate.command)
+            self.assertLess(candidate.command.throttle, 0.0)
+            self.assertEqual(shared[DOCK_KEY].direction, -1)
+
+    def test_dwell_uses_measured_dt_and_is_at_least_two_ticks(self):
+        self.assertEqual(commit_dwell_ticks(0.4, 0.0), 2)
+        self.assertGreaterEqual(commit_dwell_ticks(0.4, 5.0 / 60.0), 2)
+
+
+class DockCommandTests(unittest.TestCase):
+    def test_dock_throttle_falls_below_the_old_floor_and_is_zero_in_the_box(self):
+        near = dock_throttle(0.4, 0.5, 0.05, 0.1, outside_stop=True)
+        self.assertLess(near, 0.15)
+        self.assertGreaterEqual(near, 0.02)
+        self.assertEqual(dock_throttle(0.4, 0.5, 0.0, 0.1, outside_stop=False), 0.0)
+        self.assertAlmostEqual(dock_throttle(0.4, 0.5, 2.0, 0.2, outside_stop=True), 0.4)
+
+    def test_dock_body_goal_rotates_by_the_envelope_heading(self):
+        measurement = fix(0.3, 0.1, heading=0.4)
+        self.assertEqual(dock_body_goal(measurement, None), body_point(measurement, 0.0, 0.0))
+        goal = dock_body_goal(measurement, 1.2)
+        rotated = body_point(replace(measurement, heading=1.2), 0.0, 0.0)
+        self.assertEqual(goal, rotated)
+        self.assertNotEqual(goal, body_point(measurement, 0.0, 0.0))
+
+    def test_home_command_matches_drive_toward(self):
+        plugin = Homing()
+        seam = contract(origin_fix=fix(1.2))
+        active = mission("home", "homing", target=None)
+        shared = {}
+        candidate = plugin.propose(context(shared, 1, seam, active=active))
+        expected = drive_toward(
+            seam, (0.0, 0.0), plugin.driving, eps=active.eps, heading=None, moving=moving_direction(shared),
+        )
+        self.assertEqual(candidate.command, expected)

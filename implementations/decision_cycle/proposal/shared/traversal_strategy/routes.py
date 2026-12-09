@@ -32,6 +32,21 @@ def dock_fix(fix: OriginFix | None, max_age: int) -> OriginFix | None:
     return None
 
 
+def dock_drive_fix(fix: OriginFix | None, max_age: int) -> OriginFix | None:
+    """Pose homing may drive on while already in dock.
+
+    A fresh ray registration wins. Otherwise a valid graph pose is driven,
+    instead of idling until the fix ages out. A stale ray registration is
+    neither: it is not fresh, and it is not the graph fallback.
+    """
+    fresh = dock_fix(fix, max_age)
+    if fresh is not None:
+        return fresh
+    if fix is not None and fix.valid and fix.source == "graph":
+        return fix
+    return None
+
+
 @dataclass(frozen=True)
 class Opening:
     """A local estimate in the frame of place 0 from two returns on the near side of an opening."""

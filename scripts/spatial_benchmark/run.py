@@ -49,7 +49,8 @@ from implementations.decision_cycle.plan.plugins.risk_filter.plugin import RiskF
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import FrontierExplorer
 from implementations.decision_cycle.proposal.plugins.homing.plugin import Homing
-from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import MissionFsm
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.plugins.recovery.plugin import Recovery
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from scripts.spatial_benchmark.evaluation import (
@@ -362,4 +363,7 @@ def _trace_line(sample: DecisionSample, shared: dict[str, object], *, entering_h
         closures.extend(_closure_record(item, "explore_home") for item in graph.last_frontier_closures)
     if closures:
         line["frontier_closures"] = closures
+    held = shared.get(STATE_KEY)
+    if isinstance(held, PhaseState) and held.guard_view is not None:
+        line["graph_guard"] = held.guard_view.as_trace()
     return line

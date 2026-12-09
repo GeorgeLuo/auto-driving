@@ -15,7 +15,10 @@ from statistics import NormalDist
 from implementations.decision_cycle.memory.shared.spatial_contract.values import EpistemicNeed, Frontier, SpatialContract
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome, FilterStatus
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
-    body_point, lower_bound, occluded, sweep_needs,
+    body_point, dock_body_goal, lower_bound, occluded, sweep_needs,
+)
+from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import (
+    GraphAnchor, GuardView, Pose2, accumulate_graph, consider, fresh_anchor,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import DOCK_RADIUS, FIX_MAX_AGE, dock_fix
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Phase, RecoveryOutcome
@@ -75,6 +78,10 @@ class PhaseState:
     target_budget: int = 0  # the tick by which it should have been reached
     abandoned: str | None = None  # this tick's failed approach
     abandon_kind: str | None = None  # "arrival" if the viewpoint was reached, else "approach"
+    dt_s: float = 0.0  # seconds since the previous decision, from contract timestamps
+    prev_stamp_ms: int = 0
+    guard: GraphAnchor | None = None  # ray anchor for a graph-pose stop, this dock visit
+    guard_view: GuardView | None = None  # last graph tick the stop guard considered
 
     def risk_eps(self, config: MissionConfig) -> float:
         """Keep the same clearance quantile through recovery, safe hold and resumption."""
@@ -84,8 +91,13 @@ class PhaseState:
 
 def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome | None,
             outcome: RecoveryOutcome | None, config: MissionConfig, *, tick: int) -> PhaseState:
+    # guard_view is only the graph tick considered this decision. A later tick must not replay it.
     if state.phase == "stuck_reported":
-        return state
+        return replace(state, guard_view=None) if state.guard_view is not None else state
+    dt_s = 0.0
+    if state.prev_stamp_ms and contract.timestamp_ms > state.prev_stamp_ms:
+        dt_s = (contract.timestamp_ms - state.prev_stamp_ms) / 1000.0
+    state = replace(state, prev_stamp_ms=contract.timestamp_ms, dt_s=dt_s, guard_view=None)
     latest_contact = max((event.tick for event in contract.contact_events), default=state.handled_contact)
     fresh_contact = latest_contact > state.handled_contact
     state = replace(state, handled_contact=max(state.handled_contact, latest_contact),
@@ -110,7 +122,7 @@ def _moving(state: PhaseState, contract: SpatialContract, status: FilterStatus,
     if status == "rejected":
         return _enter(state, "safe_hold", tick, resume=_resume_phase(state.phase))
     if state.phase == "dock" and dock_fix(contract.origin_fix, config.fix_max_age) is None:
-        # Homing deliberately idles while registration is unavailable.
+        # A missing ray is not a stall. Graph fallback still drives, in _progress.
         return _progress(state, contract, config, tick)
     stalled = (contract.progress is not None and contract.progress.stuck_suspected
                and tick - state.since >= config.stall_after)
@@ -154,23 +166,68 @@ def _progress(state: PhaseState, contract: SpatialContract, config: MissionConfi
 
 
 def _dock_or_stop(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
-    estimate = contract.origin_fix
-    fix = dock_fix(estimate, config.fix_max_age)
-    if fix is None:
-        if state.phase == "dock" and estimate is not None and estimate.valid and estimate.source == "graph":
-            # A valid graph fix lets homing recover from persistent loss of
-            # overlap, even inside the dock radius.
-            if estimate.age > config.fix_max_age or math.hypot(estimate.x, estimate.z) > config.dock_radius:
-                return _enter(state, "home", tick)
+    if state.phase == "dock":
+        return _dock_tick(state, contract, config, tick)
+    return _home_tick(state, contract, config, tick)
+
+
+def _home_tick(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
+    """Enter dock only on a fresh ray registration inside the dock radius, with a clear sightline."""
+    fix = dock_fix(contract.origin_fix, config.fix_max_age)
+    if fix is None or math.hypot(fix.x, fix.z) > config.dock_radius:
         return state
-    distance = math.hypot(fix.x, fix.z)
-    if state.phase == "home" and distance <= config.dock_radius:
-        z_score = NormalDist().inv_cdf(1.0 - config.eps_home)
-        if not occluded(contract.envelope, body_point(fix, 0.0, 0.0), z_score, slack=0.03):
-            return _enter(state, "dock", tick)
-    if state.phase == "dock" and distance <= config.dock_position and abs(fix.heading) <= config.dock_heading:
+    z_score = NormalDist().inv_cdf(1.0 - config.eps_home)
+    heading = None if contract.envelope_pose is None else contract.envelope_pose.heading
+    if occluded(contract.envelope, dock_body_goal(fix, heading), z_score, slack=0.03):
+        return state
+    return _reset_anchor(_clear_dock(_enter(state, "dock", tick)), contract)
+
+
+def _dock_tick(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
+    """Stay in dock out to dock_radius + dock_position. Stop on a fresh ray, or a guarded graph pose."""
+    estimate = contract.origin_fix
+    limit = config.dock_radius + config.dock_position
+    if estimate is None or not estimate.valid or math.hypot(estimate.x, estimate.z) > limit:
+        return _enter(state, "home", tick)
+    fresh = dock_fix(estimate, config.fix_max_age)
+    if fresh is not None and math.hypot(fresh.x, fresh.z) <= config.dock_radius:
+        state = _reset_anchor(state, contract)
+    elif estimate.source == "graph" and state.guard is not None:
+        graph = Pose2(estimate.x, estimate.z, estimate.heading)
+        state = replace(state, guard=accumulate_graph(state.guard, graph))
+    else:
+        state = replace(state, guard_view=None)
+    if fresh is not None and _in_stop_box(fresh.x, fresh.z, fresh.heading, config):
         return _enter(state, "stop", tick)
-    return state
+    if fresh is not None or estimate.source != "graph" or state.guard is None or contract.kinematics is None:
+        return state
+    slip = 1.0 - contract.kinematics.slip_health
+    envelope = _envelope_pose(contract)
+    view = consider(state.guard, Pose2(estimate.x, estimate.z, estimate.heading), envelope, slip)
+    in_box = view.d <= config.dock_position and view.abs_h <= config.dock_heading
+    # The stop box is the geometric gate. guard_pass is the grade headroom on B_pos / B_hdg.
+    if in_box and view.guard_pass:
+        stopped = _enter(state, "stop", tick)
+        return replace(stopped, guard_view=replace(view, stopped=True))
+    return replace(state, guard_view=view)
+
+
+def _in_stop_box(x: float, z: float, heading: float, config: MissionConfig) -> bool:
+    return math.hypot(x, z) <= config.dock_position and abs(math.remainder(heading, math.tau)) <= config.dock_heading
+
+
+def _envelope_pose(contract: SpatialContract) -> Pose2 | None:
+    pose = contract.envelope_pose
+    if pose is None:
+        return None
+    return Pose2(pose.x, pose.z, pose.heading)
+
+
+def _reset_anchor(state: PhaseState, contract: SpatialContract) -> PhaseState:
+    fix = contract.origin_fix
+    if fix is None:
+        return state
+    return replace(state, guard=fresh_anchor(fix.x, fix.z, fix.heading, _envelope_pose(contract)), guard_view=None)
 
 
 def _explore(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
@@ -286,9 +343,15 @@ def _resume(state: PhaseState, contract: SpatialContract, config: MissionConfig,
     return _explore(resumed, contract, config, tick) if resumed.phase in EXPLORING else resumed
 
 
+def _clear_dock(state: PhaseState) -> PhaseState:
+    return replace(state, guard=None, guard_view=None)
+
+
 def _enter(state: PhaseState, phase: Phase, tick: int, *, resume: Phase | None = None) -> PhaseState:
-    return replace(state, phase=phase, since=tick, idle=0, empty=0, clear=0,
-                   resume=state.resume if resume is None else resume)
+    entered = replace(state, phase=phase, since=tick, idle=0, empty=0, clear=0,
+                      resume=state.resume if resume is None else resume)
+    # A phase change drops the graph-stop anchor. Dock entry sets a new one. The dock leg is homing's.
+    return entered if phase == "dock" else _clear_dock(entered)
 
 
 def utility(frontier: Frontier, current_place: str | None, config: MissionConfig) -> float:

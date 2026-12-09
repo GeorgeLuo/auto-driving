@@ -36,7 +36,7 @@ def compose_spatial_contract(
         flags = replace(contract.flags, aperture_limited=slam.aperture_limited)
         contract = replace(
             contract, graph=slam.graph, envelope=_calibrated(slam.envelope, clearance), origin_fix=slam.origin_fix,
-            flags=flags, needs=contract.needs + slam.needs,
+            envelope_pose=slam.envelope_pose, flags=flags, needs=contract.needs + slam.needs,
         )
     return contract
 

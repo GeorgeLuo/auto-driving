@@ -11,11 +11,15 @@ class HomingTests(unittest.TestCase):
         plugin = Homing(fix_max_age=2)
         active = mission("dock", "homing", target=None)
         good = fix(0.3)
-        for bad in (None, replace(good, age=3), replace(good, valid=False), replace(good, source="graph")):
+        for bad in (None, replace(good, age=3), replace(good, valid=False), replace(good, source="graph", valid=False)):
             with self.subTest(fix=bad):
                 candidate = plugin.propose(context({}, 1, contract(origin_fix=bad), active=active))
                 self.assertEqual(candidate.lifecycle, "inactive")
                 self.assertIsNone(candidate.command)
+        graph = replace(good, source="graph")
+        driving = plugin.propose(context({}, 1, contract(origin_fix=graph), active=active))
+        self.assertEqual(driving.lifecycle, "fresh")
+        self.assertIsNotNone(driving.command)
 
     def test_dock_goes_to_origin_fix_in_reverse_and_slows_as_it_approaches(self):
         plugin = Homing()

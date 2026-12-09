@@ -114,8 +114,12 @@ class KeyframeTopometricSlam:
         else:
             state, graph = self._build_graph(state, inputs, columns, calibration)
         envelope, needs = self._envelope(state, scan)
+        envelope_pose = OriginFix(
+            state.pose.x, state.pose.z, state.pose.heading, _covariance(state.covariance), "graph", 0, True,
+        )
         return state, SlamEstimate(
             graph, envelope, fix, needs, columns is None or overlap < MIN_OVERLAP,
+            envelope_pose=envelope_pose,
         )
 
     def _build_graph(

@@ -106,9 +106,16 @@ class RiskFilter:
             if self._allows_sweep(contract, mission, command.throttle, curvature, stopping):
                 return Verdict("feasible", command.throttle, barrier, "requested near-field sweep")
             return Verdict("rejected", 0.0, barrier, "no clear travel along the arc")
-        cap = max(mission.creep_speed, min(1.0, bound / reaction))
+        # Dock may creep below mission.creep_speed. Every other phase keeps that floor.
+        if mission.phase == "dock":
+            cap = min(1.0, bound / reaction)
+        else:
+            cap = max(mission.creep_speed, min(1.0, bound / reaction))
         if crosses_zero_parallax(contract.envelope, curvature, direction, min(stopping, bound)):
-            braking_cap = max(mission.creep_speed, (bound - self.zero_parallax_margin) / reaction)
+            if mission.phase == "dock":
+                braking_cap = max(0.0, (bound - self.zero_parallax_margin) / reaction)
+            else:
+                braking_cap = max(mission.creep_speed, (bound - self.zero_parallax_margin) / reaction)
             cap = min(cap, self.zero_parallax_cap, braking_cap)
         if abs(command.throttle) <= cap:
             return Verdict("feasible", command.throttle, barrier, "within the speed cap")

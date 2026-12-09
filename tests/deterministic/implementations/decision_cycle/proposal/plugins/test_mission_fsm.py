@@ -148,13 +148,22 @@ class MissionTests(unittest.TestCase):
 
     def test_home_and_dock_wait_for_a_valid_recent_ray_registration(self):
         self.plugin = MissionFsm(fix_max_age=2)
+        # Home still enters dock only on a fresh ray. Dock stays put on a stale ray or an
+        # unanchored graph pose, and leaves when the fix is missing or invalid.
         for bad_fix in (None, replace(fix(), valid=False), replace(fix(), age=3), replace(fix(), source="graph")):
-            for phase, next_phase in (("home", "dock"), ("dock", "stop")):
-                with self.subTest(phase=phase, fix=bad_fix):
-                    self.shared[STATE_KEY] = PhaseState(phase=phase)
-                    self.assertEqual(self.decide(1, contract(origin_fix=bad_fix)).phase, phase)
-                    fresh = replace(fix(), age=2)
-                    self.assertEqual(self.decide(2, contract(origin_fix=fresh)).phase, next_phase)
+            with self.subTest(phase="home", fix=bad_fix):
+                self.shared[STATE_KEY] = PhaseState(phase="home")
+                self.assertEqual(self.decide(1, contract(origin_fix=bad_fix)).phase, "home")
+                self.assertEqual(self.decide(2, contract(origin_fix=replace(fix(), age=2))).phase, "dock")
+        for held in (replace(fix(), age=3), replace(fix(), source="graph")):
+            with self.subTest(phase="dock", fix=held):
+                self.shared[STATE_KEY] = PhaseState(phase="dock")
+                self.assertEqual(self.decide(1, contract(origin_fix=held)).phase, "dock")
+                self.assertEqual(self.decide(2, contract(origin_fix=replace(fix(), age=2))).phase, "stop")
+        for missing in (None, replace(fix(), valid=False)):
+            with self.subTest(phase="dock", fix=missing):
+                self.shared[STATE_KEY] = PhaseState(phase="dock")
+                self.assertEqual(self.decide(1, contract(origin_fix=missing)).phase, "home")
 
     def test_dock_does_not_escalate_deliberate_idling_while_the_fix_is_stale(self):
         self.shared[STATE_KEY] = PhaseState(phase="dock")
@@ -179,11 +188,11 @@ class MissionTests(unittest.TestCase):
 
         FILTER.write(self.shared, FilterOutcome(2, "no_candidate", None, None, "waiting for registration"))
         seam = contract(origin_fix=replace(graph_fix, age=3))
-        self.assertEqual(self.decide(3, seam, feasible=False).phase, "home")
-        command = Homing().propose(context(self.shared, 3, seam)).command
-        self.assertIsNotNone(command)
-        self.assertGreater(command.throttle, 0.0)
-        self.assertGreater(command.steering, 0.0)
+        # An aged graph pose inside dock_radius + dock_position stays in dock. It is not a home flip.
+        self.assertEqual(self.decide(3, seam, feasible=False).phase, "dock")
+        candidate = Homing().propose(context(self.shared, 3, seam))
+        self.assertEqual(candidate.lifecycle, "fresh")
+        self.assertIsNotNone(candidate.command)
 
         self.assertEqual(self.decide(4, contract(origin_fix=fix(0.4))).phase, "dock")
         self.assertEqual(self.decide(5, contract(origin_fix=fix())).phase, "stop")
@@ -226,8 +235,15 @@ class MissionTests(unittest.TestCase):
                     self.assertEqual(after_handoff.active_plugin, "frontier_explorer")
                     self.assertIsNone(after_handoff.abandoned)
 
-    def test_dock_exits_to_home_when_graph_fix_exceeds_fix_max_age(self):
+    def test_dock_holds_aged_graph_inside_hysteresis_and_exits_beyond_it(self):
         self.plugin = MissionFsm(fix_max_age=2)
         self.shared[STATE_KEY] = PhaseState(phase="dock")
-        stale_graph = replace(fix(0.3), source="graph", age=3)
-        self.assertEqual(self.decide(1, contract(origin_fix=stale_graph)).phase, "home")
+        held = replace(fix(0.40), source="graph", age=10)
+        self.assertEqual(self.decide(1, contract(origin_fix=held)).phase, "dock")
+        # No ray anchor was recorded this visit, so a graph pose in the stop box does not stop.
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        boxed = replace(fix(), source="graph", age=10)
+        self.assertEqual(self.decide(2, contract(origin_fix=boxed)).phase, "dock")
+        self.shared[STATE_KEY] = PhaseState(phase="dock")
+        outside = replace(fix(0.80), source="graph", age=1)
+        self.assertEqual(self.decide(3, contract(origin_fix=outside)).phase, "home")

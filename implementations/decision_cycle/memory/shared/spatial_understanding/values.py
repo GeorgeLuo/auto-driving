@@ -60,6 +60,8 @@ class SlamEstimate:
     origin_fix: OriginFix | None
     needs: tuple[EpistemicNeed, ...]  # bearings that need parallax or a contact probe
     aperture_limited: bool
+    # state.pose, the frame the clearance envelope was built in. Dock driving reads it.
+    envelope_pose: OriginFix | None = None
 
 
 @dataclass(frozen=True)

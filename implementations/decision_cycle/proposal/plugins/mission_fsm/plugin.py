@@ -23,7 +23,7 @@ from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import (
     survey_need,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import inactive
-from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
+from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, REACQUIRE, RECOVERY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
 
 STATE_KEY = "proposal.mission_fsm.state"
@@ -47,7 +47,7 @@ class MissionFsm:
         held = shared_memory.get(STATE_KEY)
         previous = held if isinstance(held, PhaseState) else PhaseState()
         state = advance(previous, contract, FILTER.read(shared_memory), RECOVERY.read(shared_memory), self.config,
-                        tick=context.frame_index)
+                        tick=context.frame_index, reacquire=REACQUIRE.read(shared_memory))
         shared_memory[STATE_KEY] = state
         homing = state.phase in ("home", "dock", "stop")
         exploring = state.phase in EXPLORING or (state.phase in ("recover", "safe_hold") and state.resume in EXPLORING)

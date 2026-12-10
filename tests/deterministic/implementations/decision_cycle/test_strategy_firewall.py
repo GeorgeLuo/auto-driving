@@ -30,16 +30,16 @@ from implementations.decision_cycle.plan.shared.traversal_strategy.values import
 from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import (
     APPROACH_KEY, COMMIT_KEY, SUBGOAL_KEY, FrontierExplorer,
 )
-from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, HOME_KEY, Homing
+from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, HOME_KEY, REACQUIRE_KEY, Homing
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.plugins.recovery.plugin import EPISODE_KEY, HOLD_KEY, Recovery
-from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
+from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, REACQUIRE, RECOVERY
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, frontier
 
 
 READABLE = frozenset({
-    SEAM.key, MISSION.key, RECOVERY.key, FILTER.key, STATE_KEY, EPISODE_KEY,
+    SEAM.key, MISSION.key, RECOVERY.key, REACQUIRE.key, FILTER.key, STATE_KEY, EPISODE_KEY,
     CONTROL_APPLICATIONS_KEY, MODE_KEY,
 })
 PRIVATE_READS = frozenset({
@@ -48,6 +48,7 @@ PRIVATE_READS = frozenset({
     ("proposal/frontier_explorer", SUBGOAL_KEY),
     ("proposal/homing", DOCK_KEY),
     ("proposal/homing", HOME_KEY),
+    ("proposal/homing", REACQUIRE_KEY),
     ("proposal/recovery", HOLD_KEY),
 })
 

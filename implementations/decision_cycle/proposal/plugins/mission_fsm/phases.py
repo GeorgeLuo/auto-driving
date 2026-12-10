@@ -21,7 +21,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_gua
     GraphAnchor, GuardView, Pose2, accumulate_graph, consider, fresh_anchor,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import DOCK_RADIUS, FIX_MAX_AGE, dock_fix
-from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Phase, RecoveryOutcome
+from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Phase, Reacquisition, RecoveryOutcome
 
 EXPLORING = frozenset({"explore", "epistemic_probe", "loop_close"})
 MOVING = EXPLORING | {"home", "dock"}
@@ -90,7 +90,8 @@ class PhaseState:
 
 
 def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome | None,
-            outcome: RecoveryOutcome | None, config: MissionConfig, *, tick: int) -> PhaseState:
+            outcome: RecoveryOutcome | None, config: MissionConfig, *, tick: int,
+            reacquire: Reacquisition | None = None) -> PhaseState:
     # guard_view is only the graph tick considered this decision. A later tick must not replay it.
     if state.phase == "stuck_reported":
         return replace(state, guard_view=None) if state.guard_view is not None else state
@@ -108,9 +109,17 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
         return _after_recovery(state, contract, outcome, config, tick)
     if state.phase == "safe_hold":
         return _holding(state, contract, outcome, config, tick)
+    if state.phase in ("home", "dock") and _exhausted(reacquire, tick):
+        # Homing spent its one return and its one different approach. Recovery is the existing escape.
+        return _enter(state, "recover", tick, resume="home")
     if state.phase in MOVING:
         return _moving(state, contract, _filter_status(verdict, tick), config, tick)
     return _progress(state, contract, config, tick)
+
+
+def _exhausted(reacquire: Reacquisition | None, tick: int) -> bool:
+    """Homing reported exhaustion on the immediately preceding decision."""
+    return reacquire is not None and reacquire.status == "exhausted" and reacquire.frame_index == tick - 1
 
 
 def _resume_phase(phase: Phase) -> Phase:

@@ -53,3 +53,20 @@ class RecoveryOutcome:
     attempts: int
     blamed: str | None  # the portal or frontier the failed approach is attributed to
     blacklist_until: Ticks | None  # strategy's back-off for it, which memory records in the place graph
+
+
+ReacquireStatus = Literal["idle", "returning", "approach", "reacquired", "exhausted"]
+
+
+@dataclass(frozen=True)
+class Reacquisition:
+    """Homing's dock reacquisition episode, as the phase machine reads it on the next tick.
+
+    ``exhausted`` means the one return to the last ray-registered pose and the one
+    different terminal approach after it both ended without a new ray; the mission
+    owns what follows. ``reacquired`` counts new age-0 valid rays the episode earned.
+    """
+
+    frame_index: Ticks
+    status: ReacquireStatus
+    reacquired: int = 0

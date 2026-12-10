@@ -37,7 +37,8 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import RAY_HEADING_GATE, RAY_POSITION_GATE
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
-from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
+from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, REACQUIRE
+from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Reacquisition
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import (
     DOCK_RADIUS, FIX_MAX_AGE, WAYPOINT_REACHED, dock_drive_fix, route, route_waypoint,
 )
@@ -45,6 +46,9 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.routes im
 # Homing cannot write proposal.mission_fsm.state. The leg lives here, which this plugin owns.
 DOCK_KEY = "proposal.homing.dock_commit"
 HOME_KEY = "proposal.homing.home_hold"
+REACQUIRE_KEY = "proposal.homing.reacquire"
+# Phases the reacquisition episode survives: the return leg, dock, and the recovery that interrupts them.
+LATCHED = ("home", "dock", "recover", "safe_hold")
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,22 @@ class DockCommit:
     oh: float | None = None
     leg: Capture | None = None  # the terminal leg planned this tick: first-leg length and terminal pose
     leg_from: float = 0.0  # ``travel`` when the setup leg in ``leg`` began
+
+
+@dataclass(frozen=True)
+class Episode:
+    """The last ray-registered pose near the origin, and the one reacquisition attempt from it.
+
+    ``stage``: idle; returning to ``anchor``; approach, one different terminal approach
+    after arriving; spent, after exhaustion was reported, until a new ray.
+    """
+
+    anchor: OriginFix | None = None  # origin fix of the last age-0 valid ray inside the dock entry radius
+    envelope: OriginFix | None = None  # the envelope pose recorded with it
+    stage: str = "idle"
+    tried: int = 0  # dock direction in force when the graph-only approach found no capture
+    approach: int = 0  # direction of the one different approach, once committed
+    reacquired: int = 0  # new age-0 valid rays reached while returning or approaching
 
 
 @dataclass(frozen=True)
@@ -94,11 +114,14 @@ class Homing:
             shared.pop(DOCK_KEY, None)
         if shared is not None and (mission is None or mission.phase != "home"):
             shared.pop(HOME_KEY, None)
+        if shared is not None and (mission is None or mission.phase not in LATCHED):
+            shared.pop(REACQUIRE_KEY, None)
         if contract is None or mission is None or mission.active_plugin != self.plugin_id:
             return inactive(self.plugin_id, context, "not in charge")
         if mission.phase == "stop":
             return drive(self.plugin_id, context, ProposedVehicleCommand(steering=0.0, throttle=0.0), "stop",
                          confidence=0.9)
+        episode = self._note_ray(shared, contract)
         if mission.phase == "dock":
             measurement = dock_drive_fix(contract.origin_fix, self.fix_max_age)
             if measurement is None:
@@ -114,16 +137,84 @@ class Homing:
                 0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
             ))
             travel_pose = contract.envelope_pose or measurement
-            command = self._dock(context, driving_contract, goal, heading, commit=commit, dt=dt, travel_pose=travel_pose)
+            command, leg_found = self._dock(context, driving_contract, goal, heading, commit=commit, dt=dt,
+                                            travel_pose=travel_pose)
+            if self._graph_only(contract, dt, self.stop_box.limit) and not leg_found:
+                command, reason, episode = self._reacquire(context, contract, mission.eps, episode, commit,
+                                                           command, reason)
         else:
             driving_contract = contract
             command, goal, reason = self._home(context, contract, mission.eps, track=mission.phase == "home")
+            _, dt = _commit(shared)
+            if mission.phase == "home" and self._graph_only(contract, dt, self.dock_radius):
+                command, reason, episode = self._reacquire(context, contract, mission.eps, episode, None,
+                                                           command, reason)
+        self._publish(shared, context.frame_index, episode)
         if command is None and mission.serving is not None:
             command = sweep_command(driving_contract, mission.serving, goal=goal, creep=mission.creep_speed)
             reason = "near-field sweep"
         if command is None:
             return inactive(self.plugin_id, context, f"no clear arc toward {reason}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
+
+    def _note_ray(self, shared, contract: SpatialContract) -> Episode:
+        """Record an age-0 valid ray inside the dock entry radius. One reached mid-attempt is a reacquisition."""
+        held = None if shared is None else shared.get(REACQUIRE_KEY)
+        episode = held if isinstance(held, Episode) else Episode()
+        fix = contract.origin_fix
+        if (fix is not None and fix.valid and fix.source == "ray_registration" and fix.age == 0
+                and math.hypot(fix.x, fix.z) <= self.dock_radius):
+            gained = 1 if episode.stage in ("returning", "approach") else 0
+            episode = Episode(anchor=fix, envelope=contract.envelope_pose, reacquired=episode.reacquired + gained)
+        return episode
+
+    def _graph_only(self, contract: SpatialContract, dt: float, radius: float) -> bool:
+        """A graph pose near the origin, older than one committed dock leg: not a short dropout."""
+        fix = contract.origin_fix
+        return (fix is not None and fix.valid and fix.source == "graph"
+                and fix.age > commit_dwell_ticks(self.docking.cruise, dt)
+                and math.hypot(fix.x, fix.z) <= radius)
+
+    def _reacquire(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode,
+                   commit: DockCommit | None, command: ProposedVehicleCommand | None, reason: str,
+                   ) -> tuple[ProposedVehicleCommand | None, str, Episode]:
+        """One clearance-checked return to the last ray pose, then one different terminal approach."""
+        if episode.anchor is None or episode.stage == "spent":
+            return command, reason, episode
+        if episode.stage == "approach":
+            if commit is None:  # the home leg after the approach is the existing path
+                return command, reason, episode
+            if not episode.approach and commit.direction:
+                return command, reason, replace(episode, approach=commit.direction)
+            if commit.direction in (0, episode.approach):
+                return command, reason, episode
+            # The different approach released its direction without a capture or a new ray.
+            return None, "reacquisition exhausted", replace(episode, stage="exhausted")
+        if episode.stage == "idle":
+            episode = replace(episode, stage="returning", tried=0 if commit is None else commit.direction)
+        anchor, fix = episode.anchor, contract.origin_fix
+        assert fix is not None
+        if (math.hypot(fix.x - anchor.x, fix.z - anchor.z) <= self.docking.position_tolerance
+                and abs(math.remainder(fix.heading - anchor.heading, math.tau)) <= self.docking.heading_tolerance):
+            # Arrived without a new ray: the next leg must differ from the one that lost it.
+            shared = context.shared_memory
+            approach = -episode.tried
+            if shared is not None and commit is not None:
+                shared[DOCK_KEY] = DockCommit(direction=approach, tick=context.frame_index)
+            return command, reason, replace(episode, stage="approach", approach=approach)
+        back = drive_toward(contract, (anchor.x, anchor.z), self.docking, eps=eps, heading=anchor.heading,
+                            moving=moving_direction(context.shared_memory))
+        if back is None:
+            return None, "reacquisition exhausted", replace(episode, stage="exhausted")
+        return back, "return to last ray pose", episode
+
+    def _publish(self, shared, tick: int, episode: Episode) -> None:
+        if shared is None:
+            return
+        status = episode.stage if episode.stage in ("returning", "approach", "exhausted") else "idle"
+        REACQUIRE.write(shared, Reacquisition(tick, status, episode.reacquired))
+        # Exhaustion is reported once; the episode then waits for a new ray.
+        shared[REACQUIRE_KEY] = replace(episode, stage="spent") if episode.stage == "exhausted" else episode
 
     def _home(
         self, context: DecisionFrameContext, contract: SpatialContract, eps: float, *, track: bool,
@@ -167,7 +258,7 @@ class Homing:
         if shared is not None:
             _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose,
                           leg=driven.leg)
-        return driven.command
+        return driven.command, driven.leg is not None
 
 
 def _commit(shared) -> tuple[DockCommit, float]:

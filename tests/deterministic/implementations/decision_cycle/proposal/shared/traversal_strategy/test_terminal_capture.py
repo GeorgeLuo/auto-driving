@@ -8,7 +8,6 @@ from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_K
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     STEP,
-    Driving,
     PolarClearance,
     StopBox,
     arcs,

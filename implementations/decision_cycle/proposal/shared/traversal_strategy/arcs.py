@@ -789,32 +789,45 @@ def outward_setup(candidates: list[Arc], point: tuple[float, float], heading: fl
             continue
         switch = cusp if moving and moving != arc.direction else 0.0
         first_weight = reverse_weight if arc.direction < 0 else 1.0
-        for length in (STEP, 3 * STEP, 6 * STEP):
-            if length > arc.travel + 1e-9:
-                break
-            start = pose_on_arc(arc.curvature, arc.direction * length)
-            if not _inside(start, point, box):
-                break
+        for length, start in _setup_starts(arc, point, box):
             for direction in (arc.direction, -arc.direction):
                 weight = reverse_weight if direction < 0 else 1.0
                 first_cost = first_weight * length + (0.0 if direction == arc.direction else cusp) + switch
                 for curvature in (-1.0 / radius, 0.0, 1.0 / radius):
-                    legs = list(_continue_arc(clearance, start, curvature, direction))
-                    for steps, end in legs:
-                        if not _inside(end, point, box):
-                            break
-                        if not _boxed(end, point, heading, box):
-                            continue
-                        brake = steps * STEP - lag_travel
-                        if brake < 0.0 or not _boxed(_along(start, curvature, direction * brake), point, heading, box):
-                            continue
-                        cost = first_cost + weight * steps * STEP
-                        # A cusp stops at the first leg's end; a continuing leg brakes only at the second's.
-                        remaining = length if direction != arc.direction else length + brake
-                        found.append((cost, length, abs(arc.curvature), arc.curvature, arc.direction,
-                                      Capture(arc, length, remaining, end, "setup", direction)))
-                        break
+                    stop = _second_leg_stop(clearance, start, curvature, direction, point, heading, box, lag_travel)
+                    if stop is None:
+                        continue
+                    steps, end, brake = stop
+                    # A cusp stops at the first leg's end; a continuing leg brakes only at the second's.
+                    remaining = length if direction != arc.direction else length + brake
+                    found.append((first_cost + weight * steps * STEP, length, abs(arc.curvature), arc.curvature,
+                                  arc.direction, Capture(arc, length, remaining, end, "setup", direction)))
     return min(found, key=lambda item: item[:5])[5] if found else None
+
+
+def _setup_starts(arc: Arc, point: tuple[float, float], box: StopBox) -> Iterator[tuple[float, Pose]]:
+    """The ``_second_legs`` first-leg lengths along ``arc`` that are clear and inside the dock limit."""
+    for length in (STEP, 3 * STEP, 6 * STEP):
+        if length > arc.travel + 1e-9:
+            return
+        start = pose_on_arc(arc.curvature, arc.direction * length)
+        if not _inside(start, point, box):
+            return
+        yield length, start
+
+
+def _second_leg_stop(clearance: PolarClearance, start: Pose, curvature: float, direction: int,
+                     point: tuple[float, float], heading: float | None, box: StopBox,
+                     lag_travel: float) -> tuple[int, Pose, float] | None:
+    """The first clear second-leg sample whose end and braking point are in the box, inside the limit."""
+    for steps, end in _continue_arc(clearance, start, curvature, direction):
+        if not _inside(end, point, box):
+            return None
+        brake = steps * STEP - lag_travel
+        if brake >= 0.0 and _boxed(end, point, heading, box) and _boxed(
+                _along(start, curvature, direction * brake), point, heading, box):
+            return steps, end, brake
+    return None
 
 
 def _along(start: Pose, curvature: float, travel: float) -> Pose:

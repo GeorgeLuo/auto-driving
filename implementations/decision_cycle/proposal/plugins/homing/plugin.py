@@ -110,12 +110,7 @@ class Homing:
     def propose(self, context: DecisionFrameContext) -> ActionProposal:
         shared = context.shared_memory
         contract, mission = SEAM.read(shared), MISSION.read(shared)
-        if shared is not None and (mission is None or mission.phase != "dock"):
-            shared.pop(DOCK_KEY, None)
-        if shared is not None and (mission is None or mission.phase != "home"):
-            shared.pop(HOME_KEY, None)
-        if shared is not None and (mission is None or mission.phase not in LATCHED):
-            shared.pop(REACQUIRE_KEY, None)
+        _drop_stale_state(shared, None if mission is None else mission.phase)
         if contract is None or mission is None or mission.active_plugin != self.plugin_id:
             return inactive(self.plugin_id, context, "not in charge")
         if mission.phase == "stop":
@@ -123,32 +118,16 @@ class Homing:
                          confidence=0.9)
         episode = self._note_ray(shared, contract)
         if mission.phase == "dock":
-            measurement = dock_drive_fix(contract.origin_fix, self.fix_max_age)
-            if measurement is None:
+            if dock_drive_fix(contract.origin_fix, self.fix_max_age) is None:
                 return inactive(self.plugin_id, context, "waiting for origin registration")
-            commit, dt = _commit(shared)
-            reference, commit = _dock_reference(measurement, contract.envelope_pose, commit)
-            # The envelope lives in state.pose's body frame. Pre-rotate the origin into that
-            # frame and hand dock_drive an identity fix so it does not rotate again.
-            envelope_heading = None if contract.envelope_pose is None else contract.envelope_pose.heading
-            goal = dock_body_goal(reference, envelope_heading)
-            heading, reason = -reference.heading, "origin"
-            driving_contract = replace(contract, origin_fix=OriginFix(
-                0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
-            ))
-            travel_pose = contract.envelope_pose or measurement
-            command, leg_found = self._dock(context, driving_contract, goal, heading, commit=commit, dt=dt,
-                                            travel_pose=travel_pose)
-            if self._graph_only(contract, dt, self.stop_box.limit) and not leg_found:
-                command, reason, episode = self._reacquire(context, contract, mission.eps, episode, commit,
-                                                           command, reason)
+            command, goal, reason, driving_contract, episode = self._dock_phase(context, contract, mission, episode)
         else:
             driving_contract = contract
             command, goal, reason = self._home(context, contract, mission.eps, track=mission.phase == "home")
             _, dt = _commit(shared)
             if mission.phase == "home" and self._graph_only(contract, dt, self.dock_radius):
-                command, reason, episode = self._reacquire(context, contract, mission.eps, episode, None,
-                                                           command, reason)
+                command, reason, episode = self._reacquire(context, contract, mission.eps, episode,
+                                                           commit=None, command=command, reason=reason)
         self._publish(shared, context.frame_index, episode)
         if command is None and mission.serving is not None:
             command = sweep_command(driving_contract, mission.serving, goal=goal, creep=mission.creep_speed)
@@ -156,6 +135,28 @@ class Homing:
         if command is None:
             return inactive(self.plugin_id, context, f"no clear arc toward {reason}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
+
+    def _dock_phase(self, context: DecisionFrameContext, contract: SpatialContract, mission, episode: Episode):
+        """The committed dock leg on the origin fix, or the reacquisition attempt when it is graph-only."""
+        measurement = dock_drive_fix(contract.origin_fix, self.fix_max_age)
+        assert measurement is not None
+        commit, dt = _commit(context.shared_memory)
+        reference, commit = _dock_reference(measurement, contract.envelope_pose, commit)
+        # The envelope lives in state.pose's body frame. Pre-rotate the origin into that
+        # frame and hand dock_drive an identity fix so it does not rotate again.
+        envelope_heading = None if contract.envelope_pose is None else contract.envelope_pose.heading
+        goal = dock_body_goal(reference, envelope_heading)
+        heading, reason = -reference.heading, "origin"
+        driving_contract = replace(contract, origin_fix=OriginFix(
+            0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
+        ))
+        travel_pose = contract.envelope_pose or measurement
+        command, leg_found = self._dock(context, driving_contract, goal, heading, commit=commit, dt=dt,
+                                        travel_pose=travel_pose)
+        if self._graph_only(contract, dt, self.stop_box.limit) and not leg_found:
+            command, reason, episode = self._reacquire(context, contract, mission.eps, episode,
+                                                       commit=commit, command=command, reason=reason)
+        return command, goal, reason, driving_contract, episode
 
     def _note_ray(self, shared, contract: SpatialContract) -> Episode:
         """Record an age-0 valid ray inside the dock entry radius. One reached mid-attempt is a reacquisition."""
@@ -175,7 +176,7 @@ class Homing:
                 and fix.age > commit_dwell_ticks(self.docking.cruise, dt)
                 and math.hypot(fix.x, fix.z) <= radius)
 
-    def _reacquire(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode,
+    def _reacquire(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode, *,
                    commit: DockCommit | None, command: ProposedVehicleCommand | None, reason: str,
                    ) -> tuple[ProposedVehicleCommand | None, str, Episode]:
         """One clearance-checked return to the last ray pose, then one different terminal approach."""
@@ -259,6 +260,15 @@ class Homing:
             _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose,
                           leg=driven.leg)
         return driven.command, driven.leg is not None
+
+
+def _drop_stale_state(shared, phase: str | None) -> None:
+    """The dock leg lives in dock, the home hold in home, the reacquisition episode while latched."""
+    if shared is None:
+        return
+    for key, kept in ((DOCK_KEY, phase == "dock"), (HOME_KEY, phase == "home"), (REACQUIRE_KEY, phase in LATCHED)):
+        if not kept:
+            shared.pop(key, None)
 
 
 def _commit(shared) -> tuple[DockCommit, float]:

@@ -31,6 +31,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     open_bearing,
     sweep_command,
 )
+from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import RAY_HEADING_GATE, RAY_POSITION_GATE
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import (
@@ -44,13 +45,16 @@ HOME_KEY = "proposal.homing.home_hold"
 
 @dataclass(frozen=True)
 class DockCommit:
-    """The dock leg in force: direction, the tick it was taken, and travel since."""
+    """The dock leg in force, its travel, and its registration offset from odometry."""
 
     direction: int = 0
     tick: int = 0
     travel: float = 0.0
     x: float | None = None
     z: float | None = None
+    ox: float | None = None
+    oz: float | None = None
+    oh: float | None = None
 
 
 @dataclass(frozen=True)
@@ -90,17 +94,18 @@ class Homing:
             measurement = dock_drive_fix(contract.origin_fix, self.fix_max_age)
             if measurement is None:
                 return inactive(self.plugin_id, context, "waiting for origin registration")
+            commit, dt = _commit(shared)
+            reference, commit = _dock_reference(measurement, contract.envelope_pose, commit)
             # The envelope lives in state.pose's body frame. Pre-rotate the origin into that
             # frame and hand dock_drive an identity fix so it does not rotate again.
-            # The arrival heading that reaches place-0 heading 0 is -measurement.heading.
             envelope_heading = None if contract.envelope_pose is None else contract.envelope_pose.heading
-            goal = dock_body_goal(measurement, envelope_heading)
-            heading, reason = -measurement.heading, "origin"
+            goal = dock_body_goal(reference, envelope_heading)
+            heading, reason = -reference.heading, "origin"
             driving_contract = replace(contract, origin_fix=OriginFix(
                 0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
             ))
             travel_pose = contract.envelope_pose or measurement
-            command = self._dock(context, driving_contract, goal, heading, travel_pose=travel_pose)
+            command = self._dock(context, driving_contract, goal, heading, commit, dt, travel_pose=travel_pose)
         else:
             held = None if shared is None else shared.get(HOME_KEY)
             (goal, reason), hold = home_goal(contract, mission.eps, held if isinstance(held, HomeHold) else HomeHold())
@@ -123,10 +128,9 @@ class Homing:
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
 
     def _dock(self, context: DecisionFrameContext, contract: SpatialContract,
-              goal: tuple[float, float], heading: float, *, travel_pose: OriginFix):
+              goal: tuple[float, float], heading: float, commit: DockCommit, dt: float, *, travel_pose: OriginFix):
         """Drive the committed leg. The mission machine decides when the pose is a stop."""
         shared = context.shared_memory
-        commit, dt = _commit(shared)
         travel = _advanced_travel(commit, travel_pose)
         kinematics = contract.kinematics
         radius = 0.0 if kinematics is None else kinematics.turn_radius
@@ -157,6 +161,25 @@ def _commit(shared) -> tuple[DockCommit, float]:
     return commit, (0.0 if state is None else state.dt_s)
 
 
+def _dock_reference(
+    measurement: OriginFix, envelope: OriginFix | None, commit: DockCommit,
+) -> tuple[OriginFix, DockCommit]:
+    if envelope is None:
+        return measurement, commit
+    if commit.direction and commit.ox is not None and commit.oz is not None and commit.oh is not None:
+        carried = replace(measurement, x=envelope.x + commit.ox, z=envelope.z + commit.oz,
+                          heading=envelope.heading + commit.oh)
+        # Two registrations within the ray gate can disagree by at most twice it.
+        inconsistent = measurement.source == "ray_registration" and (
+            math.hypot(measurement.x - carried.x, measurement.z - carried.z) > 2 * RAY_POSITION_GATE
+            or abs(math.remainder(measurement.heading - carried.heading, math.tau)) > 2 * RAY_HEADING_GATE
+        )
+        if not inconsistent:
+            return carried, commit
+    return measurement, replace(commit, ox=measurement.x - envelope.x, oz=measurement.z - envelope.z,
+                                oh=measurement.heading - envelope.heading)
+
+
 def _advanced_travel(commit: DockCommit, pose: OriginFix) -> float:
     if not commit.direction or commit.x is None or commit.z is None:
         return commit.travel
@@ -164,11 +187,10 @@ def _advanced_travel(commit: DockCommit, pose: OriginFix) -> float:
 
 
 def _store_commit(shared, commit: DockCommit, direction: int, travel: float, *, tick: int, pose: OriginFix) -> None:
-    reset = direction != commit.direction
-    shared[DOCK_KEY] = DockCommit(
-        direction=direction, tick=tick if reset else commit.tick, travel=0.0 if reset else travel,
-        x=pose.x, z=pose.z,
-    )
+    if direction != commit.direction:
+        shared[DOCK_KEY] = DockCommit(direction=direction, tick=tick, x=pose.x, z=pose.z)
+    else:
+        shared[DOCK_KEY] = replace(commit, travel=travel, x=pose.x, z=pose.z)
 
 
 def home_goal(

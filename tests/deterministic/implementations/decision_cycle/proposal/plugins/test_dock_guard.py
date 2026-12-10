@@ -59,7 +59,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_gua
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import DOCK_RADIUS, FIX_MAX_AGE
 from scripts.spatial_benchmark.evaluation import CRITERIA, SLACK
-from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, fix, mission
+from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, mission
 
 
 def _leg_kwargs(driving: Driving) -> dict:
@@ -317,6 +317,59 @@ class CommitmentTests(unittest.TestCase):
             self.assertIsNotNone(candidate.command)
             self.assertLess(candidate.command.throttle, 0.0)
             self.assertEqual(shared[DOCK_KEY].direction, -1)
+
+    def test_held_dock_command_follows_odometry_through_registration_jitter(self):
+        plugin = Homing()
+        active = mission("dock", "homing", target=None)
+        held = DockCommit(direction=-1, tick=10, x=0.40, z=0.0, ox=0.0, oz=0.0, oh=0.0)
+        env = replace(fix(0.35, 0.01, 0.02), source="graph")
+        commands = []
+        for jitter in (-0.06, 0, 0.06):
+            shared = {DOCK_KEY: held}
+            measurement = fix(env.x + jitter, env.z, env.heading + jitter)
+            commands.append(plugin.propose(context(shared, 11, contract(
+                origin_fix=measurement, envelope_pose=env,
+            ), active=active)).command)
+            self.assertEqual((shared[DOCK_KEY].ox, shared[DOCK_KEY].oz, shared[DOCK_KEY].oh), (0.0, 0.0, 0.0))
+        direct = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=env), active=active))
+        self.assertIsNotNone(direct.command)
+        self.assertEqual(commands, [direct.command] * len(commands))
+
+    def test_inconsistent_registration_replaces_the_dock_reference(self):
+        plugin = Homing()
+        active = mission("dock", "homing", target=None)
+        held = DockCommit(direction=-1, tick=10, x=0.34, z=0.0, ox=0.0, oz=0.0, oh=0.0)
+        shared = {DOCK_KEY: held}
+        env = replace(fix(0.34), source="graph")
+        offset = 2 * RAY_POSITION_GATE + 0.01
+        plugin.propose(context(shared, 11, contract(
+            origin_fix=fix(env.x + offset), envelope_pose=env,
+        ), active=active))
+        self.assertEqual(shared[DOCK_KEY].direction, -1)
+        self.assertAlmostEqual(shared[DOCK_KEY].ox, offset)
+
+    def test_direction_change_clears_the_dock_reference(self):
+        plugin = Homing()
+        active = mission("dock", "homing", target=None)
+        held = DockCommit(direction=-1, tick=10, x=0.40, z=0.0, ox=0.0, oz=0.0, oh=0.0)
+        shared = {DOCK_KEY: held}
+        ray = fix(0.40)
+        plugin.propose(context(shared, 11, contract(
+            origin_fix=ray, envelope_pose=ray, envelope=envelope(0.0),
+        ), active=active))
+        self.assertEqual(shared[DOCK_KEY].direction, 0)
+        self.assertEqual((shared[DOCK_KEY].ox, shared[DOCK_KEY].oz, shared[DOCK_KEY].oh), (None, None, None))
+
+    def test_missing_envelope_uses_the_current_dock_measurement(self):
+        plugin = Homing()
+        active = mission("dock", "homing", target=None)
+        held = DockCommit(direction=-1, tick=10, x=0.40, z=0.0)
+        seam = contract(origin_fix=fix(0.40, 0.10, 0.20))
+        baseline = plugin.propose(context({DOCK_KEY: held}, 11, seam, active=active))
+        shared = {DOCK_KEY: replace(held, ox=0.10, oz=-0.14, oh=0.20)}
+        candidate = plugin.propose(context(shared, 11, seam, active=active))
+        self.assertIsNotNone(baseline.command)
+        self.assertEqual(candidate.command, baseline.command)
 
     def test_dwell_uses_measured_dt_and_is_at_least_two_ticks(self):
         self.assertEqual(commit_dwell_ticks(0.4, 0.0), 2)

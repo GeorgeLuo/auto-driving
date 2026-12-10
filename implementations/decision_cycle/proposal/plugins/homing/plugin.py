@@ -105,21 +105,10 @@ class Homing:
                 0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
             ))
             travel_pose = contract.envelope_pose or measurement
-            command = self._dock(context, driving_contract, goal, heading, commit, dt, travel_pose=travel_pose)
+            command = self._dock(context, driving_contract, goal, heading, commit=commit, dt=dt, travel_pose=travel_pose)
         else:
-            held = None if shared is None else shared.get(HOME_KEY)
-            (goal, reason), hold = home_goal(contract, mission.eps, held if isinstance(held, HomeHold) else HomeHold())
-            if shared is not None and mission.phase == "home":
-                shared[HOME_KEY] = hold
-            heading = None
-            fix = contract.origin_fix
-            if (fix is not None and fix.valid and fix.source == "graph" and goal == (0.0, 0.0)
-                    and math.hypot(fix.x, fix.z) <= self.dock_radius):
-                # Aim for the heading of the stored origin view to regain overlap.
-                heading = 0.0
             driving_contract = contract
-            command = drive_toward(contract, goal, self.driving, eps=mission.eps, heading=heading,
-                                   moving=moving_direction(context.shared_memory))
+            command, goal, reason = self._home(context, contract, mission.eps, track=mission.phase == "home")
         if command is None and mission.serving is not None:
             command = sweep_command(driving_contract, mission.serving, goal=goal, creep=mission.creep_speed)
             reason = "near-field sweep"
@@ -127,8 +116,25 @@ class Homing:
             return inactive(self.plugin_id, context, f"no clear arc toward {reason}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
 
+    def _home(
+        self, context: DecisionFrameContext, contract: SpatialContract, eps: float, *, track: bool,
+    ) -> tuple[ProposedVehicleCommand | None, tuple[float, float], str]:
+        shared = context.shared_memory
+        held = None if shared is None else shared.get(HOME_KEY)
+        (goal, reason), hold = home_goal(contract, eps, held if isinstance(held, HomeHold) else HomeHold())
+        if shared is not None and track:
+            shared[HOME_KEY] = hold
+        heading = None
+        fix = contract.origin_fix
+        if (fix is not None and fix.valid and fix.source == "graph" and goal == (0.0, 0.0)
+                and math.hypot(fix.x, fix.z) <= self.dock_radius):
+            # Aim for the heading of the stored origin view to regain overlap.
+            heading = 0.0
+        command = drive_toward(contract, goal, self.driving, eps=eps, heading=heading, moving=moving_direction(shared))
+        return command, goal, reason
+
     def _dock(self, context: DecisionFrameContext, contract: SpatialContract,
-              goal: tuple[float, float], heading: float, commit: DockCommit, dt: float, *, travel_pose: OriginFix):
+              goal: tuple[float, float], heading: float, *, commit: DockCommit, dt: float, travel_pose: OriginFix):
         """Drive the committed leg. The mission machine decides when the pose is a stop."""
         shared = context.shared_memory
         travel = _advanced_travel(commit, travel_pose)
@@ -205,23 +211,8 @@ def home_goal(
     target = body_point(fix, origin.x, origin.z)
     direct_clear = lower_bound(contract.envelope, math.atan2(target[1], target[0]), z_score) >= math.hypot(*target) - 0.03
     if not direct_clear or occluded(contract.envelope, target, z_score, slack=0.03):
-        path = route(graph, graph.current_place, origin.place_id) or []
-        places = {place.place_id: (place.x, place.z) for place in graph.places}
-        reached = hold.reached.union(
-            place_id for place_id in path[1:-1]
-            if math.hypot(*body_point(fix, *places[place_id])) <= WAYPOINT_REACHED
-        )
-        held_id = hold.place_id
-        if held_id is not None and held_id in path[1:] and held_id not in reached:
-            held_point = places[held_id]
-            if not occluded(contract.envelope, body_point(fix, *held_point), z_score, slack=0.03):
-                return (held_point, held_id), HomeHold(held_id, reached)
-        hold = HomeHold(reached=reached)
-        waypoint = route_waypoint(contract, origin.place_id, z_score, exclude=reached)
-        if waypoint is None and reached:
-            waypoint = route_waypoint(contract, origin.place_id, z_score)
+        waypoint, hold = _home_waypoint(contract, origin.place_id, z_score, hold)
         if waypoint is not None:
-            hold = HomeHold(waypoint[1], reached)
             point = body_point(fix, *waypoint[0])
             if occluded(contract.envelope, point, z_score, slack=0.03):
                 # A portal may have been traversed along a curve. Its end
@@ -235,3 +226,25 @@ def home_goal(
                     return (goal, "portal opening"), hold
             return waypoint, hold
     return ((origin.x, origin.z), origin.place_id), HomeHold(reached=hold.reached)
+
+
+def _home_waypoint(
+    contract: SpatialContract, origin_id: str, z_score: float, hold: HomeHold,
+) -> tuple[tuple[tuple[float, float], str] | None, HomeHold]:
+    graph, fix = contract.graph, contract.origin_fix
+    assert fix is not None and graph.current_place is not None
+    path = route(graph, graph.current_place, origin_id) or []
+    places = {place.place_id: (place.x, place.z) for place in graph.places}
+    reached = hold.reached.union(
+        place_id for place_id in path[1:-1]
+        if math.hypot(*body_point(fix, *places[place_id])) <= WAYPOINT_REACHED
+    )
+    held_id = hold.place_id
+    if held_id is not None and held_id in path[1:] and held_id not in reached:
+        held_point = places[held_id]
+        if not occluded(contract.envelope, body_point(fix, *held_point), z_score, slack=0.03):
+            return (held_point, held_id), HomeHold(held_id, reached)
+    waypoint = route_waypoint(contract, origin_id, z_score, exclude=reached)
+    if waypoint is None and reached:
+        waypoint = route_waypoint(contract, origin_id, z_score)
+    return waypoint, HomeHold(None if waypoint is None else waypoint[1], reached)

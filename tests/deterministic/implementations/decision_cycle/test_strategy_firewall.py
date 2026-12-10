@@ -27,8 +27,10 @@ from implementations.decision_cycle.perception.shared.spatial_understanding.valu
 from implementations.decision_cycle.plan.plugins.risk_filter.plugin import RiskFilter
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
-from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import APPROACH_KEY, FrontierExplorer
-from implementations.decision_cycle.proposal.plugins.homing.plugin import Homing
+from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import (
+    APPROACH_KEY, COMMIT_KEY, SUBGOAL_KEY, FrontierExplorer,
+)
+from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, Homing
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.plugins.recovery.plugin import EPISODE_KEY, HOLD_KEY, Recovery
@@ -37,8 +39,15 @@ from tests.deterministic.implementations.decision_cycle.spatial_fixtures import 
 
 
 READABLE = frozenset({
-    SEAM.key, MISSION.key, RECOVERY.key, FILTER.key, STATE_KEY, APPROACH_KEY, EPISODE_KEY,
+    SEAM.key, MISSION.key, RECOVERY.key, FILTER.key, STATE_KEY, EPISODE_KEY,
     CONTROL_APPLICATIONS_KEY, MODE_KEY,
+})
+PRIVATE_READS = frozenset({
+    ("proposal/frontier_explorer", APPROACH_KEY),
+    ("proposal/frontier_explorer", COMMIT_KEY),
+    ("proposal/frontier_explorer", SUBGOAL_KEY),
+    ("proposal/homing", DOCK_KEY),
+    ("proposal/recovery", HOLD_KEY),
 })
 
 
@@ -146,7 +155,7 @@ class StrategyFirewallTests(unittest.TestCase):
         if audit:
             self.assertTrue(shared.reads)
             self.assertEqual(sorted((plugin, key) for plugin, key in shared.reads
-                                    if key not in READABLE and (plugin, key) != ("proposal/recovery", HOLD_KEY)), [],
+                                    if key not in READABLE and (plugin, key) not in PRIVATE_READS), [],
                              "strategy read a key outside its allow-list")
         return outputs
 

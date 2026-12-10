@@ -15,13 +15,19 @@ from dataclasses import dataclass, replace
 from statistics import NormalDist
 
 from autonomy.decision_cycle.context import DecisionFrameContext
-from autonomy.decision_cycle.proposal.values import ActionProposal
+from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
+from autonomy.shared_memory import SharedMemory
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Frontier, SpatialContract
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     Driving,
+    ZERO_PARALLAX_CAP,
     body_point,
-    drive_toward,
+    commit_dwell_ticks,
+    explore_drive,
+    lower_bound,
     moving_direction,
     occluded,
     open_bearing,
@@ -29,7 +35,9 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
-from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import Opening, opening_toward, route_waypoint
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import (
+    WAYPOINT_REACHED, Opening, opening_toward, route, route_waypoint,
+)
 
 GAP_DEPTH = 0.35  # action-seconds of clearance a bearing needs to count as a way through
 EDGE = 0.1  # action-seconds: an obstacle this close beyond a frontier's point does not hide it
@@ -37,6 +45,28 @@ GAP_MARGIN = 0.15  # action-seconds kept short of the far side of a way through
 ALIGN_WITHIN = 0.4  # action-seconds from a viewpoint to start its final alignment
 RETRY_ALIGN_WITHIN = 0.25  # close in farther before repeating an unsuccessful approach
 APPROACH_KEY = "proposal.frontier_explorer.opening"
+SUBGOAL_KEY = "proposal.frontier_explorer.subgoal"
+COMMIT_KEY = "proposal.frontier_explorer.commit"
+
+Goal = tuple[tuple[float, float], float | None, str]
+
+
+@dataclass(frozen=True)
+class SubgoalState:
+    frontier_id: str
+    kind: str
+    place_id: str | None = None
+    point: tuple[float, float] | None = None
+    heading: float | None = None
+
+
+@dataclass(frozen=True)
+class ExploreCommit:
+    target: str
+    direction: int = 0
+    tick: int = 0
+    travel: float = 0.0
+    point: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -56,30 +86,89 @@ class FrontierExplorer:
         self.driving = Driving(**driving)  # pyright: ignore[reportArgumentType]
 
     def propose(self, context: DecisionFrameContext) -> ActionProposal:
-        contract, mission = SEAM.read(context.shared_memory), MISSION.read(context.shared_memory)
+        shared = context.shared_memory
+        if shared is None:
+            return inactive(self.plugin_id, context, "not in charge")
+        contract, mission = SEAM.read(shared), MISSION.read(shared)
         if contract is None or mission is None or mission.active_plugin != self.plugin_id:
+            shared.pop(SUBGOAL_KEY, None)
+            shared.pop(COMMIT_KEY, None)
             return inactive(self.plugin_id, context, "not in charge")
         frontier = next((item for item in contract.graph.frontiers if item.frontier_id == mission.target), None)
+        if frontier is None:
+            shared.pop(SUBGOAL_KEY, None)
+            shared.pop(COMMIT_KEY, None)
         if mission.serving is not None and mission.serving.excitation == "rotational_sweep":
+            shared.pop(COMMIT_KEY, None)
+            _subgoal_for(shared, mission.target)
             goal = None if frontier is None else goal_for(contract, frontier, mission.eps)[0]
             command = sweep_command(contract, mission.serving, goal=goal, creep=mission.creep_speed)
             return drive(self.plugin_id, context, command, f"{mission.phase}: near-field sweep", confidence=0.8)
         if frontier is None:
             return inactive(self.plugin_id, context, "no frontier to explore")
-        goal, heading, via = goal_for(contract, frontier, mission.eps)
-        if frontier.failed_attempts > 0 and context.shared_memory is not None:
-            held = context.shared_memory.get(APPROACH_KEY)
-            approach = held if isinstance(held, OpeningApproach) else None
-            approach, staged = stage_opening(contract, frontier, approach, mission.eps)
-            context.shared_memory[APPROACH_KEY] = approach
-            if staged is not None:
-                goal, heading, via = staged
-        command = drive_toward(contract, goal, self.driving, eps=mission.eps, heading=heading,
-                               moving=moving_direction(context.shared_memory))
+        (goal, heading, via), subgoal = _exploration_goal(shared, contract, frontier, mission.eps)
+        command = self._drive(context, contract, frontier.frontier_id, goal, heading, eps=mission.eps)
+        if command is None or subgoal is None:
+            shared.pop(SUBGOAL_KEY, None)
+        else:
+            shared[SUBGOAL_KEY] = subgoal
         if command is None:
             return inactive(self.plugin_id, context, f"no clear arc toward {frontier.frontier_id}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {frontier.frontier_id} via {via}",
                      confidence=0.8)
+
+    def _drive(self, context: DecisionFrameContext, contract: SpatialContract, target: str,
+               goal: tuple[float, float], heading: float | None, *, eps: float) -> ProposedVehicleCommand | None:
+        shared, fix, kinematics = context.shared_memory, contract.origin_fix, contract.kinematics
+        if fix is None or kinematics is None:
+            if shared is not None:
+                shared.pop(COMMIT_KEY, None)
+            return None
+        held = None if shared is None else shared.get(COMMIT_KEY)
+        commit = held if isinstance(held, ExploreCommit) and held.target == target else ExploreCommit(target)
+        phase = None if shared is None else shared.get(STATE_KEY)
+        dt = phase.dt_s if isinstance(phase, PhaseState) else 0.0
+        point = fix.x, fix.z
+        travel = commit.travel + (0.0 if commit.point is None else math.dist(commit.point, point))
+        cruise = min(self.driving.cruise, self.driving.reverse_cruise, ZERO_PARALLAX_CAP)
+        tick = context.frame_index
+        dwell_complete = commit.direction != 0 and (
+            tick - commit.tick >= commit_dwell_ticks(cruise, dt) or travel >= kinematics.turn_radius / 2
+        )
+        command, direction = explore_drive(
+            contract, goal, self.driving, eps=eps, heading=heading, committed=commit.direction,
+            dwell_complete=dwell_complete, moving_hint=moving_direction(shared),
+        )
+        if shared is not None:
+            if direction == 0:
+                shared.pop(COMMIT_KEY, None)
+            elif direction == commit.direction:
+                shared[COMMIT_KEY] = replace(commit, travel=travel, point=point)
+            else:
+                shared[COMMIT_KEY] = ExploreCommit(target, direction, tick, point=point)
+        return command
+
+
+def _subgoal_for(shared: SharedMemory, target: str | None) -> SubgoalState | None:
+    held = shared.get(SUBGOAL_KEY)
+    if isinstance(held, SubgoalState):
+        if held.frontier_id == target:
+            return held
+        shared.pop(SUBGOAL_KEY)
+    return None
+
+
+def _exploration_goal(shared: SharedMemory, contract: SpatialContract, frontier: Frontier,
+                      eps: float) -> tuple[Goal, SubgoalState | None]:
+    held = _subgoal_for(shared, frontier.frontier_id)
+    if frontier.failed_attempts > 0:
+        opening = shared.get(APPROACH_KEY)
+        approach = opening if isinstance(opening, OpeningApproach) else None
+        approach, staged = stage_opening(contract, frontier, approach, eps)
+        shared[APPROACH_KEY] = approach
+        if staged is not None:
+            return staged, None
+    return _goal_with_hysteresis(contract, frontier, eps, held)
 
 
 def stage_opening(contract: SpatialContract, frontier: Frontier, approach: OpeningApproach | None, eps: float
@@ -115,39 +204,84 @@ def stage_opening(contract: SpatialContract, frontier: Frontier, approach: Openi
     return approach, (stage, opening.heading, "opening staging pose")
 
 
-def goal_for(contract: SpatialContract, frontier: Frontier,
-             eps: float) -> tuple[tuple[float, float], float | None, str]:
+def goal_for(contract: SpatialContract, frontier: Frontier, eps: float) -> Goal:
     """Where to drive next for ``frontier``, the heading to arrive at, and what the goal is.
 
     The frontier's point, facing its way, unless a known obstacle hides it.
     Then the next place on the route to the frontier's anchor, and from the
     anchor the way through nearest the point.
     """
+    return _goal_with_hysteresis(contract, frontier, eps, None)[0]
+
+
+def _goal_with_hysteresis(contract: SpatialContract, frontier: Frontier, eps: float,
+                          held: SubgoalState | None) -> tuple[Goal, SubgoalState | None]:
     fix, graph = contract.origin_fix, contract.graph
+    frontier_id = frontier.frontier_id
     view = (frontier.x, frontier.z), frontier.facing, "view"
     if fix is None or graph.current_place is None:
-        return view
+        return view, None
     z_score = NormalDist().inv_cdf(1.0 - eps)
     ahead = body_point(fix, frontier.x, frontier.z)
     distance = math.hypot(*ahead)
-    if not occluded(contract.envelope, ahead, z_score, slack=EDGE):
-        aim = math.atan2(ahead[1], ahead[0]) + fix.heading
-        align_within = RETRY_ALIGN_WITHIN if frontier.failed_attempts else ALIGN_WITHIN
-        if distance > align_within and abs(math.remainder(frontier.facing - aim, math.tau)) > 0.75:
-            return view[0], None, "approach"
-        return view
+    bearing = math.atan2(ahead[1], ahead[0])
+    hidden = occluded(contract.envelope, ahead, z_score, slack=EDGE)
+    if held is not None and held.kind in ("place", "gap") and (
+        hidden or lower_bound(contract.envelope, bearing, z_score) < distance - EDGE
+    ):
+        waypoint = _held_waypoint(contract, frontier, held, z_score)
+        if waypoint is not None:
+            return waypoint, held
+    if hidden:
+        return _occluded_goal(contract, frontier, ahead, z_score)
+    aim = bearing + fix.heading
+    align_within = RETRY_ALIGN_WITHIN if frontier.failed_attempts else ALIGN_WITHIN
+    if held is not None and held.kind == "view" and contract.kinematics is not None:
+        align_within += contract.kinematics.turn_radius
+    if distance > align_within and abs(math.remainder(frontier.facing - aim, math.tau)) > 0.75:
+        return (view[0], None, "approach"), None
+    return view, SubgoalState(frontier_id, "view")
+
+
+def _occluded_goal(contract: SpatialContract, frontier: Frontier, ahead: tuple[float, float],
+                   z_score: float) -> tuple[Goal, SubgoalState]:
+    distance, bearing = math.hypot(*ahead), math.atan2(ahead[1], ahead[0])
+    frontier_id = frontier.frontier_id
     # A short clear ray can end on the near side of a wall. Look for a
     # bearing that carries the body past it before committing to a detour.
     gap = open_bearing(contract.envelope, ahead, z_score, depth=max(GAP_DEPTH, distance), inset=2)
-    if gap is not None and abs(math.remainder(gap[0] - math.atan2(ahead[1], ahead[0]), math.tau)) < 0.7:
-        return _gap_goal(fix.x, fix.z, fix.heading, gap, distance)
-    waypoint = route_waypoint(contract, frontier.anchor, z_score)
-    if waypoint is not None:
-        return waypoint[0], None, waypoint[1]
-    gap = open_bearing(contract.envelope, ahead, z_score, depth=min(GAP_DEPTH, distance), inset=1)
+    if gap is None or abs(math.remainder(gap[0] - bearing, math.tau)) >= 0.7:
+        waypoint = route_waypoint(contract, frontier.anchor, z_score)
+        if waypoint is not None:
+            return (waypoint[0], None, waypoint[1]), SubgoalState(frontier_id, "place", place_id=waypoint[1])
+        gap = open_bearing(contract.envelope, ahead, z_score, depth=min(GAP_DEPTH, distance), inset=1)
     if gap is None:
-        return view
-    return _gap_goal(fix.x, fix.z, fix.heading, gap, distance)
+        return ((frontier.x, frontier.z), frontier.facing, "view"), SubgoalState(frontier_id, "view")
+    fix = contract.origin_fix
+    assert fix is not None
+    point, heading, via = _gap_goal(fix.x, fix.z, fix.heading, gap, distance)
+    return (point, heading, via), SubgoalState(frontier_id, "gap", point=point, heading=heading)
+
+
+def _held_waypoint(contract: SpatialContract, frontier: Frontier, held: SubgoalState, z_score: float) -> Goal | None:
+    fix, graph = contract.origin_fix, contract.graph
+    if fix is None or graph.current_place is None:
+        return None
+    point, heading, via = held.point, held.heading, "gap"
+    if held.kind == "place":
+        path = route(graph, graph.current_place, frontier.anchor) or []
+        if held.place_id not in path[1:]:
+            return None
+        place = next((node for node in graph.places if node.place_id == held.place_id), None)
+        if place is None:
+            return None
+        point, heading, via = (place.x, place.z), None, place.place_id
+    if point is None:
+        return None
+    body = body_point(fix, *point)
+    if math.hypot(*body) <= WAYPOINT_REACHED or occluded(contract.envelope, body, z_score, slack=EDGE):
+        return None
+    return point, heading, via
 
 
 def _gap_goal(x: float, z: float, body_heading: float, gap: tuple[float, float],

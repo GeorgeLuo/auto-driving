@@ -610,6 +610,59 @@ class DockDrive:
     direction: int
 
 
+def committed_arc(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
+                  radius: float, driving: Driving, clearance: PolarClearance | None,
+                  committed: int, dwell_complete: bool, moving_hint: int = 0) -> tuple[Arc | None, int]:
+    """Hold an exploration leg while clear, then compare the two directions after dwell."""
+    kwargs = dict(
+        radius=radius, min_travel=MIN_TRAVEL, reverse_weight=driving.reverse_weight,
+        clearance=clearance, position_tolerance=driving.position_tolerance,
+        heading_tolerance=driving.heading_tolerance,
+    )
+    held = [arc for arc in candidates if arc.direction == committed and arc.travel >= MIN_TRAVEL]
+    if not held:
+        arc = best_arc(candidates, point, heading, moving=committed or moving_hint, cusp=driving.cusp, **kwargs)
+        return arc, (0 if arc is None else arc.direction)
+    if dwell_complete:
+        opposite = [arc for arc in candidates if arc.direction == -committed and arc.travel >= MIN_TRAVEL]
+        if opposite:
+            opposite_cost, opposite_arc = _choose_arc(opposite, point, heading, cusp=driving.cusp, **kwargs)
+            band = 2 * driving.cusp
+            # A leg whose plan immediately doubles back pays the full release band.
+            held_cost, _ = _choose_arc(held, point, heading, cusp=band, **kwargs)
+            if opposite_cost + band < held_cost:
+                return opposite_arc, -committed
+    return best_arc(held, point, heading, moving=committed, cusp=driving.cusp, **kwargs), committed
+
+
+def explore_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
+                  heading: float | None, committed: int, dwell_complete: bool,
+                  moving_hint: int) -> tuple[ProposedVehicleCommand | None, int]:
+    """Drive the chosen exploration leg at the usual travel throttle."""
+    fix, kinematics = contract.origin_fix, contract.kinematics
+    if fix is None or kinematics is None:
+        return None, 0
+    point = body_point(fix, *goal)
+    facing = None if heading is None else math.remainder(heading - fix.heading, math.tau)
+    radius = kinematics.turn_radius
+    z_score = NormalDist().inv_cdf(1.0 - eps)
+    sampled = arcs(kinematics, contract.envelope, horizon=driving.horizon, count=driving.count,
+                   z_score=z_score, reverse=True, margin=MARGIN)
+    arc, direction = committed_arc(
+        sampled, point, facing, radius=radius, driving=driving,
+        clearance=PolarClearance.from_envelope(contract.envelope, z_score, MARGIN),
+        committed=committed, dwell_complete=dwell_complete, moving_hint=moving_hint,
+    )
+    if arc is None:
+        return None, 0
+    remaining = to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight)
+    cruise = driving.cruise if arc.direction > 0 else driving.reverse_cruise
+    throttle = min(cruise, max(driving.min_throttle, cruise * remaining / driving.slow_within))
+    if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
+        throttle = min(throttle, ZERO_PARALLAX_CAP)
+    return command(arc, kinematics, throttle), direction
+
+
 def committed_dock_arc(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
                        radius: float, driving: Driving, clearance: PolarClearance | None,
                        committed: int, dwell_complete: bool, moving_hint: int = 0) -> tuple[Arc | None, int]:

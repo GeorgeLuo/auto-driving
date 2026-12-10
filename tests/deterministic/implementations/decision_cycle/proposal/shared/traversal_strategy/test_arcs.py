@@ -5,7 +5,7 @@ from itertools import product
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import EpistemicNeed
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
-    Arc, Driving, best_arc, clear_travel, drive_toward, dubins, path_to_point, path_to_pose, pose_on_arc,
+    Arc, Driving, best_arc, clear_travel, committed_arc, drive_toward, dubins, path_to_point, path_to_pose, pose_on_arc,
     steering_curvature, steering_for_curvature, sweep_command, to_go,
 )
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, envelope
@@ -26,6 +26,17 @@ def integrate(start, word, segments, radius):
 
 
 class ArcTests(unittest.TestCase):
+    def test_explore_commit_releases_an_immediate_cusp_but_holds_a_continuing_leg(self):
+        forward = Arc(0.0, 1, 0.5, (0.5, 0.0, 0.0))
+        reverse = Arc(0.0, -1, 0.5, (-0.5, 0.0, 0.0))
+        arcs = [forward, reverse]
+        options = dict(radius=0.5, driving=Driving(), clearance=None, committed=-1)
+        self.assertEqual(committed_arc(arcs, (0.5, 0.0), None, dwell_complete=False, **options), (reverse, -1))
+        self.assertEqual(committed_arc(arcs, (0.5, 0.0), None, dwell_complete=True, **options), (forward, 1))
+        # Both can stop within tolerance. The extra reverse cost is inside the release band.
+        self.assertEqual(committed_arc(arcs, (0.01, 0.0), None, dwell_complete=True, **options), (reverse, -1))
+        self.assertEqual(committed_arc([forward], (0.5, 0.0), None, dwell_complete=False, **options), (forward, 1))
+
     def test_both_sweep_directions_turn_camera_toward_the_goal_or_observed_flank(self):
         for direction, side in product((1, -1), (1, -1)):
             bearing = 0.0 if direction == 1 else math.pi

@@ -1,9 +1,10 @@
 from dataclasses import replace
 import math
 import unittest
+from unittest.mock import patch
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import PlaceGraph
-from implementations.decision_cycle.proposal.plugins.homing.plugin import HOME_KEY, HomeHold, Homing, home_goal
+from implementations.decision_cycle.proposal.plugins.homing.plugin import HOME_KEY, HomeHold, Homing, _home_waypoint, home_goal
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import (
     contract, context, envelope, fix, mission, place, portal,
 )
@@ -65,25 +66,49 @@ class HomingTests(unittest.TestCase):
         candidate = plugin.propose(context({}, 1, contract(graph=graph, envelope=env, origin_fix=replace(fix(0.5, 0.5), source="graph")), active=active))
         self.assertIn("place-1", candidate.reason)
 
-    def test_home_keeps_a_clear_waypoint_when_a_farther_one_opens(self):
-        shared = {}
-        plugin = Homing()
-        active = mission("home", "homing", target=None)
+    def test_home_uses_default_selection_until_route_would_move_backwards(self):
         blocked = _home_route(blocked_bearings=(math.pi, -math.pi / 2))
-        plugin.propose(context(shared, 1, blocked, active=active))
-        self.assertEqual(shared[HOME_KEY].place_id, "first")
         clear = _home_route()
-        self.assertEqual(home_goal(clear, active.eps, HomeHold())[0][1], "second")
-        plugin.propose(context(shared, 2, clear, active=active))
-        self.assertEqual(shared[HOME_KEY].place_id, "first")
-
-    def test_home_remembers_reached_waypoints_as_the_pose_moves_away(self):
-        _, reached = home_goal(_home_route(pose=fix(0, 0.51)), 0.02, HomeHold("first"))
-        self.assertEqual(reached.reached, frozenset({"first"}))
-        blocked = _home_route(blocked_bearings=(math.pi, -math.pi / 2))
-        _, next_hold = home_goal(blocked, 0.02, reached)
+        _, first = home_goal(blocked, 0.02, HomeHold())
+        self.assertEqual(first.place_id, "first")
+        _, next_hold = home_goal(clear, 0.02, first)
         self.assertEqual(next_hold.place_id, "second")
-        self.assertEqual(home_goal(blocked, 0.02, HomeHold())[0][1], "first")
+        self.assertFalse(next_hold.advancing)
+
+    def test_home_advances_on_reached_command_only_and_releases_blocked_suffix(self):
+        seam = _home_route(pose=fix(0, 0.51))
+        raw = ((0, 0), "start")
+        module = "implementations.decision_cycle.proposal.plugins.homing.plugin"
+        with patch(module + ".route_waypoint", return_value=raw):
+            chosen, hold = _home_waypoint(seam, "origin", 2.0, HomeHold("first"))
+            self.assertEqual(chosen[1], "second")
+            self.assertTrue(hold.advancing)
+            chosen, held = _home_waypoint(seam, "origin", 2.0, hold)
+            self.assertEqual(chosen[1], "second")
+            self.assertEqual(held, hold)
+            with patch(module + ".lower_bound", return_value=0.0):
+                chosen, released = _home_waypoint(seam, "origin", 2.0, HomeHold("first"))
+            self.assertEqual(chosen, raw)
+            self.assertFalse(released.advancing)
+
+    def test_home_advances_past_reached_waypoint_into_unseen_clearance(self):
+        graph = PlaceGraph(
+            places=(place("start", 0), place("earlier", 0.4), place("reached", 0, 0.2),
+                    place("next", -0.5), place("origin", -1)),
+            portals=(portal("start", "earlier"), portal("earlier", "reached"),
+                     portal("reached", "next"), portal("next", "origin")),
+            current_place="start",
+        )
+        view = envelope()
+        hidden = tuple(abs(math.remainder(b - math.pi, math.tau)) < math.pi / 3 for b in view.bearings)
+        view = replace(view, tau=tuple(0.16 if h else d for h, d in zip(hidden, view.tau, strict=True)),
+                       provenance=tuple("abstain" if h else p for h, p in zip(hidden, view.provenance, strict=True)))
+        seam = contract(graph=graph, envelope=view, origin_fix=fix(0, 0.2))
+        raw, _ = home_goal(seam, 0.02, HomeHold())
+        advanced, held = home_goal(seam, 0.02, HomeHold("reached"))
+        self.assertEqual(raw[1], "earlier")
+        self.assertEqual(advanced[1], "next")
+        self.assertTrue(held.advancing)
 
     def test_home_releases_a_waypoint_on_occlusion_off_route_or_direct_clearance(self):
         cases = (
@@ -97,7 +122,7 @@ class HomingTests(unittest.TestCase):
                 self.assertEqual(held.place_id, new_id)
 
     def test_home_hold_is_cleared_on_phase_exit(self):
-        shared = {HOME_KEY: HomeHold("first", frozenset({"second"}))}
+        shared = {HOME_KEY: HomeHold("first", True)}
         active = mission("stop", "homing", target=None)
         Homing().propose(context(shared, 1, contract(), active=active))
         self.assertNotIn(HOME_KEY, shared)

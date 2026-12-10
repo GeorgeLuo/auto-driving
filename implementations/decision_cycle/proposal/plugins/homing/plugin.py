@@ -20,6 +20,8 @@ from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import P
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     Driving,
+    MARGIN,
+    MIN_TRAVEL,
     body_point,
     commit_dwell_ticks,
     dock_body_goal,
@@ -60,7 +62,7 @@ class DockCommit:
 @dataclass(frozen=True)
 class HomeHold:
     place_id: str | None = None
-    reached: frozenset[str] = frozenset()
+    advancing: bool = False
 
 
 class Homing:
@@ -206,7 +208,7 @@ def home_goal(
     graph, fix = contract.graph, contract.origin_fix
     origin = next((place for place in graph.places if place.is_origin), None)
     if origin is None or fix is None or graph.current_place is None:
-        return ((0.0, 0.0), "origin"), HomeHold(reached=hold.reached)
+        return ((0.0, 0.0), "origin"), HomeHold()
     z_score = NormalDist().inv_cdf(1.0 - eps)
     target = body_point(fix, origin.x, origin.z)
     direct_clear = lower_bound(contract.envelope, math.atan2(target[1], target[0]), z_score) >= math.hypot(*target) - 0.03
@@ -223,9 +225,9 @@ def home_goal(
                     heading = fix.heading + bearing
                     reach = min(travel - 0.12, max(0.35, math.hypot(*point)))
                     goal = (fix.x + reach * math.cos(heading), fix.z + reach * math.sin(heading))
-                    return (goal, "portal opening"), hold
+                    return (goal, "portal opening"), HomeHold()
             return waypoint, hold
-    return ((origin.x, origin.z), origin.place_id), HomeHold(reached=hold.reached)
+    return ((origin.x, origin.z), origin.place_id), HomeHold()
 
 
 def _home_waypoint(
@@ -235,16 +237,35 @@ def _home_waypoint(
     assert fix is not None and graph.current_place is not None
     path = route(graph, graph.current_place, origin_id) or []
     places = {place.place_id: (place.x, place.z) for place in graph.places}
-    reached = hold.reached.union(
-        place_id for place_id in path[1:-1]
-        if math.hypot(*body_point(fix, *places[place_id])) <= WAYPOINT_REACHED
-    )
+    raw = route_waypoint(contract, origin_id, z_score)
     held_id = hold.place_id
-    if held_id is not None and held_id in path[1:] and held_id not in reached:
-        held_point = places[held_id]
-        if not occluded(contract.envelope, body_point(fix, *held_point), z_score, slack=0.03):
-            return (held_point, held_id), HomeHold(held_id, reached)
-    waypoint = route_waypoint(contract, origin_id, z_score, exclude=reached)
-    if waypoint is None and reached:
-        waypoint = route_waypoint(contract, origin_id, z_score)
-    return waypoint, HomeHold(None if waypoint is None else waypoint[1], reached)
+    if held_id not in path[1:] or held_id not in places:
+        return raw, HomeHold(None if raw is None else raw[1])
+
+    held_point = places[held_id]
+    held_body = body_point(fix, *held_point)
+    held_index = path.index(held_id)
+    if math.hypot(*held_body) > WAYPOINT_REACHED:
+        if (hold.advancing
+                and lower_bound(contract.envelope, math.atan2(held_body[1], held_body[0]), z_score)
+                >= MIN_TRAVEL + MARGIN
+                and not occluded(contract.envelope, held_body, z_score, slack=0.03)):
+            return (held_point, held_id), hold
+        return raw, HomeHold(None if raw is None else raw[1])
+
+    # Only a waypoint actually commanded and reached can establish progress.
+    # A raw pick earlier on the same route would send the vehicle backwards.
+    backwards = raw is not None and raw[1] in path and path.index(raw[1]) < held_index
+    if hold.advancing or backwards:
+        for place_id in path[held_index + 1:]:
+            point = places[place_id]
+            body = body_point(fix, *point)
+            distance = math.hypot(*body)
+            if distance <= WAYPOINT_REACHED:
+                continue
+            if (lower_bound(contract.envelope, math.atan2(body[1], body[0]), z_score) >= MIN_TRAVEL + MARGIN
+                    and not occluded(contract.envelope, body, z_score, slack=0.03)):
+                return (point, place_id), HomeHold(place_id, True)
+            # An obstructed next portal must use the ordinary route/recovery path.
+            break
+    return raw, HomeHold(None if raw is None else raw[1])

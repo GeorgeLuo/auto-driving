@@ -78,16 +78,8 @@ class GuardView:
     e0x: float | None
     e0z: float | None
     e0h: float | None
-    cx: float | None = None
-    cz: float | None = None
-    ch: float | None = None
-    d_c: float | None = None
-    abs_h_c: float | None = None
-    b_pos_c: float | None = None
-    pass_c: bool = False
-    basis: str | None = None
 
-    def as_trace(self) -> dict[str, float | int | bool | str | None]:
+    def as_trace(self) -> dict[str, float | int | bool | None]:
         return {
             "d": self.d, "abs_h": self.abs_h, "B_pos": self.b_pos, "B_hdg": self.b_hdg,
             "delta_pos": self.delta_pos, "delta_hdg": self.delta_hdg, "L": self.length,
@@ -95,9 +87,6 @@ class GuardView:
             "stopped": self.stopped, "gx": self.gx, "gz": self.gz, "gh": self.gh,
             "rx": self.rx, "rz": self.rz, "rh": self.rh, "ex": self.ex, "ez": self.ez,
             "eh": self.eh, "e0x": self.e0x, "e0z": self.e0z, "e0h": self.e0h,
-            "cx": self.cx, "cz": self.cz, "ch": self.ch, "d_c": self.d_c,
-            "abs_h_c": self.abs_h_c, "B_pos_c": self.b_pos_c, "pass_c": self.pass_c,
-            "basis": self.basis,
         }
 
 
@@ -159,17 +148,6 @@ def consider(anchor: GraphAnchor, graph: Pose2, envelope: Pose2 | None, slip: fl
     distance = math.hypot(graph.x, graph.z)
     abs_heading = abs(math.remainder(graph.h, math.tau))
     e0 = anchor.envelope0
-    cx = cz = ch = d_c = abs_h_c = b_pos_c = None
-    pass_c = False
-    if envelope is not None and e0 is not None:
-        cx = anchor.ray.x + (envelope.x - e0.x)
-        cz = anchor.ray.z + (envelope.z - e0.z)
-        ch = anchor.ray.h + math.remainder(envelope.h - e0.h, math.tau)
-        d_c, abs_h_c = math.hypot(cx, cz), abs(math.remainder(ch, math.tau))
-        # The carried pose absorbs the translation residual. The heading bound
-        # still accounts for the frame offset, including its translation lever.
-        b_pos_c = b_pos - delta_pos
-        pass_c = headroom_ok(d_c, abs_h_c, b_pos_c, b_hdg)
     return GuardView(
         d=distance, abs_h=abs_heading, b_pos=b_pos, b_hdg=b_hdg, delta_pos=delta_pos, delta_hdg=delta_hdg,
         length=anchor.length, turn=anchor.turn, k=anchor.k, slip=slip,
@@ -178,5 +156,4 @@ def consider(anchor: GraphAnchor, graph: Pose2, envelope: Pose2 | None, slip: fl
         ex=None if envelope is None else envelope.x, ez=None if envelope is None else envelope.z,
         eh=None if envelope is None else envelope.h,
         e0x=None if e0 is None else e0.x, e0z=None if e0 is None else e0.z, e0h=None if e0 is None else e0.h,
-        cx=cx, cz=cz, ch=ch, d_c=d_c, abs_h_c=abs_h_c, b_pos_c=b_pos_c, pass_c=pass_c,
     )

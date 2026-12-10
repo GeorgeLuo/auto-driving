@@ -52,7 +52,6 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_gua
     RAY_POSITION_GATE,
     GraphAnchor,
     Pose2,
-    accumulate_graph,
     consider,
     graph_bound,
     headroom_ok,
@@ -138,63 +137,8 @@ class GraphStopTests(unittest.TestCase):
         self.assertIsNotNone(stopped.guard_view)
         self.assertTrue(stopped.guard_view.stopped)
         self.assertTrue(stopped.guard_view.guard_pass)
-        self.assertEqual(stopped.guard_view.basis, "graph")
         self.assertAlmostEqual(stopped.guard_view.length, 0.35)
         self.assertLessEqual(stopped.guard_view.d + stopped.guard_view.b_pos, GRADE_POSITION)
-
-    def test_ray_carried_pose_can_stop_when_the_graph_pose_refuses(self):
-        self.shared[STATE_KEY] = PhaseState(phase="dock")
-        ray = fix(0.1604, -0.0336, -0.2437)
-        envelope = replace(fix(0.1416, -0.132, -0.209), source="graph")
-        self.decide(1, contract(origin_fix=ray, envelope_pose=envelope, timestamp_ms=1000))
-        graph = replace(fix(0.1087, -0.1251, -0.206), source="graph")
-        stopped = self.decide(2, contract(origin_fix=graph, envelope_pose=graph, timestamp_ms=2000))
-        self.assertEqual(stopped.phase, "stop")
-        view = stopped.guard_view
-        self.assertFalse(view.guard_pass)
-        self.assertTrue(view.pass_c)
-        self.assertEqual(view.basis, "carried")
-        self.assertEqual(view.as_trace()["basis"], "carried")
-        self.assertAlmostEqual(view.cx, 0.1275)
-        self.assertAlmostEqual(view.cz, -0.0267)
-        self.assertAlmostEqual(view.ch, -0.2407)
-        self.assertAlmostEqual(view.b_pos_c, view.b_pos - view.delta_pos)
-
-    def test_graph_can_stop_when_the_carried_pose_is_outside_the_box(self):
-        self.shared[STATE_KEY] = PhaseState(phase="dock")
-        envelope = replace(fix(0.24), source="graph")
-        self.decide(1, contract(origin_fix=fix(0.30), envelope_pose=envelope, timestamp_ms=1000))
-        graph = replace(fix(0.10), source="graph")
-        stopped = self.decide(2, contract(origin_fix=graph, envelope_pose=graph, timestamp_ms=2000))
-        self.assertEqual(stopped.phase, "stop")
-        self.assertEqual(stopped.guard_view.basis, "graph")
-        self.assertGreater(stopped.guard_view.d_c, self.plugin.config.dock_position)
-
-    def test_missing_envelope_leaves_only_the_graph_basis(self):
-        for present_at_start, present_at_stop in ((False, True), (True, False)):
-            with self.subTest(anchor=present_at_start, current=present_at_stop):
-                self.shared[STATE_KEY] = PhaseState(phase="dock")
-                ray = fix(0.17)
-                graph = replace(fix(0.05), source="graph")
-                self.decide(1, contract(origin_fix=ray, envelope_pose=ray if present_at_start else None))
-                stopped = self.decide(2, contract(origin_fix=graph, envelope_pose=graph if present_at_stop else None))
-                self.assertEqual(stopped.phase, "stop")
-                view = stopped.guard_view.as_trace()
-                self.assertEqual(view["basis"], "graph")
-                self.assertFalse(view["pass_c"])
-                for field in ("cx", "cz", "ch", "d_c", "abs_h_c", "B_pos_c"):
-                    self.assertIsNone(view[field])
-
-    def test_co_biased_graph_and_envelope_give_the_same_headroom_decision(self):
-        ray = Pose2(-0.10, 0.0, 0.0)
-        anchor = GraphAnchor(ray=ray, envelope0=ray, k=10, length=0.8, turn=0.6, previous=ray)
-        graph = Pose2(ray.x + 0.214, 0.0, ray.h + 0.212)
-        view = consider(accumulate_graph(anchor, graph), graph, graph, 0.0)
-        self.assertAlmostEqual(view.d, view.d_c)
-        self.assertAlmostEqual(view.abs_h, view.abs_h_c)
-        self.assertAlmostEqual(view.b_pos, view.b_pos_c)
-        self.assertFalse(view.guard_pass)
-        self.assertEqual(view.guard_pass, view.pass_c)
 
     def test_graph_pose_that_disagrees_with_the_envelope_does_not_stop(self):
         self.shared[STATE_KEY] = PhaseState(phase="dock")

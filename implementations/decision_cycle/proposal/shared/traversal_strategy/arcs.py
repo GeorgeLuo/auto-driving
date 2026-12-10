@@ -914,8 +914,8 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
     if arc is None:
         return DockDrive(None, 0)
     remaining = to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight)
-    cruise = driving.cruise if arc.direction > 0 else driving.reverse_cruise
-    throttle = dock_throttle(cruise, driving.slow_within, remaining, reaction)
+    throttle = dock_throttle(driving.cruise if arc.direction > 0 else driving.reverse_cruise,
+                             driving.slow_within, remaining, reaction)
     if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
         throttle = min(throttle, ZERO_PARALLAX_CAP)
     return DockDrive(command(arc, kinematics, throttle), direction)

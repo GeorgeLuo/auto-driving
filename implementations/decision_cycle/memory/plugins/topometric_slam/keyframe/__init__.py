@@ -32,6 +32,13 @@ from .registration import Contour, register
 VIEW_RANGE = 3.0
 GRID_SIZE, GRID_RESOLUTION = 12.0, 0.025
 CAPTURE_RADIUS = 1.0
+# A fresh origin fix stops the vehicle once it reads inside the dock box (MissionConfig.dock_position, dock_heading).
+# Two sigma of the fit's weakest direction must keep that stop inside the slack return (evaluation.SLACK): in tau and
+# in radians, 2 / sqrt(information) <= return - box. Position binds: (2 / (0.68 - 0.15)) ** 2 = 14.2.
+# The general gate (registration.MIN_INFORMATION) is the strict return's: 2 / sqrt(100) + 0.15 = 0.35 ~ 0.34.
+DOCK_BOX, SLACK_RETURN = (0.15, 0.35), (0.68, 1.0)
+ORIGIN_MIN_INFORMATION = max((2 / (limit - box)) ** 2 for limit, box in zip(SLACK_RETURN, DOCK_BOX))
+ORIGIN_FIX_CARRY = 2  # decisions odometry carries an origin registration: the planner's FIX_MAX_AGE
 MIN_KEYFRAME_TRAVEL, MIN_KEYFRAME_TURN, MIN_OVERLAP = 0.15, math.radians(25), 0.45
 # Motion that archives another scan or invalidates the cached place graph.
 ACQUIRE_TRAVEL = MIN_KEYFRAME_TRAVEL / 2
@@ -58,6 +65,7 @@ class TopometricState:
     history: MapHistory
     evidence: BearingEvidence | None = None
     last_registration: int | None = None
+    origin_registration: tuple[Pose, OriginFix] | None = None  # graph pose and fix of the last origin registration
     height: float | None = None
     optics: Optics | None = None
     prior_scale: float = 1.0
@@ -107,8 +115,8 @@ class KeyframeTopometricSlam:
         state, columns, scan, overlap = self._observe_tick(
             state, inputs, calibration=calibration, contacts=contacts, clearance=clearance,
         )
-        fix, latest = self._origin_fix(state, scan, inputs.frame_index)
-        state = replace(state, last_registration=latest)
+        fix, latest, registration = self._origin_fix(state, scan, inputs.frame_index)
+        state = replace(state, last_registration=latest, origin_registration=registration)
         reuse_graph = self._reusable_graph(state, inputs)
         if reuse_graph is not None:
             graph = reuse_graph
@@ -264,11 +272,12 @@ class KeyframeTopometricSlam:
     @staticmethod
     def _origin_fix(
         state: TopometricState, scan: Scan, tick: int,
-    ) -> tuple[OriginFix, int | None]:
+    ) -> tuple[OriginFix, int | None, tuple[Pose, OriginFix] | None]:
         pose, covariance, height = state.pose, state.covariance, state.height
         optics = state.optics
         if math.hypot(pose.x, pose.z) > CAPTURE_RADIUS:
-            return OriginFix(pose.x, pose.z, pose.heading, _covariance(covariance), "graph", 0, True), state.last_registration
+            return (OriginFix(pose.x, pose.z, pose.heading, _covariance(covariance), "graph", 0, True),
+                    state.last_registration, state.origin_registration)
         origin = state.places[0]
         estimation = contour(scan, height, optics, far=VIEW_RANGE)
         # A newly collected scan cannot independently corroborate its own pose. Places that were anchored
@@ -279,8 +288,11 @@ class KeyframeTopometricSlam:
         )[:2]
         for place in (origin, *nearby):
             local = pose.relative_to(place.pose)
-            reference = _reference(place, local, height, optics, before_tick=tick)
-            fit = None if reference is None else register(estimation, reference, local)
+            # The origin is what the vehicle saw at the start, not what it archived there on a later visit.
+            reference = (_first_reference(place, height, optics, before_tick=tick) if place is origin
+                         else _reference(place, local, height, optics, before_tick=tick))
+            fit = None if reference is None else register(estimation, reference, local,
+                                                          min_information=ORIGIN_MIN_INFORMATION)
             if fit is not None and fit.valid:
                 fixed = place.pose.compose(fit.pose)
                 covariance = np.asarray(fit.covariance)
@@ -288,11 +300,17 @@ class KeyframeTopometricSlam:
                     rotate = np.eye(3)
                     rotate[:2, :2] = rotation(place.pose.heading)
                     covariance = np.asarray(place.covariance).reshape(3, 3) + rotate @ covariance @ rotate.T
-                return OriginFix(fixed.x, fixed.z, fixed.heading, _covariance(covariance),
-                                 "ray_registration", 0, True), tick
+                fix = OriginFix(fixed.x, fixed.z, fixed.heading, _covariance(covariance), "ray_registration", 0, True)
+                return fix, tick, (pose, fix)
         age = tick if state.last_registration is None else tick - state.last_registration
-        return OriginFix(pose.x, pose.z, pose.heading, _covariance(covariance), "graph",
-                         max(1, age), True), state.last_registration
+        if state.origin_registration is not None and age <= ORIGIN_FIX_CARRY:
+            # Odometry since the registration, applied to the registered pose.
+            then, fix = state.origin_registration
+            carried = Pose(fix.x, fix.z, fix.heading).compose(pose.relative_to(then))
+            return (OriginFix(carried.x, carried.z, carried.heading, fix.covariance, "ray_registration", age, True),
+                    state.last_registration, state.origin_registration)
+        return (OriginFix(pose.x, pose.z, pose.heading, _covariance(covariance), "graph", max(1, age), True),
+                state.last_registration, state.origin_registration)
 
     def _record(
         self, state: TopometricState, pose: Pose, covariance: np.ndarray, scan: Scan, overlap: float, *,
@@ -485,6 +503,17 @@ def _reference(
     nearest = sorted(scans, key=lambda scan: math.hypot(scan.pose.x - pose.x, scan.pose.z - pose.z)
                      + 0.5 * abs(math.remainder(scan.pose.heading - pose.heading, math.tau)))
     for scan in nearest[:3]:
+        rays = contour(scan, height, optics, far=VIEW_RANGE)
+        if len(rays.points) >= 6 and rays.connected.sum() >= 2:
+            return rays
+    return None
+
+
+def _first_reference(place: Keyframe, height: float | None, optics: Optics | None, *, before_tick: int) -> Contour | None:
+    """The earliest of a place's scans that makes a usable registration target."""
+    if height is None:
+        return None
+    for scan in sorted((scan for scan in place.scans if scan.rays and scan.tick < before_tick), key=lambda s: s.tick):
         rays = contour(scan, height, optics, far=VIEW_RANGE)
         if len(rays.points) >= 6 and rays.connected.sum() >= 2:
             return rays

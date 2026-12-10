@@ -10,7 +10,9 @@ from dataclasses import replace
 import inspect
 import unittest
 
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import CAPTURE_RADIUS
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import (
+    CAPTURE_RADIUS, DOCK_BOX, ORIGIN_FIX_CARRY, SLACK_RETURN,
+)
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import (
     ODOMETRY_HEADING_DRIFT,
     ODOMETRY_HEADING_FLOOR,
@@ -22,7 +24,7 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.regi
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
 from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing
-from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     MIN_TRAVEL,
@@ -54,8 +56,8 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_gua
     graph_bound,
     headroom_ok,
 )
-from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import DOCK_RADIUS
-from scripts.spatial_benchmark.evaluation import CRITERIA
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import DOCK_RADIUS, FIX_MAX_AGE
+from scripts.spatial_benchmark.evaluation import CRITERIA, SLACK
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, fix, mission
 
 
@@ -85,6 +87,13 @@ class ConstantLockTests(unittest.TestCase):
         self.assertIn("translation ** 2", source)
         self.assertIn("angle ** 2", source)
         self.assertNotIn("ODOM_BOUND_SCALE", source)
+
+    def test_origin_fix_constants_match_the_dock_box_the_slack_return_and_the_fix_age(self):
+        config = MissionConfig()
+        self.assertEqual(DOCK_BOX, (config.dock_position, config.dock_heading))
+        self.assertEqual(SLACK_RETURN, (SLACK.position, SLACK.heading))
+        self.assertEqual(ORIGIN_FIX_CARRY, FIX_MAX_AGE)
+        self.assertEqual(config.fix_max_age, FIX_MAX_AGE)
 
     def test_low_motion_passes_and_excess_length_turn_or_residual_refuses(self):
         low_pos, low_hdg = graph_bound(delta_pos=0.0, delta_hdg=0.0, k=1, length=0.0, turn=0.0, slip=0.0)
@@ -150,6 +159,14 @@ class GraphStopTests(unittest.TestCase):
         stayed = self.decide(1, contract(origin_fix=boxed, envelope_pose=boxed))
         self.assertEqual(stayed.phase, "dock")
         self.assertIsNone(stayed.guard)
+
+    def test_a_carried_registration_stops_in_the_box_until_it_ages_out(self):
+        for age, source, expected in ((ORIGIN_FIX_CARRY, "ray_registration", "stop"),
+                                      (ORIGIN_FIX_CARRY + 1, "graph", "dock")):
+            with self.subTest(age=age):
+                self.shared = {STATE_KEY: PhaseState(phase="dock")}
+                carried = replace(fix(0.05), source=source, age=age)
+                self.assertEqual(self.decide(1, contract(origin_fix=carried, envelope_pose=carried)).phase, expected)
 
     def test_fresh_ray_outside_the_dock_radius_does_not_arm_the_guard(self):
         self.shared[STATE_KEY] = PhaseState(phase="dock")

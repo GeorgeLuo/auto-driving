@@ -9,7 +9,10 @@ import numpy as np
 
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam, _initial_state
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import (
+    DOCK_BOX, ORIGIN_FIX_CARRY, ORIGIN_MIN_INFORMATION, SLACK_RETURN, KeyframeTopometricSlam, _first_reference,
+    _initial_state, _reference,
+)
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import (
     Odometry, Pose, TrackBearings, bearings_from_tracks, integrate, rotation,
 )
@@ -17,7 +20,9 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.para
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
     CAPPED, RAY, Fusion, Keyframe, Scan, encode_columns, encode_floor, endpoints, floor_columns, project, project_incremental,
 )
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import Contour, Registration, register
+from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import (
+    MIN_INFORMATION, Contour, Registration, register,
+)
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Kinematics, Progress, RiskBudget
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FREE, UNKNOWN, FloorGrid, GridView
@@ -25,6 +30,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     MapHistory, MapPipeline, MapPose, RayMap,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.values import Calibration, Contacts
+from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import FIX_MAX_AGE, dock_fix
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import (
     BoundaryPrior, ColumnPrior, FeatureTrack, FeatureTracks, Optics,
 )
@@ -515,11 +521,101 @@ class KeyframeTests(unittest.TestCase):
         self.assertTrue(fix.valid)
         self.assertEqual((fix.source, fix.age), ("ray_registration", 0))
         np.testing.assert_allclose((fix.x, fix.z, fix.heading), (expected.x, expected.z, expected.heading), atol=0.008)
-        lost = replace(step, frame_index=3, timestamp_ms=200, boundary=None)
-        _, estimate = slam.update(state, lost, calibration=calib, contacts=contacts, clearance=None)
-        self.assertTrue(estimate.origin_fix.valid)
-        self.assertEqual(estimate.origin_fix.source, "graph")
-        self.assertEqual(estimate.origin_fix.age, 1)
+        # Odometry carries the registration for ORIGIN_FIX_CARRY decisions without one; docking may use it that
+        # long. Then the graph pose returns.
+        for frame in range(3, 4 + ORIGIN_FIX_CARRY):
+            lost = replace(step, frame_index=frame, timestamp_ms=100 * (frame - 1), boundary=None)
+            state, estimate = slam.update(state, lost, calibration=calib, contacts=contacts, clearance=None)
+            carried = estimate.origin_fix
+            self.assertTrue(carried.valid)
+            if frame - 2 <= ORIGIN_FIX_CARRY:
+                self.assertEqual((carried.source, carried.age), ("ray_registration", frame - 2))
+                np.testing.assert_allclose((carried.x, carried.z, carried.heading), (fix.x, fix.z, fix.heading),
+                                           atol=1e-9)
+                self.assertIs(dock_fix(carried, FIX_MAX_AGE), carried)
+            else:
+                self.assertEqual((carried.source, carried.age), ("graph", frame - 2))
+                self.assertIsNone(dock_fix(carried, FIX_MAX_AGE))
+
+    def test_origin_fix_carry_applies_odometry_to_the_registered_pose(self):
+        calib = Calibration(OPTICS, KINEMATICS, False, (), (), camera_height_tau=HEIGHT)
+        contacts = Contacts((), Progress(1, 0, 0, False), RiskBudget(0, 0, 0, 0, 0, 0), 0)
+        slam = KeyframeTopometricSlam(footprint_radius=0.1)
+        initial = UnderstandingInputs(1, 0, corner_prior(Pose()), None, None, None, None)
+        state, _ = slam.update(None, initial, calibration=calib, contacts=contacts, clearance=None)
+        step = replace(initial, frame_index=2, timestamp_ms=100, boundary=corner_prior(Pose(0.023, 0.009, 0.026)))
+        state, estimate = slam.update(state, step, calibration=calib, contacts=contacts, clearance=None)
+        fix = estimate.origin_fix
+        self.assertEqual((fix.source, fix.age), ("ray_registration", 0))
+        # Say the graph pose was 0.4 rad and 0.1 off when the fix registered.
+        then = Pose(0.1, -0.05, 0.4)
+        state = replace(state, pose=then, origin_registration=(then, fix))
+        # Turn while driving, with no view to register: the carried fix moves as odometry says, in its own frame.
+        turning = replace(step, frame_index=3, timestamp_ms=400, boundary=None,
+                          controls=(application(100, 0.5, -1),))
+        state, estimate = slam.update(state, turning, calibration=calib, contacts=contacts, clearance=None)
+        carried, now = estimate.origin_fix, state.pose
+        self.assertEqual((carried.source, carried.age), ("ray_registration", 1))
+        turn = now.heading - then.heading
+        moved = np.array((now.x - then.x, now.z - then.z))
+        self.assertGreater(abs(turn), 0.05)
+        self.assertGreater(np.linalg.norm(moved), 0.05)
+        expected = np.array((fix.x, fix.z)) + rotation(fix.heading - then.heading) @ moved
+        np.testing.assert_allclose((carried.x, carried.z), expected, atol=1e-9)
+        self.assertAlmostEqual(carried.heading, math.remainder(fix.heading + turn, math.tau), places=9)
+
+    def test_origin_registers_against_the_start_view_not_a_later_visit(self):
+        calib = Calibration(OPTICS, KINEMATICS, False, (), (), camera_height_tau=HEIGHT)
+        contacts = Contacts((), Progress(1, 0, 0, False), RiskBudget(0, 0, 0, 0, 0, 0), 0)
+        slam = KeyframeTopometricSlam(footprint_radius=0.1)
+        initial = UnderstandingInputs(1, 0, corner_prior(Pose()), None, None, None, None)
+        state, _ = slam.update(None, initial, calibration=calib, contacts=contacts, clearance=None)
+        origin = state.places[0]
+        start = origin.scans[0]
+        # A later visit archived the start view under a drifted pose. It is nearer to the vehicle than the start.
+        revisit = replace(start, tick=50, pose=Pose(0.03, 0.01, 0.03))
+        origin = replace(origin, scans=(revisit, start))
+        state = replace(state, places=(origin, *state.places[1:]))
+        expected = Pose(0.023, 0.009, 0.026)
+        nearest = _reference(origin, expected, HEIGHT, OPTICS, before_tick=60)
+        first = _first_reference(origin, HEIGHT, OPTICS, before_tick=60)
+        np.testing.assert_array_equal(first.points, _first_reference(replace(origin, scans=(start,)), HEIGHT, OPTICS,
+                                                                     before_tick=60).points)
+        self.assertFalse(np.allclose(nearest.points, first.points))
+        step = replace(initial, frame_index=60, timestamp_ms=100, boundary=corner_prior(expected))
+        _, estimate = slam.update(state, step, calibration=calib, contacts=contacts, clearance=None)
+        fix = estimate.origin_fix
+        self.assertEqual((fix.source, fix.age), ("ray_registration", 0))
+        np.testing.assert_allclose((fix.x, fix.z, fix.heading), (expected.x, expected.z, expected.heading), atol=0.008)
+
+    def test_origin_information_gate_keeps_a_two_sigma_stop_inside_the_slack_return(self):
+        # 2 sigma of the weakest direction plus the dock box stays inside the slack return, in tau and in radians.
+        for limit, box in zip(SLACK_RETURN, DOCK_BOX):
+            self.assertLessEqual(2 / math.sqrt(ORIGIN_MIN_INFORMATION) + box, limit + 1e-12)
+        self.assertAlmostEqual(2 / math.sqrt(ORIGIN_MIN_INFORMATION) + DOCK_BOX[0], SLACK_RETURN[0])
+        self.assertLess(ORIGIN_MIN_INFORMATION, MIN_INFORMATION)
+        # A corner seen as itself: the fit's information scales as 1 / sigma**2.
+        x = np.linspace(0, 0.8, 17)
+        points = np.vstack((np.column_stack((x, np.zeros_like(x))), np.column_stack((0.8 * np.ones(16), x[1:]))))
+        connected = np.ones(len(points) - 1, dtype=bool)
+
+        def fit(sigma, **gate):
+            contour = Contour(points, np.full(len(points), sigma), connected)
+            return register(contour, contour, Pose(), **gate)
+
+        unit = fit(0.01)
+        weakest = 1 / float(np.linalg.eigvalsh(unit.covariance)[-1])  # information of the weakest direction
+        bound = (SLACK_RETURN[0] - DOCK_BOX[0]) / 2  # largest one-sigma the slack return allows
+        for ratio, admitted in ((0.9, True), (1.1, False)):
+            # Scale sigma so the weakest direction's one sigma is ratio * bound.
+            sigma = 0.01 * ratio * bound * math.sqrt(weakest)
+            with self.subTest(ratio=ratio):
+                candidate = fit(sigma, min_information=ORIGIN_MIN_INFORMATION)
+                two_sigma = 2 * math.sqrt(float(np.linalg.eigvalsh(candidate.covariance)[-1]))
+                self.assertAlmostEqual(two_sigma, 2 * ratio * bound, places=6)
+                self.assertEqual(candidate.valid, admitted)
+                self.assertFalse(fit(sigma).valid)  # the general gate is the strict return's
+        self.assertTrue(unit.valid)
 
     def test_ray_envelope_carries_prior_uncertainty_and_abstains_at_range_cap(self):
         grid = FloorGrid(4, 4, 0.025)

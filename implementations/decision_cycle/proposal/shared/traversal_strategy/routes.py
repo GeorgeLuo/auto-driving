@@ -158,7 +158,9 @@ def route(graph: PlaceGraph, start: str, goal: str, *, beta_sigma: float = 1.0, 
     return None
 
 
-def route_waypoint(contract: SpatialContract, goal: str, z_score: float) -> tuple[tuple[float, float], str] | None:
+def route_waypoint(
+    contract: SpatialContract, goal: str, z_score: float, *, exclude: frozenset[str] = frozenset(),
+) -> tuple[tuple[float, float], str] | None:
     """Skip intermediate portals only when there is verified clearance to do so."""
     graph, fix = contract.graph, contract.origin_fix
     if fix is None or graph.current_place is None:
@@ -167,6 +169,8 @@ def route_waypoint(contract: SpatialContract, goal: str, z_score: float) -> tupl
     path = route(graph, graph.current_place, goal) or []
     upcoming = []
     for place_id in path[1:]:
+        if place_id in exclude:
+            continue
         place = places[place_id]
         point = body_point(fix, place.x, place.z)
         distance = math.hypot(*point)

@@ -19,6 +19,12 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(route_waypoint(contract(graph=graph, envelope=envelope(0.8)), "end", 0),
                          ((0.5, 0.25), "bend"))
         self.assertEqual(route_waypoint(contract(graph=graph), "end", 0), ((1.0, 0.0), "end"))
+        self.assertIsNone(route_waypoint(
+            contract(graph=graph), "end", 0, exclude=frozenset({"bend", "end"}),
+        ))
+        self.assertEqual(route_waypoint(
+            contract(graph=graph, envelope=envelope(0.8)), "end", 0, exclude=frozenset({"bend"}),
+        ), ((1.0, 0.0), "end"))
 
     def test_opening_uses_two_jambs_and_points_through_the_wall(self):
         wall = envelope(0.55)

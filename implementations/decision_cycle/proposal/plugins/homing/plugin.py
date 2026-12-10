@@ -124,8 +124,6 @@ class Homing:
         shared = context.shared_memory
         held = None if shared is None else shared.get(HOME_KEY)
         (goal, reason), hold = home_goal(contract, eps, held if isinstance(held, HomeHold) else HomeHold())
-        if shared is not None and track:
-            shared[HOME_KEY] = hold
         heading = None
         fix = contract.origin_fix
         if (fix is not None and fix.valid and fix.source == "graph" and goal == (0.0, 0.0)
@@ -133,6 +131,11 @@ class Homing:
             # Aim for the heading of the stored origin view to regain overlap.
             heading = 0.0
         command = drive_toward(contract, goal, self.driving, eps=eps, heading=heading, moving=moving_direction(shared))
+        if shared is not None and track:
+            if command is None:
+                shared.pop(HOME_KEY, None)
+            else:
+                shared[HOME_KEY] = hold
         return command, goal, reason
 
     def _dock(self, context: DecisionFrameContext, contract: SpatialContract,

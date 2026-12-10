@@ -121,6 +121,15 @@ class HomingTests(unittest.TestCase):
                 _, held = home_goal(seam, 0.02, HomeHold("first"))
                 self.assertEqual(held.place_id, new_id)
 
+    def test_home_does_not_record_an_uncommanded_waypoint(self):
+        shared = {HOME_KEY: HomeHold("first")}
+        active = mission("home", "homing", target=None)
+        module = "implementations.decision_cycle.proposal.plugins.homing.plugin"
+        with patch(module + ".drive_toward", return_value=None):
+            candidate = Homing().propose(context(shared, 1, _home_route(), active=active))
+        self.assertEqual(candidate.lifecycle, "inactive")
+        self.assertNotIn(HOME_KEY, shared)
+
     def test_home_hold_is_cleared_on_phase_exit(self):
         shared = {HOME_KEY: HomeHold("first", True)}
         active = mission("stop", "homing", target=None)

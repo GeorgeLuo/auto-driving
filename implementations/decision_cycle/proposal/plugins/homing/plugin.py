@@ -16,9 +16,10 @@ from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import OriginFix, SpatialContract
-from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
+    Capture,
     Driving,
     MARGIN,
     MIN_TRAVEL,
@@ -31,6 +32,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     moving_direction,
     occluded,
     open_bearing,
+    StopBox,
     sweep_command,
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import RAY_HEADING_GATE, RAY_POSITION_GATE
@@ -57,6 +59,8 @@ class DockCommit:
     ox: float | None = None
     oz: float | None = None
     oh: float | None = None
+    leg: Capture | None = None  # the terminal leg planned this tick: first-leg length and terminal pose
+    leg_from: float = 0.0  # ``travel`` when the setup leg in ``leg`` began
 
 
 @dataclass(frozen=True)
@@ -70,10 +74,13 @@ class Homing:
 
     def __init__(
         self, *, dock_cruise: float = 0.4, fix_max_age: int = FIX_MAX_AGE, dock_radius: float = DOCK_RADIUS,
+        dock_position: float = MissionConfig.dock_position, dock_heading: float = MissionConfig.dock_heading,
         **driving: float,
     ) -> None:
         self.fix_max_age = fix_max_age
         self.dock_radius = dock_radius
+        # The mission's stop box and dock exit radius (phases._in_stop_box, phases._dock_tick).
+        self.stop_box = StopBox(position=dock_position, heading=dock_heading, limit=dock_radius + dock_position)
         self.driving = Driving(**driving)  # pyright: ignore[reportArgumentType]
         self.docking = Driving(  # pyright: ignore[reportArgumentType]
             **{"position_tolerance": 0.14, "min_throttle": 0.15, **driving,
@@ -154,10 +161,12 @@ class Homing:
         driven = dock_drive(
             contract, goal, self.docking, eps=0.0 if mission is None else mission.eps, heading=heading,
             committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction,
-            moving_hint=moving_direction(shared),
+            moving_hint=moving_direction(shared), box=self.stop_box,
+            held=commit.leg, progress=travel - commit.leg_from,
         )
         if shared is not None:
-            _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose)
+            _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose,
+                          leg=driven.leg)
         return driven.command
 
 
@@ -197,11 +206,16 @@ def _advanced_travel(commit: DockCommit, pose: OriginFix) -> float:
     return commit.travel + math.hypot(pose.x - commit.x, pose.z - commit.z)
 
 
-def _store_commit(shared, commit: DockCommit, direction: int, travel: float, *, tick: int, pose: OriginFix) -> None:
+def _store_commit(shared, commit: DockCommit, direction: int, travel: float, *, tick: int, pose: OriginFix,
+                  leg: Capture | None = None) -> None:
     if direction != commit.direction:
-        shared[DOCK_KEY] = DockCommit(direction=direction, tick=tick, x=pose.x, z=pose.z)
-    else:
-        shared[DOCK_KEY] = replace(commit, travel=travel, x=pose.x, z=pose.z)
+        shared[DOCK_KEY] = DockCommit(direction=direction, tick=tick, x=pose.x, z=pose.z, leg=leg)
+        return
+    # A setup leg keeps its start while the same first leg is driven, so its length is measured.
+    same = (leg is not None and commit.leg is not None and leg.kind == commit.leg.kind == "setup"
+            and leg.end == commit.leg.end and leg.arc.curvature == commit.leg.arc.curvature)
+    shared[DOCK_KEY] = replace(commit, travel=travel, x=pose.x, z=pose.z, leg=leg,
+                               leg_from=commit.leg_from if same else travel)
 
 
 def home_goal(

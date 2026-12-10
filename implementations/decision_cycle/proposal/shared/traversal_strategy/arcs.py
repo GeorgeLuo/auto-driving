@@ -608,6 +608,7 @@ class DockDrive:
 
     command: ProposedVehicleCommand | None
     direction: int
+    leg: Capture | None = None  # the terminal leg driven, when ``box`` was given and one was found
 
 
 def committed_arc(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
@@ -701,10 +702,178 @@ def committed_dock_arc(candidates: list[Arc], point: tuple[float, float], headin
     return arc, (committed if arc is not None else 0)
 
 
+@dataclass(frozen=True)
+class StopBox:
+    """The mission's nominal stop box around the origin and the radius where dock gives way to home."""
+
+    position: float  # action-seconds
+    heading: float  # radians
+    limit: float  # action-seconds: dock_radius + dock_position
+
+
+@dataclass(frozen=True)
+class Capture:
+    """A terminal leg: ``arc`` driven ``travel`` into the stop box, braking ``remaining`` from here.
+
+    ``kind`` is "capture" for a leg that ends in the box, or "setup" for an outward first leg
+    whose enumerated second leg ends in the box; ``end`` is that terminal body-frame pose and
+    ``then`` the second leg's direction (0 for a capture).
+    """
+
+    arc: Arc
+    travel: float
+    remaining: float
+    end: Pose
+    kind: str
+    then: int = 0
+
+
+def _boxed(pose: Pose, point: tuple[float, float], heading: float | None, box: StopBox) -> bool:
+    return math.hypot(pose[0] - point[0], pose[1] - point[1]) <= box.position and (
+        heading is None or abs(math.remainder(pose[2] - heading, math.tau)) <= box.heading)
+
+
+def _inside(pose: Pose, point: tuple[float, float], box: StopBox) -> bool:
+    return math.hypot(pose[0] - point[0], pose[1] - point[1]) <= box.limit
+
+
+def _capture_samples(arc: Arc, point: tuple[float, float], heading: float | None, box: StopBox,
+                     lag_travel: float) -> Iterator[tuple[float, float, Pose]]:
+    """Stop travels along ``arc`` whose end and braking point are both in the box."""
+    for sample in range(1, round(arc.travel / STEP) + 1):
+        travel = sample * STEP
+        end = pose_on_arc(arc.curvature, arc.direction * travel)
+        if not _inside(end, point, box):
+            return
+        brake = travel - lag_travel
+        if brake < 0.0 or not _boxed(end, point, heading, box):
+            continue
+        if _boxed(pose_on_arc(arc.curvature, arc.direction * brake), point, heading, box):
+            yield travel, brake, end
+
+
+def terminal_capture(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
+                     direction: int, box: StopBox, lag_travel: float, reverse_weight: float,
+                     radius: float) -> Capture | None:
+    """The cheapest clear arc in ``direction`` that ends, and brakes, inside the stop box.
+
+    ``candidates`` are the sampled arcs, already cut where they leave the planned
+    clearance. Only arcs of ``direction`` are rolled out. The roll-out end and the
+    braking point, ``lag_travel`` earlier, must both lie in the box. Cost is the
+    weighted travel plus ``to_go`` from the end to the origin pose, as ``best_arc``
+    scores a point of an arc; ties go to the smaller, then the more negative curvature.
+    """
+    weight = reverse_weight if direction < 0 else 1.0
+    found = [
+        (weight * travel + to_go(end, point, heading, radius, reverse_weight, moving=direction),
+         abs(arc.curvature), arc.curvature, travel, Capture(arc, travel, brake, end, "capture"))
+        for arc in candidates if arc.direction == direction and arc.travel >= MIN_TRAVEL
+        for travel, brake, end in _capture_samples(arc, point, heading, box, lag_travel)
+    ]
+    return min(found, key=lambda item: item[:4])[4] if found else None
+
+
+def outward_setup(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
+                  clearance: PolarClearance, radius: float, box: StopBox, lag_travel: float,
+                  reverse_weight: float, cusp: float, moving: int) -> Capture | None:
+    """A first leg after which a ``_second_legs`` continuation actually ends in the stop box.
+
+    The first legs are the ``_second_legs`` lengths along the sampled arcs; the
+    second leg is straight or full lock, as there. Every pose of both legs and the
+    reaction travel past the second leg's end stay in the clearance and inside the
+    dock limit. Cost is the two-leg travel plus cusps, as ``_second_legs`` counts it.
+    """
+    found = []
+    for arc in candidates:
+        if arc.travel < MIN_TRAVEL:
+            continue
+        switch = cusp if moving and moving != arc.direction else 0.0
+        first_weight = reverse_weight if arc.direction < 0 else 1.0
+        for length in (STEP, 3 * STEP, 6 * STEP):
+            if length > arc.travel + 1e-9:
+                break
+            start = pose_on_arc(arc.curvature, arc.direction * length)
+            if not _inside(start, point, box):
+                break
+            for direction in (arc.direction, -arc.direction):
+                weight = reverse_weight if direction < 0 else 1.0
+                first_cost = first_weight * length + (0.0 if direction == arc.direction else cusp) + switch
+                for curvature in (-1.0 / radius, 0.0, 1.0 / radius):
+                    legs = list(_continue_arc(clearance, start, curvature, direction))
+                    for steps, end in legs:
+                        if not _inside(end, point, box):
+                            break
+                        if not _boxed(end, point, heading, box):
+                            continue
+                        brake = steps * STEP - lag_travel
+                        if brake < 0.0 or not _boxed(_along(start, curvature, direction * brake), point, heading, box):
+                            continue
+                        cost = first_cost + weight * steps * STEP
+                        # A cusp stops at the first leg's end; a continuing leg brakes only at the second's.
+                        remaining = length if direction != arc.direction else length + brake
+                        found.append((cost, length, abs(arc.curvature), arc.curvature, arc.direction,
+                                      Capture(arc, length, remaining, end, "setup", direction)))
+                        break
+    return min(found, key=lambda item: item[:5])[5] if found else None
+
+
+def _along(start: Pose, curvature: float, travel: float) -> Pose:
+    x, y, yaw = start
+    dx, dy, dyaw = pose_on_arc(curvature, travel)
+    cos, sin = math.cos(yaw), math.sin(yaw)
+    return x + cos * dx - sin * dy, y + sin * dx + cos * dy, yaw + dyaw
+
+
+def held_setup(candidates: list[Arc], held: Capture, progress: float) -> Capture | None:
+    """The rest of a setup first leg in force, while its arc is still clear for what is left."""
+    left = held.travel - progress
+    if left < STEP / 2:
+        return None
+    arc = next((arc for arc in candidates if arc.direction == held.arc.direction
+                and abs(arc.curvature - held.arc.curvature) < 1e-9 and arc.travel + 1e-9 >= left), None)
+    if arc is None:
+        return None
+    return Capture(arc, left, held.remaining - progress, held.end, "setup", held.then)
+
+
+def terminal_leg(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
+                 committed: int, box: StopBox, lag_travel: float, clearance: PolarClearance, radius: float,
+                 driving: Driving, moving: int, held: Capture | None = None, progress: float = 0.0) -> Capture | None:
+    """A capture in the committed direction, else an outward setup near the box, else None.
+
+    Nothing is planned once the body is in the box: the mission decides the stop there.
+    A ``held`` setup is driven to its first-leg length, then its second leg's direction is
+    the one a capture is sought in.
+    """
+    if _boxed((0.0, 0.0, 0.0), point, heading, box):
+        return None
+    direction = committed or moving
+    if held is not None and held.kind == "setup":
+        rest = held_setup(candidates, held, progress)
+        if rest is not None:
+            return rest
+        direction = held.then or direction
+    if direction:
+        capture = terminal_capture(candidates, point, heading, direction=direction, box=box,
+                                   lag_travel=lag_travel, reverse_weight=driving.reverse_weight, radius=radius)
+        if capture is not None:
+            return capture
+    if math.hypot(*point) > box.limit:
+        return None
+    return outward_setup(candidates, point, heading, clearance=clearance, radius=radius, box=box,
+                         lag_travel=lag_travel, reverse_weight=driving.reverse_weight, cusp=driving.cusp,
+                         moving=committed or moving)
+
+
 def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
                heading: float | None, committed: int, dwell_complete: bool, reaction: float,
-               moving_hint: int = 0) -> DockDrive:
-    """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15."""
+               moving_hint: int = 0, box: StopBox | None = None, held: Capture | None = None,
+               progress: float = 0.0) -> DockDrive:
+    """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15.
+
+    With ``box``, a terminal leg into the stop box (``terminal_leg``) takes precedence
+    over the committed-leg comparison; without one the existing choice is unchanged.
+    """
     fix, kinematics = contract.origin_fix, contract.kinematics
     if fix is None or kinematics is None:
         return DockDrive(None, 0)
@@ -715,6 +884,22 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
     sampled = arcs(kinematics, contract.envelope, horizon=driving.horizon, count=driving.count,
                    z_score=z_score, reverse=True, margin=MARGIN)
     clearance = PolarClearance.from_envelope(contract.envelope, z_score, MARGIN)
+    if box is not None:
+        leg = terminal_leg(
+            sampled, point, facing, committed=committed, box=box, lag_travel=reaction * driving.cruise,
+            clearance=clearance, radius=radius, driving=driving, moving=moving_hint, held=held, progress=progress,
+        )
+        if leg is not None:
+            cruise = driving.cruise if leg.arc.direction > 0 else driving.reverse_cruise
+            # The ramp alone falls below what moves the body a few STEPs out. The reaction law
+            # still bounds the floor, so the reaction travel never passes the braking point.
+            law = leg.remaining / reaction if reaction > 0.0 else cruise
+            throttle = max(dock_throttle(cruise, driving.slow_within, leg.remaining, reaction),
+                           min(driving.min_throttle, law))
+            if crosses_zero_parallax(contract.envelope, leg.arc.curvature, leg.arc.direction, leg.travel):
+                throttle = min(throttle, ZERO_PARALLAX_CAP)
+            if throttle > 0.0:
+                return DockDrive(command(leg.arc, kinematics, throttle), leg.arc.direction, leg)
     arc, direction = committed_dock_arc(
         sampled, point, facing, radius=radius, driving=driving, clearance=clearance,
         committed=committed, dwell_complete=dwell_complete, moving_hint=moving_hint,

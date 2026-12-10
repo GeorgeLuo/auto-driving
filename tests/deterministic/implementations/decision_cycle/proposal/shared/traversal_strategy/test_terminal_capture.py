@@ -1,0 +1,132 @@
+"""Terminal dock capture: a committed-direction leg that ends and brakes in the stop box."""
+
+from dataclasses import replace
+import math
+import unittest
+
+from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing
+from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
+    STEP,
+    Driving,
+    PolarClearance,
+    StopBox,
+    arcs,
+    dock_drive,
+    held_setup,
+    outward_setup,
+    pose_on_arc,
+    terminal_capture,
+    terminal_leg,
+)
+from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, mission
+
+CONFIG = MissionConfig()
+BOX = StopBox(CONFIG.dock_position, CONFIG.dock_heading, CONFIG.dock_radius + CONFIG.dock_position)
+DOCKING = Homing().docking
+KINEMATICS = contract().kinematics
+
+
+def _sampled(view):
+    return arcs(KINEMATICS, view, horizon=DOCKING.horizon, count=DOCKING.count, z_score=2.0, reverse=True)
+
+
+def _rear_blocked(depth):
+    view = envelope()
+    tau = tuple(depth if abs(math.remainder(bearing - math.pi, math.tau)) < math.pi / 2 else value
+                for bearing, value in zip(view.bearings, view.tau, strict=True))
+    return replace(view, tau=tau)
+
+
+def _in_box(pose, point, heading):
+    return (math.hypot(pose[0] - point[0], pose[1] - point[1]) <= BOX.position
+            and abs(math.remainder(pose[2] - heading, math.tau)) <= BOX.heading)
+
+
+class TerminalCaptureTests(unittest.TestCase):
+    def test_reverse_capture_ends_and_brakes_inside_the_box(self):
+        point, heading = (-0.3, 0.0), 0.0
+        capture = terminal_capture(_sampled(envelope()), point, heading, direction=-1, box=BOX,
+                                   lag_travel=0.04, reverse_weight=DOCKING.reverse_weight,
+                                   radius=KINEMATICS.turn_radius)
+        self.assertIsNotNone(capture)
+        self.assertEqual(capture.arc.direction, -1)
+        self.assertEqual(capture.kind, "capture")
+        self.assertTrue(_in_box(capture.end, point, heading))
+        brake = pose_on_arc(capture.arc.curvature, -capture.remaining)
+        self.assertTrue(_in_box(brake, point, heading))
+        self.assertAlmostEqual(capture.remaining, capture.travel - 0.04)
+        self.assertLessEqual(capture.travel, capture.arc.travel + 1e-9)
+
+    def test_no_capture_when_clearance_stops_short_of_the_box(self):
+        sampled = _sampled(_rear_blocked(0.1))
+        self.assertIsNone(terminal_capture(sampled, (-0.3, 0.0), 0.0, direction=-1, box=BOX, lag_travel=0.04,
+                                           reverse_weight=DOCKING.reverse_weight, radius=KINEMATICS.turn_radius))
+
+    def test_no_capture_in_the_other_direction_or_outside_the_heading_box(self):
+        sampled = _sampled(envelope())
+        kwargs = dict(box=BOX, lag_travel=0.04, reverse_weight=DOCKING.reverse_weight, radius=KINEMATICS.turn_radius)
+        self.assertIsNone(terminal_capture(sampled, (-0.3, 0.0), 0.0, direction=1, **kwargs))
+        self.assertIsNone(terminal_capture(sampled, (-0.3, 0.0), 1.5, direction=-1, **kwargs))
+
+    def test_nothing_is_planned_inside_the_box(self):
+        sampled = _sampled(envelope())
+        clearance = PolarClearance.from_envelope(envelope(), 2.0, 0.0)
+        self.assertIsNone(terminal_leg(sampled, (0.05, 0.0), 0.0, committed=-1, box=BOX, lag_travel=0.04,
+                                       clearance=clearance, radius=KINEMATICS.turn_radius, driving=DOCKING, moving=0))
+
+    def test_setup_second_leg_ends_in_the_box_and_first_leg_stays_inside_the_limit(self):
+        # Origin beside the body, facing across it: no single forward or reverse arc lands in the box.
+        point, heading = (-0.1, 0.2), 0.0
+        kwargs = dict(box=BOX, lag_travel=0.04, reverse_weight=DOCKING.reverse_weight, radius=KINEMATICS.turn_radius)
+        for direction in (1, -1):
+            self.assertIsNone(terminal_capture(_sampled(envelope()), point, heading, direction=direction, **kwargs))
+        view = envelope()
+        sampled = _sampled(view)
+        clearance = PolarClearance.from_envelope(view, 2.0, 0.0)
+        setup = outward_setup(sampled, point, heading, clearance=clearance, radius=KINEMATICS.turn_radius, box=BOX,
+                              lag_travel=0.04, reverse_weight=DOCKING.reverse_weight, cusp=DOCKING.cusp, moving=0)
+        self.assertIsNotNone(setup)
+        self.assertEqual(setup.kind, "setup")
+        self.assertIn(setup.then, (-1, 1))
+        self.assertTrue(_in_box(setup.end, point, heading))
+        start = pose_on_arc(setup.arc.curvature, setup.arc.direction * setup.travel)
+        self.assertLessEqual(math.hypot(start[0] - point[0], start[1] - point[1]), BOX.limit)
+        self.assertIn(round(setup.travel / STEP), (1, 3, 6))
+
+    def test_held_setup_continues_its_arc_then_releases_at_its_length(self):
+        point, heading = (-0.1, 0.2), 0.0
+        sampled = _sampled(envelope())
+        clearance = PolarClearance.from_envelope(envelope(), 2.0, 0.0)
+        setup = outward_setup(sampled, point, heading, clearance=clearance, radius=KINEMATICS.turn_radius, box=BOX,
+                              lag_travel=0.04, reverse_weight=DOCKING.reverse_weight, cusp=DOCKING.cusp, moving=0)
+        rest = held_setup(sampled, setup, progress=0.0)
+        self.assertEqual((rest.arc.curvature, rest.arc.direction), (setup.arc.curvature, setup.arc.direction))
+        self.assertAlmostEqual(rest.travel, setup.travel)
+        self.assertEqual((rest.end, rest.then), (setup.end, setup.then))
+        self.assertAlmostEqual(held_setup(sampled, setup, progress=STEP).travel, setup.travel - STEP)
+        self.assertIsNone(held_setup(sampled, setup, progress=setup.travel))
+
+    def test_dock_drive_without_a_terminal_leg_is_unchanged(self):
+        seam = contract(envelope=_rear_blocked(0.1), origin_fix=fix())
+        kwargs = dict(eps=0.002, heading=0.0, committed=-1, dwell_complete=True, reaction=0.1)
+        plain = dock_drive(seam, (-0.7, 0.0), DOCKING, **kwargs)
+        boxed = dock_drive(seam, (-0.7, 0.0), DOCKING, box=BOX, **kwargs)
+        self.assertIsNone(boxed.leg)
+        self.assertEqual((plain.command, plain.direction), (boxed.command, boxed.direction))
+
+    def test_homing_drives_the_capture_in_its_committed_direction_and_records_the_leg(self):
+        plugin = Homing()
+        shared = {DOCK_KEY: DockCommit(direction=-1, tick=0)}
+        active = mission("dock", "homing", target=None)
+        candidate = plugin.propose(context(shared, 1, contract(origin_fix=fix(0.3)), active=active))
+        self.assertLess(candidate.command.throttle, 0.0)
+        self.assertGreaterEqual(abs(candidate.command.throttle), min(DOCKING.min_throttle, 1.0))
+        leg = shared[DOCK_KEY].leg
+        self.assertIsNotNone(leg)
+        self.assertEqual(leg.kind, "capture")
+        self.assertEqual(shared[DOCK_KEY].direction, -1)
+
+
+if __name__ == "__main__":
+    unittest.main()

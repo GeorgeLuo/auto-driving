@@ -914,6 +914,10 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
                 throttle = min(throttle, ZERO_PARALLAX_CAP)
             if throttle > 0.0:
                 return DockDrive(command(leg.arc, kinematics, throttle), leg.arc.direction, leg)
+        if held is not None and held.kind == "setup" and held.then and held.then != committed:
+            # The setup's first leg ended without a capture. Its second leg is the reason it was
+            # driven, so the committed leg continues in that direction rather than the first's.
+            committed, dwell_complete = held.then, False
     arc, direction = committed_dock_arc(
         sampled, point, facing, radius=radius, driving=driving, clearance=clearance,
         committed=committed, dwell_complete=dwell_complete, moving_hint=moving_hint,

@@ -903,21 +903,10 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
             sampled, point, facing, committed=committed, box=box, lag_travel=reaction * driving.cruise,
             clearance=clearance, radius=radius, driving=driving, moving=moving_hint, held=held, progress=progress,
         )
-        if leg is not None:
-            cruise = driving.cruise if leg.arc.direction > 0 else driving.reverse_cruise
-            # The ramp alone falls below what moves the body a few STEPs out. The reaction law
-            # still bounds the floor, so the reaction travel never passes the braking point.
-            law = leg.remaining / reaction if reaction > 0.0 else cruise
-            throttle = max(dock_throttle(cruise, driving.slow_within, leg.remaining, reaction),
-                           min(driving.min_throttle, law))
-            if crosses_zero_parallax(contract.envelope, leg.arc.curvature, leg.arc.direction, leg.travel):
-                throttle = min(throttle, ZERO_PARALLAX_CAP)
-            if throttle > 0.0:
-                return DockDrive(command(leg.arc, kinematics, throttle), leg.arc.direction, leg)
-        if held is not None and held.kind == "setup" and held.then and held.then != committed:
-            # The setup's first leg ended without a capture. Its second leg is the reason it was
-            # driven, so the committed leg continues in that direction rather than the first's.
-            committed, dwell_complete = held.then, False
+        throttle = 0.0 if leg is None else _terminal_throttle(leg, driving, reaction, contract.envelope)
+        if leg is not None and throttle > 0.0:
+            return DockDrive(command(leg.arc, kinematics, throttle), leg.arc.direction, leg)
+        committed, dwell_complete = _after_setup(held, committed, dwell_complete)
     arc, direction = committed_dock_arc(
         sampled, point, facing, radius=radius, driving=driving, clearance=clearance,
         committed=committed, dwell_complete=dwell_complete, moving_hint=moving_hint,
@@ -930,6 +919,29 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
     if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
         throttle = min(throttle, ZERO_PARALLAX_CAP)
     return DockDrive(command(arc, kinematics, throttle), direction)
+
+
+def _terminal_throttle(leg: Capture, driving: Driving, reaction: float, envelope: ClearanceEnvelope) -> float:
+    """``dock_throttle`` on the distance to the braking point, floored at ``min_throttle`` under the reaction law.
+
+    The ramp alone falls below what moves the body a few STEPs out. The reaction law
+    still bounds the floor, so the reaction travel never passes the braking point.
+    """
+    cruise = driving.cruise if leg.arc.direction > 0 else driving.reverse_cruise
+    law = leg.remaining / reaction if reaction > 0.0 else cruise
+    throttle = max(dock_throttle(cruise, driving.slow_within, leg.remaining, reaction),
+                   min(driving.min_throttle, law))
+    if crosses_zero_parallax(envelope, leg.arc.curvature, leg.arc.direction, leg.travel):
+        throttle = min(throttle, ZERO_PARALLAX_CAP)
+    return throttle
+
+
+def _after_setup(held: Capture | None, committed: int, dwell_complete: bool) -> tuple[int, bool]:
+    """The setup's first leg ended without a capture. Its second leg is the reason it was
+    driven, so the committed leg continues in that direction rather than the first's."""
+    if held is not None and held.kind == "setup" and held.then and held.then != committed:
+        return held.then, False
+    return committed, dwell_complete
 
 
 def command(arc: Arc, kinematics: Kinematics, throttle: float) -> ProposedVehicleCommand:

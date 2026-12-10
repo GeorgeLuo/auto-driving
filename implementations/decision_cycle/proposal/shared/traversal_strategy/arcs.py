@@ -794,7 +794,8 @@ def outward_setup(candidates: list[Arc], point: tuple[float, float], heading: fl
                 weight = reverse_weight if direction < 0 else 1.0
                 first_cost = first_weight * length + (0.0 if direction == arc.direction else cusp) + switch
                 for curvature in (-1.0 / radius, 0.0, 1.0 / radius):
-                    stop = _second_leg_stop(clearance, start, curvature, direction, point, heading, box, lag_travel)
+                    stop = _second_leg_stop(clearance, start, curvature, direction, point=point, heading=heading,
+                                            box=box, lag_travel=lag_travel)
                     if stop is None:
                         continue
                     steps, end, brake = stop
@@ -816,7 +817,7 @@ def _setup_starts(arc: Arc, point: tuple[float, float], box: StopBox) -> Iterato
         yield length, start
 
 
-def _second_leg_stop(clearance: PolarClearance, start: Pose, curvature: float, direction: int,
+def _second_leg_stop(clearance: PolarClearance, start: Pose, curvature: float, direction: int, *,
                      point: tuple[float, float], heading: float | None, box: StopBox,
                      lag_travel: float) -> tuple[int, Pose, float] | None:
     """The first clear second-leg sample whose end and braking point are in the box, inside the limit."""

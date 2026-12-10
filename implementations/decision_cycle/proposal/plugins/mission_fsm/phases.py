@@ -204,11 +204,14 @@ def _dock_tick(state: PhaseState, contract: SpatialContract, config: MissionConf
     slip = 1.0 - contract.kinematics.slip_health
     envelope = _envelope_pose(contract)
     view = consider(state.guard, Pose2(estimate.x, estimate.z, estimate.heading), envelope, slip)
-    in_box = view.d <= config.dock_position and view.abs_h <= config.dock_heading
-    # The stop box is the geometric gate. guard_pass is the grade headroom on B_pos / B_hdg.
-    if in_box and view.guard_pass:
+    graph_stop = view.d <= config.dock_position and view.abs_h <= config.dock_heading and view.guard_pass
+    carried_stop = (
+        view.d_c is not None and view.abs_h_c is not None
+        and view.d_c <= config.dock_position and view.abs_h_c <= config.dock_heading and view.pass_c
+    )
+    if graph_stop or carried_stop:
         stopped = _enter(state, "stop", tick)
-        return replace(stopped, guard_view=replace(view, stopped=True))
+        return replace(stopped, guard_view=replace(view, stopped=True, basis="graph" if graph_stop else "carried"))
     return replace(state, guard_view=view)
 
 

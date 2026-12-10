@@ -297,6 +297,43 @@ class PolarEnvelopeTests(unittest.TestCase):
         self.assertEqual(preserved.provenance[FORWARD], "parallax_verified")
         self.assertLess(preserved.tau[FORWARD], 0.70)
 
+    def test_small_body_attenuates_coarse_verified_wall_with_sharper_floor_support(self):
+        angles = np.linspace(-0.9, 0.9, 65)
+        sharp_floor = _view(angles, 2.20, 0.002, FLOOR, pose=Pose(0.25, 0, 0), tick=2)
+        floor_views = envelope._views([(sharp_floor.pose, sharp_floor)], HEIGHT, OPTICS, FAR, 1)
+        for sigma, views, blocked in ((0.05, [], True), (0.05, floor_views, False), (0.02, floor_views, True)):
+            with self.subTest(sigma=sigma, floor=bool(views)):
+                wall = _view(angles, 1.30, sigma, VERIFIED)
+                limits = envelope._obstacle_clearance(
+                    Pose(), [(wall.pose, wall)], views, height=HEIGHT, optics=OPTICS, far=FAR, radius=0.0207, scale=1,
+                )
+                if blocked:
+                    self.assertLess(limits.verified[FORWARD], 1.30)
+                else:
+                    self.assertEqual(limits.verified[FORWARD], FAR)
+
+    def test_halo_endpoints_block_the_facing_half_plane(self):
+        for kind, limit in ((PRIOR, "prior"), (VERIFIED, "verified")):
+            for distance in (1.2 * RADIUS, 0.5 * RADIUS):
+                with self.subTest(kind=kind, distance=distance):
+                    scan = _view(np.array([0.0]), distance, 0.02, kind)
+                    limits = envelope._obstacle_clearance(
+                        Pose(), [(scan.pose, scan)], [], height=HEIGHT, optics=OPTICS,
+                        far=FAR, radius=RADIUS, scale=1,
+                    )
+                    expected = np.where(envelope.DIRECTIONS[:, 0] > 1e-12, 0.0, FAR)
+                    if distance < RADIUS:
+                        expected.fill(0.0)
+                    np.testing.assert_array_equal(getattr(limits, limit), expected)
+
+    def test_contact_on_body_edge_leaves_reverse_bearing_open(self):
+        contact = Scan(Pose(), 1, contacts=np.zeros(2, dtype="<i2").tobytes())
+        reverse_path = replace(_path(0.60), pose=Pose(0.0, 0.0, math.pi))
+        result, _ = _build(contact, reverse_path)
+        self.assertEqual(result.provenance[FORWARD], "contact_verified")
+        self.assertEqual(result.tau[FORWARD], 0.0)
+        self.assertGreater(result.tau[0], RADIUS)
+
     def test_visible_scans_preserves_trailing_and_surround_views_with_large_radius(self):
         angles = np.linspace(-0.9, 0.9, 65)
         # Trailing scan behind current pose at 0.037 (< 0.12 radius) must survive dedup.

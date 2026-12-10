@@ -576,7 +576,9 @@ def _travel_batch(
     return travel[choice, np.arange(ENVELOPE_BEARINGS)].astype(np.float64), choice
 
 
-def _travel(points: np.ndarray, radius: float, far: float) -> tuple[np.ndarray, np.ndarray]:
+def _travel(
+    points: np.ndarray, radius: float, far: float, *, body_radius: float | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     reach = np.full(ENVELOPE_BEARINGS, far)
     nearest = np.zeros(ENVELOPE_BEARINGS, dtype=int)
     if not len(points):
@@ -585,7 +587,8 @@ def _travel(points: np.ndarray, radius: float, far: float) -> tuple[np.ndarray, 
     # A point already inside the body blocks every direction. Decide that in full precision: a point
     # placed on the body's edge must block only the half-plane facing it, and float32 rounding would
     # put some edge points inside.
-    inside = np.einsum("ij,ij->i", points, points) < radius * radius - 1e-12
+    inner = radius if body_radius is None else body_radius
+    inside = np.einsum("ij,ij->i", points, points) < inner * inner - 1e-12
     for start in range(0, len(points), 1024):
         batch = np.asarray(points[start:start + 1024], dtype=np.float32)
         distance, choice = _travel_batch(batch, inside[start:start + 1024], r32, r2_32)
@@ -643,10 +646,12 @@ def _unknown_boundary(known: np.ndarray, rings: np.ndarray, radius: float) -> np
     return ~known & outside & (first | adjacent)
 
 
-def _prior_limits(body: np.ndarray, sigma: np.ndarray, raw: np.ndarray, verified: np.ndarray, prior: np.ndarray, *,
-                  scale: float, far: float, radius: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _prior_limits(
+    body: np.ndarray, sigma: np.ndarray, raw: np.ndarray, verified: np.ndarray, prior: np.ndarray, *,
+    scale: float, far: float, radius: float, body_radius: float | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     survivors = _same_wall(body[prior], body[verified], sigma[prior], scale)
-    reach, choice = _travel(body[prior][survivors], radius, far)
+    reach, choice = _travel(body[prior][survivors], radius, far, body_radius=body_radius)
     if not survivors.any():
         return reach, np.full(ENVELOPE_BEARINGS, SIGMA), np.zeros(ENVELOPE_BEARINGS, dtype=bool)
     chosen_sigma = sigma[prior][survivors][choice]
@@ -664,18 +669,20 @@ class _ObstacleLimits(NamedTuple):
     verified_sigma: np.ndarray
 
 
-def _verified_limits(body: np.ndarray, sigma: np.ndarray, radius: float, far: float) -> tuple[np.ndarray, np.ndarray]:
-    reach, choice = _travel(body, radius, far)
+def _verified_limits(
+    body: np.ndarray, sigma: np.ndarray, radius: float, far: float, *, body_radius: float | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    reach, choice = _travel(body, radius, far, body_radius=body_radius)
     return reach, np.where(reach < far, sigma[choice], SIGMA) if len(sigma) else np.full(len(reach), SIGMA)
 
 
 def _clean_verified(
     world: np.ndarray, body: np.ndarray, sigma: np.ndarray, raw: np.ndarray, scans: np.ndarray, *,
-    views: list[_View], far: float, scale: float,
+    views: list[_View], far: float, scale: float, obstacle_radius: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     base_verified = _verified_hits(body, sigma, raw, scans, far=far, scale=scale)
     verified = base_verified
-    coarse_verified = verified & (sigma * scale > 2 * POLAR_RADIAL_BIN)
+    coarse_verified = verified & (sigma * scale > min(2 * POLAR_RADIAL_BIN, obstacle_radius))
     if coarse_verified.any():
         kept_coarse = _attenuate(world, sigma, views, coarse_verified, ratio=0.25)
         verified = (verified & ~coarse_verified) | kept_coarse
@@ -689,12 +696,18 @@ def _obstacle_clearance(
     obstacle_radius = math.sqrt(2) * radius + OBSTACLE_PAD
     world, sigma, raw, scans = _endpoint_batch(selected, pose, height=height, optics=optics, far=far, radius=obstacle_radius)
     body = (world - (pose.x, pose.z)) @ rotation(pose.heading)
-    base_verified, verified = _clean_verified(world, body, sigma, raw, scans, views=views, far=far, scale=scale)
+    base_verified, verified = _clean_verified(
+        world, body, sigma, raw, scans, views=views, far=far, scale=scale, obstacle_radius=obstacle_radius,
+    )
     prior = _attenuate(world, sigma, views, ~base_verified & (raw["prior"] > 0))
-    to_verified, verified_sigma = _verified_limits(body[verified], sigma[verified], obstacle_radius, far)
-    to_contact = _travel(_contact_points(selected, pose, far, radius, obstacle_radius), obstacle_radius, far)[0]
+    to_verified, verified_sigma = _verified_limits(
+        body[verified], sigma[verified], obstacle_radius, far, body_radius=radius,
+    )
+    to_contact = _travel(
+        _contact_points(selected, pose, far, radius, obstacle_radius), obstacle_radius, far, body_radius=radius,
+    )[0]
     to_prior, prior_sigma, prior_zero = _prior_limits(
-        body, sigma, raw, verified, prior, scale=scale, far=far, radius=obstacle_radius,
+        body, sigma, raw, verified, prior, scale=scale, far=far, radius=obstacle_radius, body_radius=radius,
     )
     return _ObstacleLimits(to_verified, to_contact, to_prior, prior_sigma, prior_zero, verified_sigma)
 

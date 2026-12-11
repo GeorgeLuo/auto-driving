@@ -109,17 +109,23 @@ def advance(state: PhaseState, contract: SpatialContract, verdict: FilterOutcome
         return _after_recovery(state, contract, outcome, config, tick)
     if state.phase == "safe_hold":
         return _holding(state, contract, outcome, config, tick)
-    if state.phase in ("home", "dock") and _exhausted(reacquire, tick):
-        # Homing spent its one return and its one different approach. Recovery is the existing escape.
-        return _enter(state, "recover", tick, resume="home")
     if state.phase in MOVING:
-        return _moving(state, contract, _filter_status(verdict, tick), config, tick)
-    return _progress(state, contract, config, tick)
+        advanced = _moving(state, contract, _filter_status(verdict, tick), config, tick)
+    else:
+        advanced = _progress(state, contract, config, tick)
+    if _escape_exhausted(state, advanced, reacquire, tick):
+        return _enter(advanced, "recover", tick, resume="home")
+    return advanced
 
 
-def _exhausted(reacquire: Reacquisition | None, tick: int) -> bool:
-    """Homing reported exhaustion on the immediately preceding decision."""
-    return reacquire is not None and reacquire.status == "exhausted" and reacquire.frame_index == tick - 1
+def _escape_exhausted(state: PhaseState, advanced: PhaseState, reacquire: Reacquisition | None, tick: int) -> bool:
+    """Recover once homing has spent its one return and one different approach.
+
+    Only a report from the immediately preceding decision counts. A transition decided
+    this tick by the existing step (a stop, a filter hold, a stall escape) stands.
+    """
+    reported = reacquire is not None and reacquire.status == "exhausted" and reacquire.frame_index == tick - 1
+    return reported and state.phase in ("home", "dock") and advanced.phase == state.phase
 
 
 def _resume_phase(phase: Phase) -> Phase:

@@ -3,6 +3,7 @@
 from dataclasses import replace
 import unittest
 
+from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
 from implementations.decision_cycle.proposal.plugins.homing.plugin import (
     DOCK_KEY, REACQUIRE_KEY, DockCommit, Episode, Homing,
 )
@@ -101,17 +102,30 @@ class EpisodeTests(unittest.TestCase):
                 self.assertEqual(REACQUIRE_KEY in shared, kept)
 
 
+FEASIBLE = FilterOutcome(9, "feasible", None, None, "test plan")
+
+
 class MissionExhaustionTests(unittest.TestCase):
     def test_fresh_exhaustion_enters_recovery_resuming_home_and_stale_is_ignored(self):
         config = MissionConfig()
         seam = contract(frame_index=10, origin_fix=graph(0.3))
         state = PhaseState(phase="dock", since=1)
-        entered = advance(state, seam, None, None, config, tick=10, reacquire=Reacquisition(9, "exhausted"))
+        entered = advance(state, seam, FEASIBLE, None, config, tick=10, reacquire=Reacquisition(9, "exhausted"))
         self.assertEqual((entered.phase, entered.resume), ("recover", "home"))
-        stale = advance(state, seam, None, None, config, tick=10, reacquire=Reacquisition(7, "exhausted"))
+        stale = advance(state, seam, FEASIBLE, None, config, tick=10, reacquire=Reacquisition(7, "exhausted"))
         self.assertNotEqual(stale.phase, "recover")
-        returning = advance(state, seam, None, None, config, tick=10, reacquire=Reacquisition(9, "returning"))
+        returning = advance(state, seam, FEASIBLE, None, config, tick=10, reacquire=Reacquisition(9, "returning"))
         self.assertNotEqual(returning.phase, "recover")
+
+    def test_a_stop_decided_on_the_same_tick_outranks_exhaustion(self):
+        config = MissionConfig()
+        boxed = contract(frame_index=10, origin_fix=fix(0.05))
+        state = PhaseState(phase="dock", since=1)
+        stopped = advance(state, boxed, FEASIBLE, None, config, tick=10, reacquire=Reacquisition(9, "exhausted"))
+        self.assertEqual(stopped.phase, "stop")
+        rejected = advance(state, contract(frame_index=10, origin_fix=graph(0.3)), None, None, config, tick=10,
+                           reacquire=Reacquisition(9, "exhausted"))
+        self.assertEqual(rejected.phase, "safe_hold")
 
 
 if __name__ == "__main__":

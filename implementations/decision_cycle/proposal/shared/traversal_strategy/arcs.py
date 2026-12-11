@@ -937,10 +937,14 @@ def _terminal_throttle(leg: Capture, driving: Driving, reaction: float, envelope
 
 
 def _after_setup(held: Capture | None, committed: int, dwell_complete: bool) -> tuple[int, bool]:
-    """The setup's first leg ended without a capture. Its second leg is the reason it was
-    driven, so the committed leg continues in that direction rather than the first's."""
-    if held is not None and held.kind == "setup" and held.then and held.then != committed:
-        return held.then, False
+    """The setup's first leg ended and its second leg found no capture from the pose reached.
+
+    The plan that justified the setup's direction is spent, so the commit is released at
+    that endpoint: neither the first leg's direction nor the second's is held, and the
+    uncommitted ``best_arc`` choice (with the motion hint's cusp) picks the next leg.
+    """
+    if held is not None and held.kind == "setup" and held.then:
+        return 0, False
     return committed, dwell_complete
 
 

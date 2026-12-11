@@ -107,19 +107,23 @@ class TerminalCaptureTests(unittest.TestCase):
         self.assertAlmostEqual(held_setup(sampled, setup, progress=STEP).travel, setup.travel - STEP)
         self.assertIsNone(held_setup(sampled, setup, progress=setup.travel))
 
-    def test_a_finished_setup_without_capture_continues_in_its_second_leg_direction(self):
+    def test_a_finished_setup_without_capture_releases_the_commit(self):
         # Heading 2 rad off the box: no capture or setup from here, so the committed leg decides.
         seam = contract(envelope=envelope(), origin_fix=fix())
-        kwargs = dict(eps=0.002, heading=2.0, committed=1, dwell_complete=True, reaction=0.1, box=BOX)
-        free = dock_drive(seam, (0.0, 0.3), DOCKING, **kwargs)
-        self.assertIsNone(free.leg)
-        self.assertEqual(free.direction, 1)
+        common = dict(eps=0.002, heading=2.0, reaction=0.1, box=BOX)
+        held = dock_drive(seam, (0.0, 0.3), DOCKING, committed=1, dwell_complete=True, **common)
+        self.assertIsNone(held.leg)
+        self.assertEqual(held.direction, 1)
+        free = dock_drive(seam, (0.0, 0.3), DOCKING, committed=0, dwell_complete=False, **common)
         arc = next(arc for arc in _sampled(envelope()) if arc.direction == 1)
-        done = Capture(arc, STEP, STEP, (0.0, 0.3, 2.0), "setup", -1)
-        carried = dock_drive(seam, (0.0, 0.3), DOCKING, held=done, progress=STEP, **kwargs)
-        self.assertIsNone(carried.leg)
-        self.assertEqual(carried.direction, -1)
-        self.assertLess(carried.command.throttle, 0.0)
+        for then in (-1, 1):
+            with self.subTest(then=then):
+                done = Capture(arc, STEP, STEP, (0.0, 0.3, 2.0), "setup", then)
+                released = dock_drive(seam, (0.0, 0.3), DOCKING, committed=1, dwell_complete=True,
+                                      held=done, progress=STEP, **common)
+                self.assertIsNone(released.leg)
+                # Neither leg's direction is held: the choice is the uncommitted one.
+                self.assertEqual((released.direction, released.command), (free.direction, free.command))
 
     def test_dock_drive_without_a_terminal_leg_is_unchanged(self):
         seam = contract(envelope=_rear_blocked(0.1), origin_fix=fix())

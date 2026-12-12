@@ -921,8 +921,6 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
         if leg is not None and throttle > 0.0:
             return DockDrive(command(leg.arc, kinematics, throttle), leg.arc.direction, leg)
         committed, dwell_complete = _after_setup(held, committed, dwell_complete)
-    blocked = box is not None and committed != 0 and not any(
-        arc.direction == committed and arc.travel >= MIN_TRAVEL for arc in sampled)
     arc, direction = committed_dock_arc(
         sampled, point, facing, radius=radius, driving=driving, clearance=clearance,
         committed=committed, dwell_complete=dwell_complete, moving_hint=moving_hint,
@@ -934,7 +932,14 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
                              driving.slow_within, remaining, reaction)
     if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
         throttle = min(throttle, ZERO_PARALLAX_CAP)
-    return DockDrive(command(arc, kinematics, throttle), 0 if blocked else direction)
+    if box is not None and _no_usable_arc(sampled, committed):
+        direction = 0
+    return DockDrive(command(arc, kinematics, throttle), direction)
+
+
+def _no_usable_arc(sampled: list[Arc], committed: int) -> bool:
+    """A committed direction with no arc of at least ``MIN_TRAVEL``: its fallback leg is re-planned next decision."""
+    return committed != 0 and not any(arc.direction == committed and arc.travel >= MIN_TRAVEL for arc in sampled)
 
 
 def _terminal_throttle(leg: Capture, driving: Driving, reaction: float, envelope: ClearanceEnvelope) -> float:

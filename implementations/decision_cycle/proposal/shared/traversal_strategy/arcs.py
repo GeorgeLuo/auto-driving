@@ -914,10 +914,10 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
                    z_score=z_score, reverse=True, margin=MARGIN)
     clearance = PolarClearance.from_envelope(contract.envelope, z_score, MARGIN)
     if box is not None:
-        terminal_point = point if live_goal is None else body_point(fix, *live_goal)
-        terminal_facing = facing if live_heading is None else math.remainder(live_heading - fix.heading, math.tau)
         leg = terminal_leg(
-            sampled, terminal_point, terminal_facing, committed=committed, box=box, lag_travel=reaction * driving.cruise,
+            sampled, point if live_goal is None else body_point(fix, *live_goal),
+            facing if live_heading is None else math.remainder(live_heading - fix.heading, math.tau),
+            committed=committed, box=box, lag_travel=reaction * driving.cruise,
             clearance=clearance, radius=radius, driving=driving, moving=moving_hint, held=held, progress=progress,
         )
         throttle = 0.0 if leg is None else _terminal_throttle(leg, driving, reaction, contract.envelope)

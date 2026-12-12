@@ -896,8 +896,7 @@ def terminal_leg(candidates: list[Arc], point: tuple[float, float], heading: flo
 def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
                heading: float | None, committed: int, dwell_complete: bool, reaction: float,
                moving_hint: int = 0, box: StopBox | None = None, held: Capture | None = None,
-               progress: float = 0.0, live_goal: tuple[float, float] | None = None,
-               live_heading: float | None = None) -> DockDrive:
+               progress: float = 0.0) -> DockDrive:
     """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15.
 
     With ``box``, a terminal leg into the stop box (``terminal_leg``) takes precedence
@@ -915,9 +914,7 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
     clearance = PolarClearance.from_envelope(contract.envelope, z_score, MARGIN)
     if box is not None:
         leg = terminal_leg(
-            sampled, point if live_goal is None else body_point(fix, *live_goal),
-            facing if live_heading is None else math.remainder(live_heading - fix.heading, math.tau),
-            committed=committed, box=box, lag_travel=reaction * driving.cruise,
+            sampled, point, facing, committed=committed, box=box, lag_travel=reaction * driving.cruise,
             clearance=clearance, radius=radius, driving=driving, moving=moving_hint, held=held, progress=progress,
         )
         throttle = 0.0 if leg is None else _terminal_throttle(leg, driving, reaction, contract.envelope)

@@ -838,7 +838,9 @@ def _along(start: Pose, curvature: float, travel: float) -> Pose:
     return x + cos * dx - sin * dy, y + sin * dx + cos * dy, yaw + dyaw
 
 
-def held_setup(candidates: list[Arc], held: Capture, progress: float) -> Capture | None:
+def held_setup(candidates: list[Arc], held: Capture, progress: float, *, point: tuple[float, float],
+               heading: float | None, box: StopBox, lag_travel: float,
+               clearance: PolarClearance, radius: float) -> Capture | None:
     """The rest of a setup first leg in force, while its arc is still clear for what is left."""
     left = held.travel - progress
     if left < STEP / 2:
@@ -847,7 +849,18 @@ def held_setup(candidates: list[Arc], held: Capture, progress: float) -> Capture
                 and abs(arc.curvature - held.arc.curvature) < 1e-9 and arc.travel + 1e-9 >= left), None)
     if arc is None:
         return None
-    return Capture(arc, left, held.remaining - progress, held.end, "setup", held.then)
+    for step in range(1, math.ceil(left / STEP) + 1):
+        if not _inside(pose_on_arc(arc.curvature, arc.direction * min(step * STEP, left)), point, box):
+            return None
+    start = pose_on_arc(arc.curvature, arc.direction * left)
+    for curvature in (-1.0 / radius, 0.0, 1.0 / radius):
+        stop = _second_leg_stop(clearance, start, curvature, held.then, point=point, heading=heading,
+                                box=box, lag_travel=lag_travel)
+        if stop is not None:
+            _, end, brake = stop
+            remaining = left if held.then != arc.direction else left + brake
+            return Capture(arc, left, remaining, end, "setup", held.then)
+    return None
 
 
 def terminal_leg(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
@@ -863,7 +876,8 @@ def terminal_leg(candidates: list[Arc], point: tuple[float, float], heading: flo
         return None
     direction = committed or moving
     if held is not None and held.kind == "setup":
-        rest = held_setup(candidates, held, progress)
+        rest = held_setup(candidates, held, progress, point=point, heading=heading, box=box,
+                          lag_travel=lag_travel, clearance=clearance, radius=radius)
         if rest is not None:
             return rest
         direction = held.then or direction
@@ -882,7 +896,8 @@ def terminal_leg(candidates: list[Arc], point: tuple[float, float], heading: flo
 def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
                heading: float | None, committed: int, dwell_complete: bool, reaction: float,
                moving_hint: int = 0, box: StopBox | None = None, held: Capture | None = None,
-               progress: float = 0.0) -> DockDrive:
+               progress: float = 0.0, live_goal: tuple[float, float] | None = None,
+               live_heading: float | None = None) -> DockDrive:
     """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15.
 
     With ``box``, a terminal leg into the stop box (``terminal_leg``) takes precedence
@@ -899,8 +914,10 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
                    z_score=z_score, reverse=True, margin=MARGIN)
     clearance = PolarClearance.from_envelope(contract.envelope, z_score, MARGIN)
     if box is not None:
+        terminal_point = point if live_goal is None else body_point(fix, *live_goal)
+        terminal_facing = facing if live_heading is None else math.remainder(live_heading - fix.heading, math.tau)
         leg = terminal_leg(
-            sampled, point, facing, committed=committed, box=box, lag_travel=reaction * driving.cruise,
+            sampled, terminal_point, terminal_facing, committed=committed, box=box, lag_travel=reaction * driving.cruise,
             clearance=clearance, radius=radius, driving=driving, moving=moving_hint, held=held, progress=progress,
         )
         throttle = 0.0 if leg is None else _terminal_throttle(leg, driving, reaction, contract.envelope)

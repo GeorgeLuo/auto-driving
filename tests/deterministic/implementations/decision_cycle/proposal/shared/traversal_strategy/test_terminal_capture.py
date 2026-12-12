@@ -100,12 +100,15 @@ class TerminalCaptureTests(unittest.TestCase):
         clearance = PolarClearance.from_envelope(envelope(), 2.0, 0.0)
         setup = outward_setup(sampled, point, heading, clearance=clearance, radius=KINEMATICS.turn_radius, box=BOX,
                               lag_travel=0.04, reverse_weight=DOCKING.reverse_weight, cusp=DOCKING.cusp, moving=0)
-        rest = held_setup(sampled, setup, progress=0.0)
+        check = dict(point=point, heading=heading, box=BOX, lag_travel=0.04,
+                     clearance=clearance, radius=KINEMATICS.turn_radius)
+        rest = held_setup(sampled, setup, progress=0.0, **check)
         self.assertEqual((rest.arc.curvature, rest.arc.direction), (setup.arc.curvature, setup.arc.direction))
         self.assertAlmostEqual(rest.travel, setup.travel)
-        self.assertEqual((rest.end, rest.then), (setup.end, setup.then))
-        self.assertAlmostEqual(held_setup(sampled, setup, progress=STEP).travel, setup.travel - STEP)
-        self.assertIsNone(held_setup(sampled, setup, progress=setup.travel))
+        self.assertTrue(_in_box(rest.end, point, heading))
+        self.assertEqual(rest.then, setup.then)
+        self.assertIsNone(held_setup(sampled, setup, progress=setup.travel, **check))
+        self.assertIsNone(held_setup(sampled, setup, progress=0.0, **{**check, "point": (5.0, 5.0)}))
 
     def test_a_finished_setup_without_capture_releases_the_commit(self):
         # Heading 2 rad off the box: no capture or setup from here, so the committed leg decides.

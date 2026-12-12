@@ -152,7 +152,8 @@ class Homing:
         ))
         travel_pose = contract.envelope_pose or measurement
         command, leg_found = self._dock(context, driving_contract, goal, heading, commit=commit, dt=dt,
-                                        travel_pose=travel_pose)
+                                        travel_pose=travel_pose, live_goal=dock_body_goal(measurement, envelope_heading),
+                                        live_heading=-measurement.heading)
         if self._graph_only(contract, dt, self.stop_box.limit) and not leg_found:
             command, reason, episode = self._reacquire(context, contract, mission.eps, episode,
                                                        commit=commit, command=command, reason=reason)
@@ -238,7 +239,8 @@ class Homing:
         return command, goal, reason
 
     def _dock(self, context: DecisionFrameContext, contract: SpatialContract,
-              goal: tuple[float, float], heading: float, *, commit: DockCommit, dt: float, travel_pose: OriginFix):
+              goal: tuple[float, float], heading: float, *, commit: DockCommit, dt: float, travel_pose: OriginFix,
+              live_goal: tuple[float, float], live_heading: float):
         """Drive the committed leg. The mission machine decides when the pose is a stop."""
         shared = context.shared_memory
         travel = _advanced_travel(commit, travel_pose)
@@ -254,7 +256,7 @@ class Homing:
             contract, goal, self.docking, eps=0.0 if mission is None else mission.eps, heading=heading,
             committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction,
             moving_hint=moving_direction(shared), box=self.stop_box,
-            held=commit.leg, progress=travel - commit.leg_from,
+            held=commit.leg, progress=travel - commit.leg_from, live_goal=live_goal, live_heading=live_heading,
         )
         if shared is not None:
             _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose,

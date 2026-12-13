@@ -12,7 +12,8 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     Capture,
     PolarClearance,
     StopBox,
-    _turns_back_inside,
+    _applied_path,
+    _fallback_commits,
     arcs,
     dock_drive,
     held_setup,
@@ -184,35 +185,61 @@ class LiveRevalidationTests(unittest.TestCase):
         self.assertEqual((same.command, same.leg), (carried.command, carried.leg))
         far = (-0.3 - 2 * BOX.position, 0.0)
         moved = dock_drive(seam, (-0.3, 0.0), DOCKING, live=(far, 0.0), **common)
+        replanned = dock_drive(seam, far, DOCKING, **common)
+        self.assertEqual(replanned.leg.arc.direction, carried.leg.arc.direction)
         self.assertTrue(moved.reseed)
-        self.assertEqual(moved.command, dock_drive(seam, far, DOCKING, **common).command)
+        self.assertEqual(moved.command, replanned.command)
         self.assertNotEqual(moved.command, carried.command)
+
+    def test_a_measurement_alone_does_not_reverse_the_leg_in_force(self):
+        seam = contract(envelope=envelope(), origin_fix=fix())
+        common = dict(eps=0.002, heading=0.0, committed=-1, dwell_complete=False, reaction=0.1, box=BOX)
+        carried = dock_drive(seam, (-0.3, 0.0), DOCKING, **common)
+        ahead = (0.3, 0.0)  # measured ahead: only a forward leg reaches the box there
+        self.assertEqual(dock_drive(seam, ahead, DOCKING, **{**common, "committed": 1}).leg.arc.direction, 1)
+        kept = dock_drive(seam, (-0.3, 0.0), DOCKING, live=(ahead, 0.0), **common)
+        self.assertFalse(kept.reseed)
+        self.assertEqual((kept.command, kept.leg), (carried.command, carried.leg))
 
 
 class FallbackRetentionTests(unittest.TestCase):
-    def test_a_fallback_that_stays_inside_the_dock_limit_is_retained(self):
-        point = (-0.17, 0.0)  # origin behind, well inside the limit
-        self.assertTrue(_turns_back_inside(Arc(0.0, 1, 0.9, pose_on_arc(0.0, 0.9)), point, BOX, 0.3))
+    def test_the_applied_path_is_the_hold_up_to_half_a_turn_radius_then_the_reaction_travel(self):
+        self.assertAlmostEqual(_applied_path(0.2, 1.0, 0.1, 0.5), 0.2 + 0.02)
+        self.assertAlmostEqual(_applied_path(-0.4, 1.0, 0.1, 0.5), 0.25 + 0.04)
+        self.assertAlmostEqual(_applied_path(0.4, 0.0, 0.1, 0.5), 0.04)
 
-    def test_a_fallback_that_leaves_the_dock_limit_within_its_reach_is_released(self):
-        point = (-0.5, 0.0)
-        self.assertFalse(_turns_back_inside(Arc(0.0, 1, 0.9, pose_on_arc(0.0, 0.9)), point, BOX, 0.4))
+    def test_a_fallback_not_clear_for_its_applied_path_is_not_committed(self):
+        clearance = PolarClearance.from_envelope(envelope(), 2.0, 0.0)
+        kwargs = dict(clearance=clearance, turn_back=-1, radius=KINEMATICS.turn_radius, lag_travel=0.04)
+        arc = Arc(0.0, 1, 0.1, pose_on_arc(0.0, 0.1))
+        self.assertFalse(_fallback_commits(arc, ((-0.7, 0.0), 0.0), BOX, path=0.2, **kwargs))
+        self.assertTrue(_fallback_commits(replace(arc, travel=0.2), ((-0.7, 0.0), 0.0), BOX, path=0.2, **kwargs))
 
-    def test_clearance_cut_travel_bounds_the_check(self):
-        point = (-0.5, 0.0)
-        self.assertTrue(_turns_back_inside(Arc(0.0, 1, 0.2, pose_on_arc(0.0, 0.2)), point, BOX, 0.4))
+    def test_a_fallback_that_leaves_the_dock_limit_hands_back_to_homing(self):
+        clearance = PolarClearance.from_envelope(_rear_blocked(0.0), 2.0, 0.0)
+        arc = Arc(0.0, 1, 0.9, pose_on_arc(0.0, 0.9))
+        kwargs = dict(clearance=clearance, turn_back=-1, radius=KINEMATICS.turn_radius, lag_travel=0.04)
+        self.assertTrue(_fallback_commits(arc, ((-0.7, 0.0), 0.0), BOX, path=0.2, **kwargs))
 
-    def test_a_blocked_committed_direction_commits_a_fallback_that_brakes_inside_the_limit(self):
+    def test_a_fallback_inside_the_limit_is_committed_only_with_a_turn_back_into_the_box(self):
+        arc = Arc(0.0, 1, 0.9, pose_on_arc(0.0, 0.9))
+        goal = ((-0.17, 0.0), 0.0)
+        for view, expected in ((envelope(), True), (_rear_blocked(0.0), False)):
+            with self.subTest(expected=expected):
+                clearance = PolarClearance.from_envelope(view, 2.0, 0.0)
+                self.assertEqual(_fallback_commits(arc, goal, BOX, path=0.1, clearance=clearance, turn_back=-1,
+                                                   radius=KINEMATICS.turn_radius, lag_travel=0.04), expected)
+
+    def test_a_blocked_committed_direction_re_plans_a_fallback_that_only_carries_the_body_away(self):
         seam = contract(envelope=_rear_blocked(0.0), origin_fix=fix())
-        kwargs = dict(eps=0.002, heading=2.0, committed=-1, dwell_complete=True, reaction=0.1, box=BOX)
-        near = dock_drive(seam, (-0.3, 0.2), DOCKING, **kwargs)
+        kwargs = dict(eps=0.002, heading=0.0, committed=-1, dwell_complete=True, reaction=0.1, box=BOX)
+        near = dock_drive(seam, (-0.2, 0.0), DOCKING, **kwargs)
         self.assertGreater(near.command.throttle, 0.0)
-        self.assertEqual(near.direction, 1)
-        # At the limit, forward travel within the braking reach leaves it: the fallback is re-planned.
+        self.assertEqual(near.direction, 0)
+        # From the edge of the limit the same fallback leaves it: homing approaches again.
         edge = dock_drive(seam, (-BOX.limit + 0.01, 0.0), DOCKING, **kwargs)
         self.assertGreater(edge.command.throttle, 0.0)
-        self.assertEqual(edge.direction, 0)
-
+        self.assertEqual(edge.direction, 1)
 
 if __name__ == "__main__":
     unittest.main()

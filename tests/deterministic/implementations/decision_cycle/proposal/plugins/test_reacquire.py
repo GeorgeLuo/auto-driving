@@ -3,14 +3,15 @@
 from dataclasses import replace
 import unittest
 
+from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
 from implementations.decision_cycle.proposal.plugins.homing.plugin import (
     DOCK_KEY, REACQUIRE_KEY, DockCommit, Episode, Homing,
 )
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState, advance
-from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
+from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import commit_dwell_ticks
-from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import GraphAnchor, Pose2
+from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import GraphAnchor, Pose2, exhausted
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import REACQUIRE
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Reacquisition
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, mission
@@ -154,6 +155,74 @@ class MissionExhaustionTests(unittest.TestCase):
         rejected = advance(state, contract(frame_index=10, origin_fix=graph(0.3)), None, None, config, tick=10,
                            reacquire=Reacquisition(9, "exhausted"))
         self.assertEqual(rejected.phase, "safe_hold")
+
+
+class LiveExhaustionTests(unittest.TestCase):
+    """MissionFsm and Homing alternate on one shared memory, as in the decision cycle.
+
+    An age-0 ray arms both the FSM stop anchor and the homing episode. Graph poses then zigzag
+    outside the stop box; their ages count up from 1, so the first ticks are a short dropout.
+    """
+
+    STEP_MS = 83  # about the 5-frame decision interval
+
+    @staticmethod
+    def _zigzag(count, *, step, turn):
+        return [graph(0.3 + step * (i % 2), 0.0, turn * (1 if i % 2 else -1), age=i + 1) for i in range(count)]
+
+    def _visit(self, poses):
+        shared = {STATE_KEY: PhaseState(phase="dock")}
+        fsm, homing = MissionFsm(), Homing()
+        rows = []
+        for tick, pose in enumerate(poses, start=1):
+            seam = contract(frame_index=tick, timestamp_ms=1000 + tick * self.STEP_MS, origin_fix=pose,
+                            envelope_pose=replace(pose, source="graph", age=0))
+            FILTER.write(shared, FilterOutcome(tick - 1, "feasible", None, None, "test plan"))
+            fsm.propose(context(shared, tick, seam))
+            state = shared[STATE_KEY]
+            candidate = homing.propose(context(shared, tick, seam))
+            rows.append((tick, pose, state, candidate.reason, shared.get(DOCK_KEY)))
+        return rows
+
+    def test_a_short_dropout_and_a_certifiable_anchor_keep_the_dock_leg(self):
+        rows = self._visit([fix(0.3)] + self._zigzag(12, step=0.01, turn=0.05))
+        dwell = commit_dwell_ticks(Homing().docking.cruise, rows[1][2].dt_s)
+        self.assertLess(dwell, rows[-1][1].age)  # the visit runs past the short dropout
+        for tick, pose, state, reason, commit in rows[1:]:
+            with self.subTest(tick=tick, age=pose.age):
+                self.assertEqual(state.phase, "dock")
+                self.assertFalse(exhausted(state.guard))
+                self.assertEqual(reason, "dock: origin")
+                self.assertIsNotNone(commit.leg)
+
+    def test_the_return_starts_on_the_first_tick_the_live_anchor_is_exhausted(self):
+        rows = self._visit([fix(0.3, 0.25)] + self._zigzag(12, step=0.1, turn=0.15))
+        first = next(tick for tick, _, state, _, _ in rows if exhausted(state.guard))
+        dwell = commit_dwell_ticks(Homing().docking.cruise, rows[1][2].dt_s)
+        self.assertGreater(rows[first - 1][1].age, dwell)  # past the short dropout
+        for tick, pose, state, reason, commit in rows[1:]:
+            with self.subTest(tick=tick, age=pose.age):
+                self.assertEqual(state.phase, "dock")
+                self.assertEqual(reason == "dock: return to last ray pose", tick >= first)
+                if tick >= first:
+                    self.assertEqual(commit, DockCommit(tick=tick))  # the displaced dock leg is dropped
+
+    def test_a_fresh_ray_in_the_box_during_the_return_stops(self):
+        rows = self._visit([fix(0.3, 0.25)] + self._zigzag(12, step=0.1, turn=0.15) + [fix(0.05)])
+        self.assertEqual(rows[-2][3], "dock: return to last ray pose")
+        self.assertEqual(rows[-1][2].phase, "stop")
+
+    def test_arrival_then_a_released_approach_enters_recovery_resuming_home(self):
+        rows = self._visit([fix(0.3)] + self._zigzag(12, step=0.1, turn=0.15))
+        reasons = [reason for _, _, _, reason, _ in rows]
+        gave_up = reasons.index("no clear arc toward reacquisition exhausted") + 1
+        self.assertEqual([state.phase for _, _, state, _, _ in rows[gave_up - 1:gave_up + 1]], ["dock", "recover"])
+        self.assertEqual(rows[gave_up][2].resume, "home")
+
+    def test_a_valid_stop_on_the_tick_after_exhaustion_outranks_recovery(self):
+        rows = self._visit([fix(0.3)] + self._zigzag(10, step=0.1, turn=0.15) + [fix(0.05)])
+        self.assertEqual(rows[-2][3], "no clear arc toward reacquisition exhausted")
+        self.assertEqual(rows[-1][2].phase, "stop")
 
 
 if __name__ == "__main__":

@@ -277,6 +277,7 @@ class Homing:
             committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction,
             moving_hint=moving_direction(shared), box=self.stop_box,
             held=commit.leg, progress=travel - commit.leg_from, live=live,
+            hold=commit_dwell_ticks(self.docking.cruise, dt) * dt,
         )
         if driven.reseed and measurement is not None and contract.envelope_pose is not None:
             envelope = contract.envelope_pose
@@ -284,7 +285,7 @@ class Homing:
                              oh=measurement.heading - envelope.heading, leg=None, leg_from=travel)
         if shared is not None:
             _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose,
-                          leg=driven.leg)
+                          leg=driven.leg, reseeded=driven.reseed)
         return driven.command, driven.leg is not None
 
 
@@ -340,9 +341,11 @@ def _advanced_travel(commit: DockCommit, pose: OriginFix) -> float:
 
 
 def _store_commit(shared, commit: DockCommit, direction: int, travel: float, *, tick: int, pose: OriginFix,
-                  leg: Capture | None = None) -> None:
+                  leg: Capture | None = None, reseeded: bool = False) -> None:
     if direction != commit.direction:
-        shared[DOCK_KEY] = DockCommit(direction=direction, tick=tick, x=pose.x, z=pose.z, leg=leg)
+        # A reseeded leg was planned on the measurement: its offset is carried whatever its direction.
+        offset = dict(ox=commit.ox, oz=commit.oz, oh=commit.oh) if reseeded else {}
+        shared[DOCK_KEY] = DockCommit(direction=direction, tick=tick, x=pose.x, z=pose.z, leg=leg, **offset)
         return
     # A setup leg keeps its start while the same first leg is driven, so its length is measured.
     same = (leg is not None and commit.leg is not None and leg.kind == commit.leg.kind == "setup"

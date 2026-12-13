@@ -23,7 +23,7 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.moti
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import MATCH_DISTANCE
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
-from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing
+from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing, _store_commit
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
@@ -320,6 +320,17 @@ class CommitmentTests(unittest.TestCase):
         self.assertEqual(shared[DOCK_KEY].direction, -1)
         self.assertEqual(shared[DOCK_KEY].leg.kind, "capture")
         self.assertLess(moved.command.throttle, direct.command.throttle)
+
+    def test_a_reseeded_leg_keeps_its_live_offset_through_a_direction_change(self):
+        commit = DockCommit(direction=-1, tick=10, x=0.40, z=0.0, ox=0.01, oz=0.02, oh=0.03)
+        pose = fix(0.35)
+        for reseeded, offset in ((True, (0.01, 0.02, 0.03)), (False, (None, None, None))):
+            with self.subTest(reseeded=reseeded):
+                shared = {}
+                _store_commit(shared, commit, 1, 0.1, tick=11, pose=pose, reseeded=reseeded)
+                stored = shared[DOCK_KEY]
+                self.assertEqual((stored.direction, stored.tick, stored.x, stored.z), (1, 11, pose.x, pose.z))
+                self.assertEqual((stored.ox, stored.oz, stored.oh), offset)
 
     def test_inconsistent_registration_replaces_the_dock_reference(self):
         plugin = Homing()

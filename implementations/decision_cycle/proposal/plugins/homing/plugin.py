@@ -35,7 +35,9 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     StopBox,
     sweep_command,
 )
-from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import RAY_HEADING_GATE, RAY_POSITION_GATE
+from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import (
+    RAY_HEADING_GATE, RAY_POSITION_GATE, exhausted,
+)
 from implementations.decision_cycle.proposal.shared.traversal_strategy.proposals import drive, inactive
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, REACQUIRE
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Reacquisition
@@ -152,11 +154,25 @@ class Homing:
         ))
         travel_pose = contract.envelope_pose or measurement
         command, leg_found = self._dock(context, driving_contract, goal, heading, commit=commit, dt=dt,
-                                        travel_pose=travel_pose)
-        if self._graph_only(contract, dt, self.stop_box.limit) and not leg_found:
-            command, reason, episode = self._reacquire(context, contract, mission.eps, episode,
-                                                       commit=commit, command=command, reason=reason)
+                                        travel_pose=travel_pose, measurement=measurement,
+                                        live=(dock_body_goal(measurement, envelope_heading), -measurement.heading))
+        if self._graph_only(contract, dt, self.stop_box.limit) and (
+                not leg_found or _anchor_exhausted(context.shared_memory)):
+            command, reason, episode = self._graph_fallback(context, contract, mission.eps, episode,
+                                                            commit=commit, command=command, reason=reason)
         return command, goal, reason, driving_contract, episode
+
+    def _graph_fallback(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode,
+                        *, commit: DockCommit, command: ProposedVehicleCommand | None, reason: str):
+        """``_reacquire`` on a graph-only dock. A dock leg it displaces is not left committed."""
+        shared = context.shared_memory
+        stored = None if shared is None else shared.get(DOCK_KEY)
+        chosen, reason, episode = self._reacquire(context, contract, eps, episode,
+                                                  commit=commit, command=command, reason=reason)
+        if chosen is not command and shared is not None and shared.get(DOCK_KEY) is stored:
+            # The dock leg stored this tick is not the command applied: drop that commitment.
+            shared[DOCK_KEY] = DockCommit(tick=context.frame_index)
+        return chosen, reason, episode
 
     def _note_ray(self, shared, contract: SpatialContract) -> Episode:
         """Record an age-0 valid ray inside the dock entry radius. One reached mid-attempt is a reacquisition."""
@@ -238,8 +254,14 @@ class Homing:
         return command, goal, reason
 
     def _dock(self, context: DecisionFrameContext, contract: SpatialContract,
-              goal: tuple[float, float], heading: float, *, commit: DockCommit, dt: float, travel_pose: OriginFix):
-        """Drive the committed leg. The mission machine decides when the pose is a stop."""
+              goal: tuple[float, float], heading: float, *, commit: DockCommit, dt: float, travel_pose: OriginFix,
+              live: tuple[tuple[float, float], float] | None = None, measurement: OriginFix | None = None):
+        """Drive the committed leg. The mission machine decides when the pose is a stop.
+
+        ``live`` is the goal on the current measurement. When the carried leg misses the box
+        there, the leg planned on the measurement is driven and the carried reference is
+        reseeded on that measurement.
+        """
         shared = context.shared_memory
         travel = _advanced_travel(commit, travel_pose)
         kinematics = contract.kinematics
@@ -254,8 +276,12 @@ class Homing:
             contract, goal, self.docking, eps=0.0 if mission is None else mission.eps, heading=heading,
             committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction,
             moving_hint=moving_direction(shared), box=self.stop_box,
-            held=commit.leg, progress=travel - commit.leg_from,
+            held=commit.leg, progress=travel - commit.leg_from, live=live,
         )
+        if driven.reseed and measurement is not None and contract.envelope_pose is not None:
+            envelope = contract.envelope_pose
+            commit = replace(commit, ox=measurement.x - envelope.x, oz=measurement.z - envelope.z,
+                             oh=measurement.heading - envelope.heading, leg=None, leg_from=travel)
         if shared is not None:
             _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose,
                           leg=driven.leg)
@@ -269,6 +295,12 @@ def _drop_stale_state(shared, phase: str | None) -> None:
     for key, kept in ((DOCK_KEY, phase == "dock"), (HOME_KEY, phase == "home"), (REACQUIRE_KEY, phase in LATCHED)):
         if not kept:
             shared.pop(key, None)
+
+
+def _anchor_exhausted(shared) -> bool:
+    """The mission's graph-stop anchor can no longer certify any stop (``graph_guard.exhausted``)."""
+    raw = None if shared is None else shared.get(STATE_KEY)
+    return isinstance(raw, PhaseState) and raw.guard is not None and exhausted(raw.guard)
 
 
 def _commit(shared) -> tuple[DockCommit, float]:

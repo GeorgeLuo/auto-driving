@@ -10,6 +10,7 @@ from implementations.decision_cycle.proposal.plugins.homing.plugin import (
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState, advance
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import commit_dwell_ticks
+from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import GraphAnchor, Pose2
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import REACQUIRE
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Reacquisition
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, mission
@@ -100,6 +101,33 @@ class EpisodeTests(unittest.TestCase):
                 shared = {REACQUIRE_KEY: Episode(anchor=fix(0.5), stage="returning")}
                 plugin.propose(context(shared, 3, contract(origin_fix=graph(0.9)), active=active))
                 self.assertEqual(REACQUIRE_KEY in shared, kept)
+
+
+class ExhaustedAnchorTests(unittest.TestCase):
+    """Graph-only dock where a terminal leg is found: the anchor's certificate decides who drives."""
+
+    def _propose(self, guard):
+        plugin = Homing()
+        shared = {REACQUIRE_KEY: Episode(anchor=fix(0.5, 0.2, 1.8)), DOCK_KEY: DockCommit(direction=-1, tick=0),
+                  STATE_KEY: PhaseState(phase="dock", dt_s=5.0 / 60.0, guard=guard)}
+        candidate = plugin.propose(context(shared, 5, contract(origin_fix=graph(0.3)), active=DOCK))
+        return candidate, shared
+
+    def test_a_still_certifiable_anchor_keeps_the_dock_leg(self):
+        ray = Pose2(0.0, 0.0, 0.0)
+        candidate, shared = self._propose(GraphAnchor(ray=ray, envelope0=None, k=10, length=0.1, turn=0.2,
+                                                      previous=ray))
+        self.assertNotIn("return to last ray pose", candidate.reason)
+        self.assertIsNotNone(shared[DOCK_KEY].leg)
+        self.assertEqual(shared[REACQUIRE_KEY].stage, "idle")
+
+    def test_an_exhausted_anchor_yields_to_the_return_and_drops_the_displaced_leg(self):
+        ray = Pose2(0.0, 0.0, 0.0)
+        candidate, shared = self._propose(GraphAnchor(ray=ray, envelope0=None, k=32, length=0.594378,
+                                                      turn=1.810895, previous=ray))
+        self.assertIn("return to last ray pose", candidate.reason)
+        self.assertEqual(shared[REACQUIRE_KEY].stage, "returning")
+        self.assertEqual(shared[DOCK_KEY], DockCommit(tick=5))
 
 
 FEASIBLE = FilterOutcome(9, "feasible", None, None, "test plan")

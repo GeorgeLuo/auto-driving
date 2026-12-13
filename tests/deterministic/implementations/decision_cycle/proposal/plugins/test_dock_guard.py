@@ -53,6 +53,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_gua
     GraphAnchor,
     Pose2,
     consider,
+    exhausted,
     graph_bound,
     headroom_ok,
 )
@@ -108,6 +109,29 @@ class ConstantLockTests(unittest.TestCase):
         self.assertFalse(headroom_ok(0.0, 0.35, low_pos, turned))
         travelled, _ = graph_bound(delta_pos=0.0, delta_hdg=0.0, k=1, length=1.0, turn=0.0, slip=0.0)
         self.assertFalse(headroom_ok(0.15, 0.0, travelled, low_hdg))
+
+
+class ExhaustionTests(unittest.TestCase):
+    def test_exhaustion_is_the_zero_residual_zero_slip_floor_above_the_grade(self):
+        ray = Pose2(0.0, 0.0, 0.0)
+        # Public S2+0 at 95463d77, decision 1010: k=32, L=0.594378, Theta=1.810895.
+        spent = GraphAnchor(ray=ray, envelope0=None, k=32, length=0.594378, turn=1.810895, previous=ray)
+        floor = graph_bound(delta_pos=0.0, delta_hdg=0.0, k=32, length=0.594378, turn=1.810895, slip=0.0)
+        self.assertAlmostEqual(floor[0], 0.349722, places=6)
+        self.assertTrue(exhausted(spent))
+        self.assertFalse(headroom_ok(0.0, 0.0, *floor))
+        # Decision 1008 of the same anchor: k=30, L=0.547266, Theta=1.668722, floor 0.325193 <= 0.34.
+        earlier = replace(spent, k=30, length=0.547266, turn=1.668722)
+        self.assertAlmostEqual(graph_bound(delta_pos=0.0, delta_hdg=0.0, k=30, length=0.547266, turn=1.668722,
+                                           slip=0.0)[0], 0.325193, places=5)
+        self.assertFalse(exhausted(earlier))
+
+    def test_a_short_dropout_is_not_exhausted_until_its_turn_alone_spends_the_heading_grade(self):
+        ray = Pose2(0.0, 0.0, 0.0)
+        short = GraphAnchor(ray=ray, envelope0=None, k=5, length=0.10, turn=0.2, previous=ray)
+        self.assertFalse(exhausted(short))
+        turn = (GRADE_HEADING - RAY_HEADING_GATE) / (ODOM_BOUND_SCALE * ODOM_HDG_DRIFT)
+        self.assertTrue(exhausted(replace(short, turn=turn)))
 
 
 class GraphStopTests(unittest.TestCase):
@@ -268,7 +292,8 @@ class CommitmentTests(unittest.TestCase):
         held = DockCommit(direction=-1, tick=10, x=0.40, z=0.0, ox=0.0, oz=0.0, oh=0.0)
         env = replace(fix(0.35, 0.01, 0.02), source="graph")
         commands = []
-        for jitter in (-0.06, 0, 0.06):
+        # The carried reverse capture still ends and brakes in the box on these measurements.
+        for jitter in (-0.06, -0.03, 0):
             shared = {DOCK_KEY: held}
             measurement = fix(env.x + jitter, env.z, env.heading + jitter)
             commands.append(plugin.propose(context(shared, 11, contract(
@@ -278,6 +303,23 @@ class CommitmentTests(unittest.TestCase):
         direct = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=env), active=active))
         self.assertIsNotNone(direct.command)
         self.assertEqual(commands, [direct.command] * len(commands))
+
+    def test_a_carried_capture_that_misses_the_box_on_the_measurement_is_reseeded(self):
+        plugin = Homing()
+        active = mission("dock", "homing", target=None)
+        held = DockCommit(direction=-1, tick=10, x=0.40, z=0.0, ox=0.0, oz=0.0, oh=0.0)
+        env = replace(fix(0.35, 0.01, 0.02), source="graph")
+        direct = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=env), active=active))
+        shared = {DOCK_KEY: held}
+        measurement = fix(env.x + 0.06, env.z, env.heading + 0.06)
+        moved = plugin.propose(context(shared, 11, contract(origin_fix=measurement, envelope_pose=env),
+                                       active=active))
+        # The origin measures 0.06 farther: the carried capture ends short of the box there.
+        self.assertAlmostEqual(shared[DOCK_KEY].ox, 0.06)
+        self.assertAlmostEqual(shared[DOCK_KEY].oh, 0.06)
+        self.assertEqual(shared[DOCK_KEY].direction, -1)
+        self.assertEqual(shared[DOCK_KEY].leg.kind, "capture")
+        self.assertLess(moved.command.throttle, direct.command.throttle)
 
     def test_inconsistent_registration_replaces_the_dock_reference(self):
         plugin = Homing()

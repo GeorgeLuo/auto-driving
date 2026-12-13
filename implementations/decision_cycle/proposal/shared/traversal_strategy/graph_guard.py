@@ -133,6 +133,18 @@ def graph_bound(*, delta_pos: float, delta_hdg: float, k: int, length: float, tu
     return b_pos, b_hdg
 
 
+def exhausted(anchor: GraphAnchor) -> bool:
+    """No pose can pass ``headroom_ok`` on this anchor any more.
+
+    ``graph_bound`` with zero residual and zero slip is a floor: every term is
+    nonnegative, and ``k``, ``length`` and ``turn`` only grow until a fresh anchor.
+    Once that floor alone exceeds the grade, even ``d = 0`` and ``|h| = 0`` fail.
+    """
+    b_pos, b_hdg = graph_bound(delta_pos=0.0, delta_hdg=0.0, k=anchor.k, length=anchor.length,
+                               turn=anchor.turn, slip=0.0)
+    return b_pos > GRADE_POSITION or b_hdg > GRADE_HEADING
+
+
 def headroom_ok(distance: float, abs_heading: float, b_pos: float, b_hdg: float) -> bool:
     """True when the reported pose plus the bound still sits inside the strict grade."""
     return distance + b_pos <= GRADE_POSITION and abs_heading + b_hdg <= GRADE_HEADING

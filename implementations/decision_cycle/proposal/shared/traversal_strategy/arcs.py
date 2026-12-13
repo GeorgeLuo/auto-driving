@@ -609,6 +609,7 @@ class DockDrive:
     command: ProposedVehicleCommand | None
     direction: int
     leg: Capture | None = None  # the terminal leg driven, when ``box`` was given and one was found
+    reseed: bool = False  # the carried plan missed the box on the measurement; this leg was planned on it
 
 
 def committed_arc(candidates: list[Arc], point: tuple[float, float], heading: float | None, *,
@@ -896,11 +897,15 @@ def terminal_leg(candidates: list[Arc], point: tuple[float, float], heading: flo
 def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
                heading: float | None, committed: int, dwell_complete: bool, reaction: float,
                moving_hint: int = 0, box: StopBox | None = None, held: Capture | None = None,
-               progress: float = 0.0) -> DockDrive:
+               progress: float = 0.0, live: tuple[tuple[float, float], float | None] | None = None) -> DockDrive:
     """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15.
 
     With ``box``, a terminal leg into the stop box (``terminal_leg``) takes precedence
     over the committed-leg comparison; without one the existing choice is unchanged.
+    ``goal`` is the carried dock reference, which holds a leg through registration
+    jitter. ``live`` is the same goal and heading on the current measurement: a
+    terminal leg whose end or braking pose no longer reaches the box there is
+    released, and the leg is planned again on the measurement (``DockDrive.reseed``).
     """
     fix, kinematics = contract.origin_fix, contract.kinematics
     if fix is None or kinematics is None:
@@ -912,29 +917,95 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
     sampled = arcs(kinematics, contract.envelope, horizon=driving.horizon, count=driving.count,
                    z_score=z_score, reverse=True, margin=MARGIN)
     clearance = PolarClearance.from_envelope(contract.envelope, z_score, MARGIN)
+    reseed = False
     if box is not None:
-        leg = terminal_leg(
-            sampled, point, facing, committed=committed, box=box, lag_travel=reaction * driving.cruise,
-            clearance=clearance, radius=radius, driving=driving, moving=moving_hint, held=held, progress=progress,
+        driven, point, facing, reseed = _terminal_drive(
+            contract, sampled, (point, facing), driving, reaction=reaction, held=held, progress=progress,
+            live=None if live is None else _frame(fix, live),
+            committed=committed, box=box, clearance=clearance, radius=radius, moving=moving_hint,
         )
-        throttle = 0.0 if leg is None else _terminal_throttle(leg, driving, reaction, contract.envelope)
-        if leg is not None and throttle > 0.0:
-            return DockDrive(command(leg.arc, kinematics, throttle), leg.arc.direction, leg)
+        if driven is not None:
+            return driven
         committed, dwell_complete = _after_setup(held, committed, dwell_complete)
     arc, direction = committed_dock_arc(
         sampled, point, facing, radius=radius, driving=driving, clearance=clearance,
         committed=committed, dwell_complete=dwell_complete, moving_hint=moving_hint,
     )
     if arc is None:
-        return DockDrive(None, 0)
-    remaining = to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight)
-    throttle = dock_throttle(driving.cruise if arc.direction > 0 else driving.reverse_cruise,
-                             driving.slow_within, remaining, reaction)
+        return DockDrive(None, 0, reseed=reseed)
+    throttle = dock_throttle(driving.cruise if arc.direction > 0 else driving.reverse_cruise, driving.slow_within,
+                             to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight), reaction)
     if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
         throttle = min(throttle, ZERO_PARALLAX_CAP)
-    if box is not None and math.hypot(*point) <= 2 * box.position and _no_usable_arc(sampled, committed):
+    if box is not None and _no_usable_arc(sampled, committed) and not _turns_back_inside(
+            arc, point, box, reaction * driving.cruise):
         direction = 0
-    return DockDrive(command(arc, kinematics, throttle), direction)
+    return DockDrive(command(arc, kinematics, throttle), direction, reseed=reseed)
+
+
+def _turns_back_inside(arc: Arc, point: tuple[float, float], box: StopBox, reach: float) -> bool:
+    """Whether ``arc``, driven its clear travel up to ``reach``, stays inside the dock limit at every STEP.
+
+    ``dock_drive`` passes the reaction travel: a fallback committed now can still be braked,
+    and turned back, inside the limit. One that cannot is not committed and is re-planned.
+    """
+    travel = min(arc.travel, reach)
+    steps = max(1, math.ceil(travel / STEP))
+    return all(_inside(pose_on_arc(arc.curvature, arc.direction * min(step * STEP, travel)), point, box)
+               for step in range(1, steps + 1))
+
+
+def _terminal_drive(contract: SpatialContract, sampled: list[Arc], carried: tuple[tuple[float, float], float | None],
+                    driving: Driving, *, reaction: float, held: Capture | None, progress: float,
+                    live: tuple[tuple[float, float], float | None] | None,
+                    **plan) -> tuple[DockDrive | None, tuple[float, float], float | None, bool]:
+    """The terminal leg's drive, or None for the committed-leg fallback, and the goal it was planned on."""
+    plan.update(lag_travel=reaction * driving.cruise, driving=driving)
+    leg = terminal_leg(sampled, *carried, held=held, progress=progress, **plan)
+    leg, point, facing, reseed = _checked_on_measurement(leg, sampled, carried, live, plan)
+    throttle = 0.0 if leg is None else _terminal_throttle(leg, driving, reaction, contract.envelope)
+    if leg is not None and throttle > 0.0 and contract.kinematics is not None:
+        drive = DockDrive(command(leg.arc, contract.kinematics, throttle), leg.arc.direction, leg, reseed)
+        return drive, point, facing, reseed
+    return None, point, facing, reseed
+
+
+def _checked_on_measurement(leg: Capture | None, sampled: list[Arc], carried: tuple[tuple[float, float], float | None],
+                            measured: tuple[tuple[float, float], float | None] | None,
+                            plan: dict) -> tuple[Capture | None, tuple[float, float], float | None, bool]:
+    """``leg`` on the carried goal while it ``reaches_box`` on the measured one, else a leg planned there.
+
+    Returns the leg, the goal and heading it was planned on, and whether that is the measurement.
+    """
+    if leg is None or measured is None or reaches_box(
+            leg, *measured, box=plan["box"], lag_travel=plan["lag_travel"], clearance=plan["clearance"],
+            radius=plan["radius"]):
+        return leg, *carried, False
+    # The carried plan misses the box from the measured pose: plan a new leg there.
+    return terminal_leg(sampled, *measured, **plan), *measured, True
+
+
+def _frame(fix: OriginFix, live: tuple[tuple[float, float], float | None]) -> tuple[tuple[float, float], float | None]:
+    """``live`` goal and heading in the body frame ``dock_drive`` plans in."""
+    (x, z), heading = live
+    return body_point(fix, x, z), None if heading is None else math.remainder(heading - fix.heading, math.tau)
+
+
+def reaches_box(leg: Capture, point: tuple[float, float], heading: float | None, *, box: StopBox, lag_travel: float,
+                clearance: PolarClearance, radius: float) -> bool:
+    """Whether ``leg`` still ends, and brakes, in the stop box around ``point``.
+
+    A capture's end and braking pose must both be boxed. A setup must leave a
+    clear ``_second_leg_stop`` from its first-leg end, as ``outward_setup`` requires.
+    """
+    arc = leg.arc
+    if leg.kind == "capture":
+        return (_boxed(pose_on_arc(arc.curvature, arc.direction * leg.travel), point, heading, box)
+                and _boxed(pose_on_arc(arc.curvature, arc.direction * leg.remaining), point, heading, box))
+    start = pose_on_arc(arc.curvature, arc.direction * leg.travel)
+    return any(_second_leg_stop(clearance, start, curvature, leg.then, point=point, heading=heading, box=box,
+                                lag_travel=lag_travel) is not None
+               for curvature in (-1.0 / radius, 0.0, 1.0 / radius))
 
 
 def _no_usable_arc(sampled: list[Arc], committed: int) -> bool:

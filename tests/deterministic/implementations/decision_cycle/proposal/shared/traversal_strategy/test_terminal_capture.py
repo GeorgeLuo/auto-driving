@@ -8,14 +8,17 @@ from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_K
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
     STEP,
+    Arc,
     Capture,
     PolarClearance,
     StopBox,
+    _turns_back_inside,
     arcs,
     dock_drive,
     held_setup,
     outward_setup,
     pose_on_arc,
+    reaches_box,
     terminal_capture,
     terminal_leg,
 )
@@ -147,6 +150,68 @@ class TerminalCaptureTests(unittest.TestCase):
         self.assertIsNotNone(leg)
         self.assertEqual(leg.kind, "capture")
         self.assertEqual(shared[DOCK_KEY].direction, -1)
+
+
+class LiveRevalidationTests(unittest.TestCase):
+    def test_a_capture_reaches_the_box_only_where_its_end_and_braking_pose_are_boxed(self):
+        point, heading = (-0.3, 0.0), 0.0
+        capture = terminal_capture(_sampled(envelope()), point, heading, direction=-1, box=BOX,
+                                   lag_travel=0.04, reverse_weight=DOCKING.reverse_weight,
+                                   radius=KINEMATICS.turn_radius)
+        clearance = PolarClearance.from_envelope(envelope(), 2.0, 0.0)
+        check = dict(box=BOX, lag_travel=0.04, clearance=clearance, radius=KINEMATICS.turn_radius)
+        self.assertTrue(reaches_box(capture, point, heading, **check))
+        self.assertFalse(reaches_box(capture, (-0.3 - 2 * BOX.position, 0.0), heading, **check))
+        self.assertFalse(reaches_box(capture, point, heading + 2 * BOX.heading, **check))
+
+    def test_a_setup_reaches_the_box_only_with_a_second_leg_from_its_first_leg_end(self):
+        point, heading = (-0.1, 0.2), 0.0
+        sampled = _sampled(envelope())
+        clearance = PolarClearance.from_envelope(envelope(), 2.0, 0.0)
+        setup = outward_setup(sampled, point, heading, clearance=clearance, radius=KINEMATICS.turn_radius, box=BOX,
+                              lag_travel=0.04, reverse_weight=DOCKING.reverse_weight, cusp=DOCKING.cusp, moving=0)
+        check = dict(box=BOX, lag_travel=0.04, clearance=clearance, radius=KINEMATICS.turn_radius)
+        self.assertTrue(reaches_box(setup, point, heading, **check))
+        self.assertFalse(reaches_box(setup, (5.0, 5.0), heading, **check))
+
+    def test_dock_drive_keeps_a_carried_leg_valid_on_the_measurement_and_reseeds_one_that_is_not(self):
+        seam = contract(envelope=envelope(), origin_fix=fix())
+        common = dict(eps=0.002, heading=0.0, committed=-1, dwell_complete=False, reaction=0.1, box=BOX)
+        carried = dock_drive(seam, (-0.3, 0.0), DOCKING, **common)
+        self.assertEqual(carried.leg.kind, "capture")
+        same = dock_drive(seam, (-0.3, 0.0), DOCKING, live=((-0.3, 0.0), 0.0), **common)
+        self.assertFalse(same.reseed)
+        self.assertEqual((same.command, same.leg), (carried.command, carried.leg))
+        far = (-0.3 - 2 * BOX.position, 0.0)
+        moved = dock_drive(seam, (-0.3, 0.0), DOCKING, live=(far, 0.0), **common)
+        self.assertTrue(moved.reseed)
+        self.assertEqual(moved.command, dock_drive(seam, far, DOCKING, **common).command)
+        self.assertNotEqual(moved.command, carried.command)
+
+
+class FallbackRetentionTests(unittest.TestCase):
+    def test_a_fallback_that_stays_inside_the_dock_limit_is_retained(self):
+        point = (-0.17, 0.0)  # origin behind, well inside the limit
+        self.assertTrue(_turns_back_inside(Arc(0.0, 1, 0.9, pose_on_arc(0.0, 0.9)), point, BOX, 0.3))
+
+    def test_a_fallback_that_leaves_the_dock_limit_within_its_reach_is_released(self):
+        point = (-0.5, 0.0)
+        self.assertFalse(_turns_back_inside(Arc(0.0, 1, 0.9, pose_on_arc(0.0, 0.9)), point, BOX, 0.4))
+
+    def test_clearance_cut_travel_bounds_the_check(self):
+        point = (-0.5, 0.0)
+        self.assertTrue(_turns_back_inside(Arc(0.0, 1, 0.2, pose_on_arc(0.0, 0.2)), point, BOX, 0.4))
+
+    def test_a_blocked_committed_direction_commits_a_fallback_that_brakes_inside_the_limit(self):
+        seam = contract(envelope=_rear_blocked(0.0), origin_fix=fix())
+        kwargs = dict(eps=0.002, heading=2.0, committed=-1, dwell_complete=True, reaction=0.1, box=BOX)
+        near = dock_drive(seam, (-0.3, 0.2), DOCKING, **kwargs)
+        self.assertGreater(near.command.throttle, 0.0)
+        self.assertEqual(near.direction, 1)
+        # At the limit, forward travel within the braking reach leaves it: the fallback is re-planned.
+        edge = dock_drive(seam, (-BOX.limit + 0.01, 0.0), DOCKING, **kwargs)
+        self.assertGreater(edge.command.throttle, 0.0)
+        self.assertEqual(edge.direction, 0)
 
 
 if __name__ == "__main__":

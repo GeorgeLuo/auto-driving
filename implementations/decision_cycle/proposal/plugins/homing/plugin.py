@@ -277,7 +277,6 @@ class Homing:
             committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction,
             moving_hint=moving_direction(shared), box=self.stop_box,
             held=commit.leg, progress=travel - commit.leg_from, live=live,
-            hold=commit_dwell_ticks(self.docking.cruise, dt) * dt,
         )
         if driven.reseed and measurement is not None and contract.envelope_pose is not None:
             envelope = contract.envelope_pose

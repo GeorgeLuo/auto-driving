@@ -897,8 +897,7 @@ def terminal_leg(candidates: list[Arc], point: tuple[float, float], heading: flo
 def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
                heading: float | None, committed: int, dwell_complete: bool, reaction: float,
                moving_hint: int = 0, box: StopBox | None = None, held: Capture | None = None,
-               progress: float = 0.0, live: tuple[tuple[float, float], float | None] | None = None,
-               hold: float = 0.0) -> DockDrive:
+               progress: float = 0.0, live: tuple[tuple[float, float], float | None] | None = None) -> DockDrive:
     """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15.
 
     With ``box``, a terminal leg into the stop box (``terminal_leg``) takes precedence
@@ -907,7 +906,6 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
     jitter. ``live`` is the same goal and heading on the current measurement: a
     terminal leg whose end or braking pose no longer reaches the box there is
     released, and the leg is planned again on the measurement (``DockDrive.reseed``).
-    ``hold`` is the time a committed leg is held before a cost comparison may release it.
     """
     fix, kinematics = contract.origin_fix, contract.kinematics
     if fix is None or kinematics is None:
@@ -939,43 +937,22 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
                              to_go((0.0, 0.0, 0.0), point, facing, radius, driving.reverse_weight), reaction)
     if crosses_zero_parallax(contract.envelope, arc.curvature, arc.direction, arc.travel):
         throttle = min(throttle, ZERO_PARALLAX_CAP)
-    if box is not None and _no_usable_arc(sampled, committed) and not _fallback_commits(
-            arc, (point, facing), box, path=_applied_path(throttle, hold, reaction, radius), clearance=clearance,
-            turn_back=committed, radius=radius, lag_travel=reaction * driving.cruise):
+    if box is not None and _no_usable_arc(sampled, committed) and not _turns_back_inside(
+            arc, point, box, reaction * driving.cruise):
         direction = 0
     return DockDrive(command(arc, kinematics, throttle), direction, reseed=reseed)
 
 
-def _applied_path(throttle: float, hold: float, reaction: float, radius: float) -> float:
-    """Travel a committed leg covers at ``throttle`` before it can be released and braked.
+def _turns_back_inside(arc: Arc, point: tuple[float, float], box: StopBox, reach: float) -> bool:
+    """Whether ``arc``, driven its clear travel up to ``reach``, stays inside the dock limit at every STEP.
 
-    ``_dock`` holds a leg for ``hold`` seconds or ``radius / 2`` of travel, whichever is first;
-    the reaction time then passes before a new command takes effect.
+    ``dock_drive`` passes the reaction travel: a fallback committed now can still be braked,
+    and turned back, inside the limit. One that cannot is not committed and is re-planned.
     """
-    speed = abs(throttle)
-    return min(speed * hold, radius / 2.0) + speed * reaction
-
-
-def _fallback_commits(arc: Arc, goal: tuple[tuple[float, float], float | None], box: StopBox, *, path: float,
-                      clearance: PolarClearance, turn_back: int, radius: float, lag_travel: float) -> bool:
-    """Whether a fallback for the blocked ``turn_back`` direction is committed rather than re-planned.
-
-    It must be clear for its whole applied ``path``. A path that leaves the dock limit hands the
-    approach back to homing. One that stays inside must end where a ``turn_back`` second leg
-    ends and brakes in the stop box; otherwise the commitment only carries the body away from
-    the box, so the leg is re-planned each decision instead.
-    """
-    if arc.travel + 1e-9 < path:
-        return False
-    point, heading = goal
-    steps = max(1, math.ceil(path / STEP - 1e-9))
-    if not all(_inside(pose_on_arc(arc.curvature, arc.direction * min(step * STEP, path)), point, box)
-               for step in range(1, steps + 1)):
-        return True
-    end = pose_on_arc(arc.curvature, arc.direction * path)
-    return any(_second_leg_stop(clearance, end, curvature, turn_back, point=point, heading=heading, box=box,
-                                lag_travel=lag_travel) is not None
-               for curvature in (-1.0 / radius, 0.0, 1.0 / radius))
+    travel = min(arc.travel, reach)
+    steps = max(1, math.ceil(travel / STEP))
+    return all(_inside(pose_on_arc(arc.curvature, arc.direction * min(step * STEP, travel)), point, box)
+               for step in range(1, steps + 1))
 
 
 def _terminal_drive(contract: SpatialContract, sampled: list[Arc], carried: tuple[tuple[float, float], float | None],

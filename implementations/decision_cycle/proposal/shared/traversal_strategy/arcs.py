@@ -976,7 +976,10 @@ def _checked_on_measurement(leg: Capture | None, sampled: list[Arc], carried: tu
     """``leg`` on the carried goal while it ``reaches_box`` on the measured one, else a leg planned there.
 
     A leg planned on the measurement replaces the carried one only in the same direction: one
-    measurement does not reverse the leg in force, which is still feasible on the carried goal.
+    measurement does not reverse the leg in force, so that direction is searched on the
+    measurement before a reversing leg is given up. A leg that fails on the measurement is never
+    driven: with no validated replacement it is released (None), and the carried goal stays the
+    reference for the fallback, so an empty search does not reseed the offset.
     Returns the leg, the goal and heading it was planned on, and whether that is the measurement.
     """
     if leg is None or measured is None or reaches_box(
@@ -986,7 +989,12 @@ def _checked_on_measurement(leg: Capture | None, sampled: list[Arc], carried: tu
     # The carried plan misses the box from the measured pose: plan a new leg there.
     replanned = terminal_leg(sampled, *measured, **plan)
     if replanned is not None and replanned.arc.direction != leg.arc.direction:
-        return leg, *carried, False
+        driving = plan["driving"]
+        replanned = terminal_capture(sampled, *measured, direction=leg.arc.direction, box=plan["box"],
+                                     lag_travel=plan["lag_travel"], reverse_weight=driving.reverse_weight,
+                                     radius=plan["radius"])
+    if replanned is None:
+        return None, *carried, False
     return replanned, *measured, True
 
 

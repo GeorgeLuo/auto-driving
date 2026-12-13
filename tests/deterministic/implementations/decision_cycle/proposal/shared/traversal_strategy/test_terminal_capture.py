@@ -193,12 +193,27 @@ class LiveRevalidationTests(unittest.TestCase):
     def test_a_measurement_alone_does_not_reverse_the_leg_in_force(self):
         seam = contract(envelope=envelope(), origin_fix=fix())
         common = dict(eps=0.002, heading=0.0, committed=-1, dwell_complete=False, reaction=0.1, box=BOX)
-        carried = dock_drive(seam, (-0.3, 0.0), DOCKING, **common)
+        self.assertEqual(dock_drive(seam, (-0.3, 0.0), DOCKING, **common).leg.arc.direction, -1)
         ahead = (0.3, 0.0)  # measured ahead: only a forward leg reaches the box there
         self.assertEqual(dock_drive(seam, ahead, DOCKING, **{**common, "committed": 1}).leg.arc.direction, 1)
-        kept = dock_drive(seam, (-0.3, 0.0), DOCKING, live=(ahead, 0.0), **common)
-        self.assertFalse(kept.reseed)
-        self.assertEqual((kept.command, kept.leg), (carried.command, carried.leg))
+        released = dock_drive(seam, (-0.3, 0.0), DOCKING, live=(ahead, 0.0), **common)
+        # The carried leg misses the box on the measurement and no backward leg reaches it there:
+        # it is released, not driven, and the carried reference is not reseeded.
+        self.assertFalse(released.reseed)
+        self.assertIsNone(released.leg)
+        self.assertNotEqual(released.direction, 1)
+
+    def test_an_empty_search_on_the_measurement_releases_the_leg_without_reseeding(self):
+        seam = contract(envelope=envelope(), origin_fix=fix())
+        common = dict(eps=0.002, heading=0.0, committed=-1, dwell_complete=False, reaction=0.1, box=BOX)
+        self.assertEqual(dock_drive(seam, (-0.3, 0.0), DOCKING, **common).leg.kind, "capture")
+        lost = (5.0, 5.0)  # beyond the dock limit: no terminal leg is planned there
+        self.assertIsNone(dock_drive(seam, lost, DOCKING, **common).leg)
+        released = dock_drive(seam, (-0.3, 0.0), DOCKING, live=(lost, 0.0), **common)
+        self.assertFalse(released.reseed)
+        self.assertIsNone(released.leg)
+        fallback = dock_drive(seam, (-0.3, 0.0), DOCKING, **{**common, "box": None})
+        self.assertEqual(released.command, fallback.command)
 
 
 class FallbackRetentionTests(unittest.TestCase):

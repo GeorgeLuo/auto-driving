@@ -10,7 +10,7 @@ from implementations.decision_cycle.proposal.plugins.homing.plugin import (
 )
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState, advance
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
-from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import commit_dwell_ticks
+from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import Arc, Capture, commit_dwell_ticks
 from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import GraphAnchor, Pose2, exhausted
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import REACQUIRE
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Reacquisition
@@ -72,10 +72,13 @@ class EpisodeTests(unittest.TestCase):
         anchor = graph(0.6, 0.3, 2.0)
         shared = {REACQUIRE_KEY: Episode(anchor=replace(anchor, source="ray_registration", age=0), stage="returning",
                                          tried=1), DOCK_KEY: DockCommit(direction=1, tick=0)}
-        plugin.propose(context(shared, 5, contract(origin_fix=anchor), active=DOCK))
+        arrived = plugin.propose(context(shared, 5, contract(origin_fix=anchor), active=DOCK))
         self.assertEqual(shared[REACQUIRE_KEY].stage, "approach")
         self.assertEqual(shared[REACQUIRE_KEY].approach, -1)
         self.assertEqual(shared[DOCK_KEY].direction, -1)
+        # The approach is credited with the command that drives it, not the one that lost the ray.
+        self.assertLess(arrived.command.throttle, 0.0)
+        self.assertIn("different approach", arrived.reason)
         # The different approach ends when its direction is released without a ray or a capture.
         shared[DOCK_KEY] = DockCommit(direction=1, tick=6)
         exhausted = plugin.propose(context(shared, 9, contract(origin_fix=anchor), active=DOCK))
@@ -84,6 +87,18 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual(shared[REACQUIRE_KEY].stage, "spent")
         plugin.propose(context(shared, 10, contract(origin_fix=anchor), active=DOCK))
         self.assertEqual(REACQUIRE.read(shared).status, "idle")
+
+    def test_a_capture_planned_in_the_other_direction_is_not_a_released_approach(self):
+        plugin = Homing()
+        anchor = graph(0.6, 0.3, 2.0)
+        capture = Capture(Arc(0.0, 1, 0.3, (0.3, 0.0, 0.0)), 0.3, 0.2, (0.3, 0.0, 0.0), "capture")
+        for leg, stage in ((capture, "approach"), (None, "spent")):
+            with self.subTest(leg=leg):
+                shared = {REACQUIRE_KEY: Episode(anchor=replace(anchor, source="ray_registration", age=0),
+                                                 stage="approach", tried=1, approach=-1),
+                          DOCK_KEY: DockCommit(direction=1, tick=6, leg=leg)}
+                plugin.propose(context(shared, 9, contract(origin_fix=anchor), active=DOCK))
+                self.assertEqual(shared[REACQUIRE_KEY].stage, stage)
 
     def test_blocked_return_is_exhaustion(self):
         plugin = Homing()
@@ -219,8 +234,16 @@ class LiveExhaustionTests(unittest.TestCase):
         self.assertEqual([state.phase for _, _, state, _, _ in rows[gave_up - 1:gave_up + 1]], ["dock", "recover"])
         self.assertEqual(rows[gave_up][2].resume, "home")
 
+    def test_arrival_without_a_leg_that_drives_the_other_way_is_exhaustion(self):
+        rows = self._visit([fix(0.3)] + self._zigzag(10, step=0.1, turn=0.15))
+        # Tick 9 arrives at the ray pose; no forward leg is found there, so no approach is credited.
+        exhausted = next(row for row in rows if row[3] == "no clear arc toward reacquisition exhausted")
+        self.assertEqual(exhausted[0], 9)
+        self.assertEqual(exhausted[4].direction, 0)
+        self.assertEqual(rows[-1][2].phase, "recover")
+
     def test_a_valid_stop_on_the_tick_after_exhaustion_outranks_recovery(self):
-        rows = self._visit([fix(0.3)] + self._zigzag(10, step=0.1, turn=0.15) + [fix(0.05)])
+        rows = self._visit([fix(0.3)] + self._zigzag(8, step=0.1, turn=0.15) + [fix(0.05)])
         self.assertEqual(rows[-2][3], "no clear arc toward reacquisition exhausted")
         self.assertEqual(rows[-1][2].phase, "stop")
 

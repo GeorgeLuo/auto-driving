@@ -321,6 +321,25 @@ class CommitmentTests(unittest.TestCase):
         self.assertEqual(shared[DOCK_KEY].leg.kind, "capture")
         self.assertLess(moved.command.throttle, direct.command.throttle)
 
+    def test_an_empty_search_on_the_measurement_keeps_the_offset_and_steers_on_the_measurement(self):
+        plugin = Homing()
+        active = mission("dock", "homing", target=None)
+        held = DockCommit(direction=-1, tick=10, x=0.40, z=0.0, ox=0.0, oz=0.0, oh=0.0)
+        env = replace(fix(0.35, 0.01, 0.02), source="graph")
+        # Within twice the ray gates of the carried pose, so the carried reference stays consistent.
+        measurement = fix(env.x - 0.1, env.z - 0.2, env.heading - 0.2)
+        shared = {DOCK_KEY: held}
+        released = plugin.propose(context(shared, 11, contract(origin_fix=measurement, envelope_pose=env),
+                                          active=active))
+        # No terminal leg reaches the box on the measurement: none is held and the offset is not written.
+        self.assertIsNone(shared[DOCK_KEY].leg)
+        self.assertEqual((shared[DOCK_KEY].ox, shared[DOCK_KEY].oz, shared[DOCK_KEY].oh), (0.0, 0.0, 0.0))
+        on_measurement = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=measurement),
+                                                active=active))
+        on_carried = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=env), active=active))
+        self.assertEqual(released.command.steering, on_measurement.command.steering)
+        self.assertNotEqual(released.command.steering, on_carried.command.steering)
+
     def test_a_reseeded_leg_keeps_its_live_offset_through_a_direction_change(self):
         commit = DockCommit(direction=-1, tick=10, x=0.40, z=0.0, ox=0.01, oz=0.02, oh=0.03)
         pose = fix(0.35)

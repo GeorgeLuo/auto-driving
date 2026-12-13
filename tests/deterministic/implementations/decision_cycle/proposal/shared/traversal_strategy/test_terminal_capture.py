@@ -212,7 +212,8 @@ class LiveRevalidationTests(unittest.TestCase):
         released = dock_drive(seam, (-0.3, 0.0), DOCKING, live=(lost, 0.0), **common)
         self.assertFalse(released.reseed)
         self.assertIsNone(released.leg)
-        fallback = dock_drive(seam, (-0.3, 0.0), DOCKING, **{**common, "box": None})
+        # The fallback is ranked on the measurement, as a drive planned there without a box.
+        fallback = dock_drive(seam, lost, DOCKING, **{**common, "box": None})
         self.assertEqual(released.command, fallback.command)
 
 

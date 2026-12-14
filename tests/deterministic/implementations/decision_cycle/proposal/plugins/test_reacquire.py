@@ -12,7 +12,7 @@ from implementations.decision_cycle.plan.shared.traversal_strategy.publication i
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
 from implementations.decision_cycle.proposal.plugins.homing.ledger import LEDGER_KEY
 from implementations.decision_cycle.proposal.plugins.homing.plugin import (
-    DOCK_KEY, REACQUIRE_KEY, DockCommit, DockPlan, Episode, Homing,
+    DOCK_KEY, PENDING_KEY, REACQUIRE_KEY, DockCommit, DockPlan, Episode, Homing, Pending,
 )
 from autonomy.decision_cycle.proposal.values import ProposedVehicleCommand
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState, advance
@@ -21,7 +21,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
 from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_guard import GraphAnchor, Pose2, exhausted
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import REACQUIRE
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Reacquisition
-from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, mission
+from tests.deterministic.implementations.decision_cycle.spatial_fixtures import publish, staged, contract, context, envelope, fix, mission
 
 DOCK = mission("dock", "homing", target=None)
 HOME = mission("home", "homing", target=None)
@@ -80,14 +80,19 @@ class EpisodeTests(unittest.TestCase):
         shared = {REACQUIRE_KEY: Episode(anchor=replace(anchor, source="ray_registration", age=0), stage="returning",
                                          tried=1), DOCK_KEY: DockCommit(direction=1, tick=0)}
         arrived = plugin.propose(context(shared, 5, contract(origin_fix=anchor), active=DOCK))
-        self.assertEqual(shared[REACQUIRE_KEY].stage, "approach")
-        self.assertEqual(shared[REACQUIRE_KEY].approach, -1)
-        self.assertEqual(shared[DOCK_KEY].direction, -1)
-        # The approach is credited with the command that drives it, not the one that lost the ray.
+        # The approach is staged with the command that drives it, not the one that lost the ray ...
+        self.assertEqual(shared[REACQUIRE_KEY].stage, "returning")
+        self.assertEqual((shared[PENDING_KEY].episode.stage, shared[PENDING_KEY].episode.approach), ("approach", -1))
+        self.assertEqual(staged(shared).direction, -1)
         self.assertLess(arrived.command.throttle, 0.0)
         self.assertIn("different approach", arrived.reason)
+        # ... and confirmed once that command's own application is credited.
+        publish(shared, arrived)
+        plugin.propose(context(shared, 6, contract(origin_fix=anchor), active=DOCK))
+        self.assertEqual((shared[REACQUIRE_KEY].stage, shared[REACQUIRE_KEY].approach), ("approach", -1))
         # The different approach ends when its direction is released without a ray or a capture.
         shared[DOCK_KEY] = DockCommit(direction=1, tick=6)
+        shared[PENDING_KEY] = Pending()
         exhausted = plugin.propose(context(shared, 9, contract(origin_fix=anchor), active=DOCK))
         self.assertIsNone(exhausted.command)
         self.assertEqual(REACQUIRE.read(shared), Reacquisition(9, "exhausted", 0))
@@ -141,7 +146,7 @@ class ExhaustedAnchorTests(unittest.TestCase):
         candidate, shared = self._propose(GraphAnchor(ray=ray, envelope0=None, k=10, length=0.1, turn=0.2,
                                                       previous=ray))
         self.assertNotIn("return to last ray pose", candidate.reason)
-        self.assertIsNotNone(shared[DOCK_KEY].leg)
+        self.assertIsNotNone(staged(shared).leg)
         self.assertEqual(shared[REACQUIRE_KEY].stage, "idle")
 
     def test_an_exhausted_anchor_yields_to_the_return_and_drops_the_displaced_leg(self):
@@ -150,7 +155,7 @@ class ExhaustedAnchorTests(unittest.TestCase):
                                                       turn=1.810895, previous=ray))
         self.assertIn("return to last ray pose", candidate.reason)
         self.assertEqual(shared[REACQUIRE_KEY].stage, "returning")
-        self.assertEqual(shared[DOCK_KEY], DockCommit(tick=5))
+        self.assertEqual(staged(shared), DockCommit(tick=5))
 
 
 class PlanningCommitmentTests(unittest.TestCase):
@@ -171,6 +176,7 @@ class PlanningCommitmentTests(unittest.TestCase):
         forward, backward = run(starts), run(starts[::-1])
         self.assertEqual(forward, backward[::-1])
         self.assertIs(shared[DOCK_KEY], held)
+        self.assertNotIn(PENDING_KEY, shared)
 
     def test_a_discarded_different_approach_stages_nothing_and_keeps_no_offset(self):
         rows = LiveExhaustionTests()._visit([fix(0.3)] + LiveExhaustionTests._zigzag(10, step=0.1, turn=0.15))
@@ -191,7 +197,7 @@ class InBoxContinuationTests(unittest.TestCase):
         candidate, shared = self._propose(graph(-0.1), DockCommit(direction=1, tick=0))
         self.assertEqual(candidate.reason, "dock: in-box continuation")
         self.assertGreater(candidate.command.throttle, 0.0)
-        self.assertAlmostEqual(shared[DOCK_KEY].near, 0.1)
+        self.assertAlmostEqual(staged(shared).near, 0.1)
         self.assertEqual(shared[REACQUIRE_KEY].stage, "idle")
 
     def test_an_outward_leg_lost_progress_or_a_pose_outside_the_box_falls_back(self):
@@ -199,7 +205,7 @@ class InBoxContinuationTests(unittest.TestCase):
             with self.subTest(pose=pose, near=near):
                 candidate, shared = self._propose(pose, DockCommit(direction=1, tick=0, near=near))
                 self.assertNotEqual(candidate.reason, "dock: in-box continuation")
-                self.assertIsNone(shared[DOCK_KEY].near)
+                self.assertIsNone(staged(shared).near)
 
     def test_the_last_direction_is_searched_when_the_ordinary_choice_turns_away(self):
         plugin = Homing()
@@ -229,7 +235,7 @@ class InBoxContinuationTests(unittest.TestCase):
         self.assertNotEqual(fresh.reason, "dock: in-box continuation")
         going, shared = self._propose(graph(-0.1), DockCommit(direction=1, tick=0, near=0.12), guard=spent)
         self.assertEqual(going.reason, "dock: in-box continuation")
-        self.assertAlmostEqual(shared[DOCK_KEY].near, 0.1)
+        self.assertAlmostEqual(staged(shared).near, 0.1)
 
 
 FEASIBLE = FilterOutcome(9, "feasible", None, None, "test plan")
@@ -282,7 +288,9 @@ class LiveExhaustionTests(unittest.TestCase):
             fsm.propose(context(shared, tick, seam))
             state = shared[STATE_KEY]
             candidate = homing.propose(context(shared, tick, seam))
-            rows.append((tick, pose, state, candidate.reason, shared.get(DOCK_KEY)))
+            pending = shared.get(PENDING_KEY)
+            rows.append((tick, pose, state, candidate.reason, None if pending is None else pending.commit))
+            publish(shared, candidate)  # the host applies the selected proposal before the next decision
         return rows
 
     def test_a_short_dropout_and_a_certifiable_anchor_keep_the_dock_leg(self):
@@ -338,6 +346,84 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def credit_transition(variant):
+    """One staged different approach, the application the host publishes for ``variant``, and the next state.
+
+    Returns ``(outcome, proposed, confirmed commit, confirmed episode)`` after the next decision consumed it.
+    """
+    plugin = Homing()
+    anchor = graph(0.6, 0.3, 2.0)
+    held = DockCommit(direction=1, tick=0)
+    shared = {REACQUIRE_KEY: Episode(anchor=replace(anchor, source="ray_registration", age=0), stage="returning",
+                                     tried=1), DOCK_KEY: held}
+    arrived = plugin.propose(context(shared, 5, contract(origin_fix=anchor), active=DOCK))
+    pid, throttle = arrived.proposal_id, arrived.command.throttle
+    capped = max(throttle, -0.3429)
+
+    def application(metadata, *, value=throttle, applied=True, mode="autonomy"):
+        return (ControlApplication("d5", mode, applied, "applied",
+                                   AutonomyControl(steering=0.0, throttle=value, metadata=metadata)),)
+
+    selected = {"plugin_ids": ["homing"], "proposal_ids": [pid], "proposal_id": pid, "plugin_id": "homing"}
+    variants = {
+        "direct": application(selected),
+        "composed_cap": application({"plugin_ids": ["homing"], "proposal_ids": [pid]}, value=capped),
+        "veto": application(selected, applied=False),
+        "displaced_plugin": application({"plugin_ids": ["recovery"], "proposal_ids": ["recovery:d5"],
+                                         "proposal_id": "recovery:d5", "plugin_id": "recovery"}),
+        "displaced_shared": application({"plugin_ids": ["homing", "recovery"], "proposal_ids": [pid, "recovery:d5"]}),
+        "stale": application({**selected, "proposal_ids": ["homing:d4"], "proposal_id": "homing:d4"}),
+        "missing_identity": application({}),
+        "manual": application(selected, mode="manual"),
+        "wrong_sign": application(selected, value=-throttle),
+    }
+    if variant == "consumed":
+        shared[CONTROL_APPLICATIONS_KEY] = variants["direct"]
+        plugin.propose(context(shared, 6, contract(origin_fix=anchor), active=DOCK))
+        before = (shared[DOCK_KEY], shared[REACQUIRE_KEY])
+        plugin.propose(context(shared, 7, contract(origin_fix=anchor), active=DOCK))  # no new application
+        assert (shared[DOCK_KEY], shared[REACQUIRE_KEY]) == before
+        return shared[LEDGER_KEY].credit, arrived.command.throttle, shared[DOCK_KEY], shared[REACQUIRE_KEY]
+    shared[CONTROL_APPLICATIONS_KEY] = variants[variant]
+    plugin.propose(context(shared, 6, contract(origin_fix=anchor), active=DOCK))
+    return shared[LEDGER_KEY].credit, arrived.command.throttle, shared[DOCK_KEY], shared[REACQUIRE_KEY]
+
+
+CREDIT_VARIANTS = {  # variant: (outcome, staged approach confirmed)
+    "direct": ("credited", True), "composed_cap": ("credited", True), "veto": ("vetoed", False),
+    "displaced_plugin": ("displaced", False), "displaced_shared": ("displaced", False), "stale": ("stale", False),
+    "consumed": ("consumed", True), "missing_identity": ("unknown", False), "manual": ("manual", False),
+    "wrong_sign": ("wrong_sign", False),
+}
+
+
+class ApplicationCreditTests(unittest.TestCase):
+    """A staged dock proposal is confirmed once, and only by its own applied publication in its direction."""
+
+    def test_each_reconciliation_outcome_confirms_or_keeps_the_last_state(self):
+        for variant, (outcome, confirmed) in CREDIT_VARIANTS.items():
+            with self.subTest(variant=variant):
+                got, throttle, commit, episode = credit_transition(variant)
+                self.assertLess(throttle, 0.0)
+                self.assertEqual(got, outcome)  # "consumed": credited at tick 6, read again at tick 7
+                if confirmed:
+                    self.assertEqual((commit.direction, commit.tick), (-1, 5))
+                    self.assertEqual((episode.stage, episode.approach), ("approach", -1))
+                else:
+                    self.assertEqual(commit, DockCommit(direction=1, tick=0))
+                    self.assertEqual((episode.stage, episode.approach), ("returning", 0))
+
+    def test_a_composed_cap_is_credited_through_its_sole_contribution(self):
+        outcome, throttle, commit, _ = credit_transition("composed_cap")
+        self.assertLess(throttle, -0.3429)  # the cap actually changed the executed command
+        self.assertEqual((outcome, commit.direction), ("credited", -1))
+
+    def test_an_exhaustion_is_never_deferred_by_credit(self):
+        rows = LiveExhaustionTests()._visit([fix(0.3)] + LiveExhaustionTests._zigzag(10, step=0.1, turn=0.15))
+        self.assertIn("no clear arc toward reacquisition exhausted", [row[3] for row in rows])
+        self.assertEqual(rows[-1][2].phase, "recover")
+
+
 class DockLedgerTests(unittest.TestCase):
     """The dock ledger records both fallback operands and reconciles the prior autonomy application."""
 
@@ -350,7 +436,8 @@ class DockLedgerTests(unittest.TestCase):
 
     def _ledger(self, applications=None, *, guard=None):
         shared = {REACQUIRE_KEY: Episode(anchor=fix(0.5, 0.2, 1.8)), DOCK_KEY: DockCommit(direction=1, tick=0),
-                  STATE_KEY: PhaseState(phase="dock", dt_s=5.0 / 60.0, guard=guard)}
+                  STATE_KEY: PhaseState(phase="dock", dt_s=5.0 / 60.0, guard=guard),
+                  PENDING_KEY: Pending("p", 4, 1, DockCommit(direction=1, tick=0))}
         if applications is not None:
             shared[CONTROL_APPLICATIONS_KEY] = tuple(applications)
         Homing().propose(context(shared, 5, contract(origin_fix=graph(0.6, 0.3, 2.0)), active=DOCK))
@@ -369,9 +456,11 @@ class DockLedgerTests(unittest.TestCase):
         cases = ((self._application(0.3), True), (self._application(-0.3), False),
                  (self._application(0.3, plugin="recovery"), False), (self._application(0.3, plugin=None), False),
                  (self._application(0.3, applied=False), False), (self._application(0.3, mode="manual"), False))
-        for application, credited in cases:
+        outcomes = ("credited", "wrong_sign", "displaced", "unknown", "vetoed", "manual")
+        for (application, credited), outcome in zip(cases, outcomes, strict=True):
             with self.subTest(application=application):
-                self.assertEqual(self._ledger([application]).prior_credit, credited)
+                ledger = self._ledger([application])
+                self.assertEqual((ledger.prior_credit, ledger.credit), (credited, outcome))
         self.assertEqual(self._ledger().prior_plugin, None)
 
     def test_a_filtered_cap_keeps_its_proposer_through_the_contribution_array(self):

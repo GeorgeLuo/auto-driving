@@ -31,7 +31,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     terminal_capture,
     terminal_leg,
 )
-from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, mission
+from tests.deterministic.implementations.decision_cycle.spatial_fixtures import staged, contract, context, envelope, fix, mission
 
 CONFIG = MissionConfig()
 BOX = StopBox(CONFIG.dock_position, CONFIG.dock_heading, CONFIG.dock_radius + CONFIG.dock_position)
@@ -155,10 +155,10 @@ class TerminalCaptureTests(unittest.TestCase):
         candidate = plugin.propose(context(shared, 1, contract(origin_fix=fix(0.3)), active=active))
         self.assertLess(candidate.command.throttle, 0.0)
         self.assertGreaterEqual(abs(candidate.command.throttle), min(DOCKING.min_throttle, 1.0))
-        leg = shared[DOCK_KEY].leg
+        leg = staged(shared).leg
         self.assertIsNotNone(leg)
         self.assertEqual(leg.kind, "capture")
-        self.assertEqual(shared[DOCK_KEY].direction, -1)
+        self.assertEqual(staged(shared).direction, -1)
 
 
 class LiveRevalidationTests(unittest.TestCase):
@@ -331,7 +331,7 @@ class SettledCaptureTests(unittest.TestCase):
 
     def test_a_capture_already_driven_drops_the_ramp_and_one_entered_across_a_cusp_keeps_it(self):
         first, shared = self._propose(None)
-        self.assertEqual(shared[DOCK_KEY].leg.kind, "capture")
+        self.assertEqual(staged(shared).leg.kind, "capture")
         settled, _ = self._propose([_applied(first.steering, first.throttle)])
         cusp, _ = self._propose([_applied(first.steering, -first.throttle)])
         other, _ = self._propose([_applied(first.steering, first.throttle, plugin="recovery")])

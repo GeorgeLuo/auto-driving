@@ -5,7 +5,9 @@ ordinary and selected commands, the live pose against the stop box, and how the 
 published autonomy application reconciles with the dock leg then in force (``plan_control_metadata``
 identity, applied flag and signed throttle). Missing identity is recorded as unknown, never inferred.
 ``prior_application`` is that one reconciliation; the dock policy reads the same result to know which
-command is still being driven through the next reaction interval.
+command is still being driven through the next reaction interval, and ``credit`` classifies it against
+the proposal homing staged last decision, so the policy confirms a staged leg only on an outcome the
+ledger records identically.
 """
 
 from __future__ import annotations
@@ -48,25 +50,27 @@ class DockLedger:
     prior_plugin: str | None  # the sole contributing plugin of the latest autonomy application, if identified
     prior_composed: bool  # that plan was composed (e.g. a filtered cap) rather than selected
     prior_throttle: float | None  # its signed throttle
-    prior_credit: bool  # an applied homing command in the direction of the leg then in force
+    prior_credit: bool  # the staged proposal was credited (``credit == CREDITED``)
+    credit: str  # the reconciliation outcome of the staged proposal (``credit``)
+    prior_proposal: str | None  # the application's proposal identity, if a single one was recorded
 
     @classmethod
     def of(cls, context: DecisionFrameContext, *, reason: str, measurement: OriginFix, box: StopBox,
-           previous: Commit, ordinary: tuple[ProposedVehicleCommand | None, Capture | None, bool], staged: Commit,
-           command: ProposedVehicleCommand | None, graph_only: bool, exhausted: bool) -> DockLedger:
+           ordinary: tuple[ProposedVehicleCommand | None, Capture | None, bool], staged: Commit,
+           command: ProposedVehicleCommand | None, graph_only: bool, exhausted: bool, outcome: str) -> DockLedger:
         ordinary_command, leg, leg_found = ordinary
         distance = math.hypot(measurement.x, measurement.z)
         heading = abs(math.remainder(measurement.heading, math.tau))
         prior = prior_application(context)
         plugin, throttle, composed = prior.plugin, prior.throttle, prior.composed
-        credit = prior.homing and throttle is not None and throttle * previous.direction > 0.0
         return cls(
             tick=context.frame_index, reason=reason, graph_only=graph_only, leg_found=leg_found,
             anchor_exhausted=exhausted, leg=_leg(leg),
             ordinary=None if ordinary_command is None else ordinary_command.throttle,
             applied=None if command is None else command.throttle, staged=staged.direction,
             distance=distance, heading=heading, in_box=distance <= box.position and heading <= box.heading,
-            prior_plugin=plugin, prior_composed=composed, prior_throttle=throttle, prior_credit=credit,
+            prior_plugin=plugin, prior_composed=composed, prior_throttle=throttle, prior_credit=outcome == CREDITED,
+            credit=outcome, prior_proposal=prior.proposal_id,
         )
 
     def as_trace(self) -> dict[str, object]:
@@ -86,6 +90,9 @@ class PriorApplication:
     steering: float | None = None
     applied: bool = False
     composed: bool = False
+    proposal_id: str | None = None  # the selected proposal, or a composed plan's sole contribution
+    contributors: int = 0  # recorded contributions; several mean no single proposer
+    manual: bool = False  # the latest application of any mode is not autonomous
 
     @property
     def homing(self) -> bool:
@@ -106,13 +113,60 @@ def prior_application(context: DecisionFrameContext) -> PriorApplication:
     Selected plans carry ``plugin_id``; composed plans (a filtered cap) only the ``plugin_ids`` contribution
     array. A plan with several contributors, or none recorded, has no single proposer: unknown.
     """
-    autonomy = [item for item in read_control_applications(context.shared_memory) or () if item.mode == "autonomy"]
+    applications = read_control_applications(context.shared_memory) or ()
+    manual = bool(applications) and applications[-1].mode != "autonomy"
+    autonomy = [item for item in applications if item.mode == "autonomy"]
     if not autonomy:
-        return PriorApplication()
+        return PriorApplication(manual=manual)
     latest = autonomy[-1]
     metadata = latest.control.metadata
     contributors = metadata.get("plugin_ids")
     sole = contributors[0] if isinstance(contributors, list) and len(contributors) == 1 else None
     plugin = sole if isinstance(sole, str) else None
     composed = "plugin_ids" in metadata and "proposal_id" not in metadata
-    return PriorApplication(plugin, latest.control.throttle, latest.control.steering, latest.applied, composed)
+    proposals = metadata.get("proposal_ids")
+    selected = metadata.get("proposal_id")
+    if isinstance(selected, str):
+        proposal = selected
+    elif composed and isinstance(proposals, list) and len(proposals) == 1 and isinstance(proposals[0], str):
+        proposal = proposals[0]
+    else:
+        proposal = None
+    count = len(contributors) if isinstance(contributors, list) else 0
+    return PriorApplication(plugin, latest.control.throttle, latest.control.steering, latest.applied, composed,
+                            proposal, count, manual)
+
+
+CREDITED = "credited"
+NO_STAGE = "none"
+
+
+def credit(prior: PriorApplication, *, proposal_id: str | None, direction: int, consumed: str | None) -> str:
+    """How the latest application reconciles with the proposal homing staged last decision.
+
+    ``credited`` only for an applied autonomy command whose single proposal identity is the staged one,
+    not already consumed, moving in the staged direction (any sign for a staged halt). Every other
+    outcome leaves the last confirmed state in force: ``manual`` control, ``vetoed`` (not applied),
+    ``displaced`` (another plugin or several contributors), ``unknown`` (no identity recorded),
+    ``consumed`` (the application was credited before), ``stale`` (an older homing proposal) and
+    ``wrong_sign``.
+    """
+    if proposal_id is None:
+        return NO_STAGE
+    if prior.manual:
+        return "manual"
+    if prior.throttle is None:
+        return "unknown"
+    if not prior.applied:
+        return "vetoed"
+    if prior.contributors > 1 or (prior.plugin is not None and prior.plugin != PLUGIN_ID):
+        return "displaced"
+    if prior.proposal_id is None or prior.plugin is None:
+        return "unknown"
+    if prior.proposal_id == consumed:
+        return "consumed"
+    if prior.proposal_id != proposal_id:
+        return "stale"
+    if direction and prior.throttle * direction <= 0.0:
+        return "wrong_sign"
+    return CREDITED

@@ -59,7 +59,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.graph_gua
 )
 from implementations.decision_cycle.proposal.shared.traversal_strategy.routes import DOCK_RADIUS, FIX_MAX_AGE
 from scripts.spatial_benchmark.evaluation import CRITERIA, SLACK
-from tests.deterministic.implementations.decision_cycle.spatial_fixtures import contract, context, envelope, fix, mission
+from tests.deterministic.implementations.decision_cycle.spatial_fixtures import staged, contract, context, envelope, fix, mission
 
 
 def _leg_kwargs(driving: Driving) -> dict:
@@ -284,7 +284,7 @@ class CommitmentTests(unittest.TestCase):
             candidate = plugin.propose(context(shared, 11, contract(origin_fix=fix(0.40 + dx)), active=active))
             self.assertIsNotNone(candidate.command)
             self.assertLess(candidate.command.throttle, 0.0)
-            self.assertEqual(shared[DOCK_KEY].direction, -1)
+            self.assertEqual(staged(shared).direction, -1)
 
     def test_held_dock_command_follows_odometry_through_registration_jitter(self):
         plugin = Homing()
@@ -299,7 +299,7 @@ class CommitmentTests(unittest.TestCase):
             commands.append(plugin.propose(context(shared, 11, contract(
                 origin_fix=measurement, envelope_pose=env,
             ), active=active)).command)
-            self.assertEqual((shared[DOCK_KEY].ox, shared[DOCK_KEY].oz, shared[DOCK_KEY].oh), (0.0, 0.0, 0.0))
+            self.assertEqual((staged(shared).ox, staged(shared).oz, staged(shared).oh), (0.0, 0.0, 0.0))
         direct = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=env), active=active))
         self.assertIsNotNone(direct.command)
         self.assertEqual(commands, [direct.command] * len(commands))
@@ -316,12 +316,12 @@ class CommitmentTests(unittest.TestCase):
         moved = plugin.propose(context(shared, 11, contract(origin_fix=measurement, envelope_pose=env),
                                        active=active))
         # The origin measures 0.06 farther: the carried capture ends short of the box there.
-        self.assertAlmostEqual(shared[DOCK_KEY].ox, 0.06)
-        self.assertAlmostEqual(shared[DOCK_KEY].oh, 0.06)
-        self.assertEqual(shared[DOCK_KEY].direction, -1)
-        self.assertEqual(shared[DOCK_KEY].leg.kind, "capture")
+        self.assertAlmostEqual(staged(shared).ox, 0.06)
+        self.assertAlmostEqual(staged(shared).oh, 0.06)
+        self.assertEqual(staged(shared).direction, -1)
+        self.assertEqual(staged(shared).leg.kind, "capture")
         # The leg planned on the measurement is the one driven: farther from the box, and at least as fast.
-        self.assertGreater(shared[DOCK_KEY].leg.remaining, carried[DOCK_KEY].leg.remaining)
+        self.assertGreater(staged(shared).leg.remaining, staged(carried).leg.remaining)
         self.assertLessEqual(moved.command.throttle, direct.command.throttle)
 
     def test_an_empty_search_on_the_measurement_keeps_the_offset_and_steers_on_the_measurement(self):
@@ -335,8 +335,8 @@ class CommitmentTests(unittest.TestCase):
         released = plugin.propose(context(shared, 11, contract(origin_fix=measurement, envelope_pose=env),
                                           active=active))
         # No terminal leg reaches the box on the measurement: none is held and the offset is not written.
-        self.assertIsNone(shared[DOCK_KEY].leg)
-        self.assertEqual((shared[DOCK_KEY].ox, shared[DOCK_KEY].oz, shared[DOCK_KEY].oh), (0.0, 0.0, 0.0))
+        self.assertIsNone(staged(shared).leg)
+        self.assertEqual((staged(shared).ox, staged(shared).oz, staged(shared).oh), (0.0, 0.0, 0.0))
         on_measurement = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=measurement),
                                                 active=active))
         on_carried = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=env), active=active))
@@ -362,8 +362,8 @@ class CommitmentTests(unittest.TestCase):
         plugin.propose(context(shared, 11, contract(
             origin_fix=fix(env.x + offset), envelope_pose=env,
         ), active=active))
-        self.assertEqual(shared[DOCK_KEY].direction, -1)
-        self.assertAlmostEqual(shared[DOCK_KEY].ox, offset)
+        self.assertEqual(staged(shared).direction, -1)
+        self.assertAlmostEqual(staged(shared).ox, offset)
 
     def test_direction_change_clears_the_dock_reference(self):
         plugin = Homing()
@@ -374,8 +374,8 @@ class CommitmentTests(unittest.TestCase):
         plugin.propose(context(shared, 11, contract(
             origin_fix=ray, envelope_pose=ray, envelope=envelope(0.0),
         ), active=active))
-        self.assertEqual(shared[DOCK_KEY].direction, 0)
-        self.assertEqual((shared[DOCK_KEY].ox, shared[DOCK_KEY].oz, shared[DOCK_KEY].oh), (None, None, None))
+        self.assertEqual(staged(shared).direction, 0)
+        self.assertEqual((staged(shared).ox, staged(shared).oz, staged(shared).oh), (None, None, None))
 
     def test_missing_envelope_uses_the_current_dock_measurement(self):
         plugin = Homing()

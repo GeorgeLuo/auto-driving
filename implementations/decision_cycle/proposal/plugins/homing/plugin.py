@@ -13,12 +13,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from statistics import NormalDist
 
+from autonomy.decision_cycle.action_identifiers import proposal_id_for
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
 from autonomy.shared_memory import SharedMemory
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import OriginFix, SpatialContract
-from implementations.decision_cycle.proposal.plugins.homing.ledger import LEDGER_KEY, DockLedger, prior_application
+from implementations.decision_cycle.proposal.plugins.homing.ledger import (
+    CREDITED, LEDGER_KEY, NO_STAGE, DockLedger, credit, prior_application,
+)
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
@@ -53,6 +56,8 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.routes im
 DOCK_KEY = "proposal.homing.dock_commit"
 HOME_KEY = "proposal.homing.home_hold"
 REACQUIRE_KEY = "proposal.homing.reacquire"
+# The dock proposal staged last decision, confirmed only when its application is credited.
+PENDING_KEY = "proposal.homing.pending"
 # Phases the reacquisition episode survives: the return leg, dock, and the recovery that interrupts them.
 LATCHED = ("home", "dock", "recover", "safe_hold")
 # The reacquisition status published for each episode stage (others publish "idle"), and the stage after it.
@@ -105,6 +110,21 @@ class Episode:
 
 
 @dataclass(frozen=True)
+class Pending:
+    """A dock proposal's staged changes: confirmed once its own applied publication is credited.
+
+    ``consumed`` is the identity credited last, so a publication cannot be credited twice.
+    """
+
+    proposal_id: str | None = None
+    tick: int = 0
+    direction: int = 0
+    commit: DockCommit | None = None
+    episode: Episode | None = None  # the different approach this proposal commits, if any
+    consumed: str | None = None
+
+
+@dataclass(frozen=True)
 class HomeHold:
     place_id: str | None = None
     advancing: bool = False
@@ -139,11 +159,13 @@ class Homing:
         if mission.phase == "stop":
             return drive(self.plugin_id, context, ProposedVehicleCommand(steering=0.0, throttle=0.0), "stop",
                          confidence=0.9)
+        outcome = _reconcile(context)
         episode = self._note_ray(shared, contract)
         if mission.phase == "dock":
             if dock_drive_fix(contract.origin_fix, self.fix_max_age) is None:
                 return inactive(self.plugin_id, context, "waiting for origin registration")
-            command, goal, reason, driving_contract, episode = self._dock_phase(context, contract, mission, episode)
+            command, goal, reason, driving_contract, episode = self._dock_phase(
+                context, contract, mission, episode, outcome)
         else:
             driving_contract = contract
             command, goal, reason = self._home(context, contract, mission.eps, track=mission.phase == "home")
@@ -159,10 +181,14 @@ class Homing:
             return inactive(self.plugin_id, context, f"no clear arc toward {reason}")
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
 
-    def _dock_phase(self, context: DecisionFrameContext, contract: SpatialContract, mission, episode: Episode):
+    def _dock_phase(self, context: DecisionFrameContext, contract: SpatialContract, mission, episode: Episode,
+                    outcome: str):
         """The committed dock leg on the origin fix, or the reacquisition attempt when it is graph-only.
 
-        Every candidate is planned without side effects; only the selected proposal's commit is staged.
+        Every candidate is planned without side effects; only the selected proposal's commit is staged,
+        and it is confirmed next decision only when its own application is credited (``_reconcile``).
+        The different approach it commits is staged with it; exhaustion is a recovery limit and is
+        never deferred.
         """
         measurement = dock_drive_fix(contract.origin_fix, self.fix_max_age)
         assert measurement is not None
@@ -172,26 +198,24 @@ class Homing:
         # frame and hand dock_drive an identity fix so it does not rotate again.
         envelope_heading = None if contract.envelope_pose is None else contract.envelope_pose.heading
         goal = dock_body_goal(reference, envelope_heading)
-        heading = -reference.heading
         driving_contract = replace(contract, origin_fix=OriginFix(
             0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
         ))
-        travel_pose = contract.envelope_pose or measurement
         live = (dock_body_goal(measurement, envelope_heading), -measurement.heading)
 
         def plan(start: DockCommit) -> DockPlan:
-            return self._dock(context, driving_contract, goal, heading, commit=start, dt=dt,
-                              travel_pose=travel_pose, measurement=measurement, live=live)
+            return self._dock(context, driving_contract, goal, -reference.heading, commit=start, dt=dt,
+                              travel_pose=contract.envelope_pose or measurement, measurement=measurement, live=live)
 
         ordinary = plan(commit)
-        command, reason, episode, staged = self._select(context, contract, mission.eps, episode, commit=commit,
-                                                        ordinary=ordinary, plan=plan, dt=dt)
-        _memory(context)[DOCK_KEY] = staged
+        command, reason, selected, staged = self._select(context, contract, mission.eps, episode, commit=commit,
+                                                         ordinary=ordinary, plan=plan, dt=dt)
+        episode = _stage(context, staged, command, confirmed=episode, selected=selected)
         _memory(context)[LEDGER_KEY] = DockLedger.of(
-            context, reason=reason, measurement=measurement, box=self.stop_box, previous=commit,
+            context, reason=reason, measurement=measurement, box=self.stop_box,
             ordinary=(ordinary.command, ordinary.commit.leg, ordinary.leg_found), staged=staged, command=command,
             graph_only=self._graph_only(contract, dt, self.stop_box.limit),
-            exhausted=_anchor_exhausted(_memory(context)))
+            exhausted=_anchor_exhausted(_memory(context)), outcome=outcome)
         return command, goal, reason, driving_contract, episode
 
     def _select(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode, *,
@@ -411,9 +435,50 @@ def _memory(context: DecisionFrameContext) -> SharedMemory:
 
 def _drop_stale_state(shared: SharedMemory, phase: str | None) -> None:
     """The dock leg lives in dock, the home hold in home, the reacquisition episode while latched."""
-    for key, kept in ((DOCK_KEY, phase == "dock"), (HOME_KEY, phase == "home"), (REACQUIRE_KEY, phase in LATCHED)):
+    for key, kept in ((DOCK_KEY, phase == "dock"), (PENDING_KEY, phase == "dock"), (HOME_KEY, phase == "home"),
+                      (REACQUIRE_KEY, phase in LATCHED)):
         if not kept:
             shared.pop(key, None)
+
+
+def _stage(context: DecisionFrameContext, commit: DockCommit, command: ProposedVehicleCommand | None, *,
+           confirmed: Episode, selected: Episode) -> Episode:
+    """Stage this decision's dock proposal: its identity, tick, direction, commit and any different approach.
+
+    Returns the episode to publish now: the confirmed one while a newly selected approach is only staged.
+    """
+    approach = selected if selected.stage == "approach" and confirmed.stage != "approach" else None
+    shared = _memory(context)
+    held = shared.get(PENDING_KEY)
+    consumed = held.consumed if isinstance(held, Pending) else None
+    direction = 0 if command is None or command.throttle == 0.0 else (1 if command.throttle > 0.0 else -1)
+    shared[PENDING_KEY] = Pending(proposal_id_for(Homing.plugin_id, context.frame_id), context.frame_index,
+                                  direction, commit, approach, consumed)
+    return selected if approach is None else confirmed
+
+
+def _reconcile(context: DecisionFrameContext) -> str:
+    """Consume the staged dock proposal once against the latest application (``ledger.credit``).
+
+    Credited: its commit, and any different approach, become the confirmed state. Otherwise the last
+    confirmed state stays in force. Measured motion is read from poses, never from credit.
+    """
+    shared = _memory(context)
+    held = shared.get(PENDING_KEY)
+    if not isinstance(held, Pending) or held.proposal_id is None:
+        return NO_STAGE
+    outcome = credit(prior_application(context), proposal_id=held.proposal_id, direction=held.direction,
+                     consumed=held.consumed)
+    consumed = held.consumed
+    if outcome == CREDITED:
+        consumed = held.proposal_id
+        if held.commit is not None:
+            shared[DOCK_KEY] = held.commit
+        episode = shared.get(REACQUIRE_KEY)
+        if held.episode is not None and isinstance(episode, Episode) and episode.anchor == held.episode.anchor:
+            shared[REACQUIRE_KEY] = held.episode
+    shared[PENDING_KEY] = Pending(consumed=consumed)
+    return outcome
 
 
 def _anchor_exhausted(shared: SharedMemory) -> bool:

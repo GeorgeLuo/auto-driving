@@ -2,11 +2,15 @@
 
 from math import pi
 
+from autonomy.decision_cycle.action.publication import CONTROL_APPLICATIONS_KEY
 from autonomy.decision_cycle.context import DecisionFrameContext
+from autonomy.runtime.control import AutonomyControl
+from autonomy.runtime.execution import ControlApplication
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import (
     ClearanceEnvelope, Frontier, Kinematics, OriginFix, Place, PlaceGraph, Portal, SpatialContract,
 )
+from implementations.decision_cycle.proposal.plugins.homing.plugin import PENDING_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
 
@@ -55,3 +59,20 @@ def context(shared, tick, seam, *, active=None):
     if active is not None:
         MISSION.write(shared, active)
     return DecisionFrameContext(f"d{tick}", tick, tick * 100, shared_memory=shared)
+
+
+def staged(shared):
+    """The dock commit Homing staged this decision; it is confirmed only once its application is credited."""
+    return shared[PENDING_KEY].commit
+
+
+def publish(shared, candidate, *, applied=True, mode="autonomy", throttle=None):
+    """The host's application of ``candidate``'s command, as the next decision reads it (a selected plan)."""
+    command = candidate.command
+    # An inactive proposal is not selected: the host's stop carries no proposer identity.
+    metadata = {} if command is None else {"plugin_ids": [candidate.plugin_id], "proposal_ids": [candidate.proposal_id],
+                                           "proposal_id": candidate.proposal_id, "plugin_id": candidate.plugin_id}
+    control = AutonomyControl(steering=0.0 if command is None else command.steering,
+                              throttle=(0.0 if command is None else command.throttle) if throttle is None else throttle,
+                              metadata=metadata)
+    shared[CONTROL_APPLICATIONS_KEY] = (ControlApplication(candidate.frame_id, mode, applied, "applied", control),)

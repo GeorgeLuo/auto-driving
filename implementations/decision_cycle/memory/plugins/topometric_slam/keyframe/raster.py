@@ -267,6 +267,9 @@ class Observations:
     traversed_centres: np.ndarray
     prior_free: np.ndarray
     wall_moat: np.ndarray
+    # Cells holding a departure seen within the stop range. Only hypothetical view gain stops at them
+    # (pipeline.RayMap.ray_stop); navigation, standable and the envelope never read this mask.
+    ray_stop: np.ndarray
 
 
 @dataclass(frozen=True, eq=False)
@@ -283,17 +286,18 @@ class Fusion:
     contact: np.ndarray
     imaged_floor: np.ndarray
     wall_moat: np.ndarray
+    ray_stop: np.ndarray
 
     @classmethod
     def empty(cls, shape: tuple[int, int]) -> Fusion:
         return cls(np.zeros(shape, np.float32), np.zeros(shape, np.float32), np.full(shape, np.nan, np.float32),
                    np.zeros(shape, np.float32), np.zeros(shape, np.float32),
                    np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, np.float32),
-                   np.zeros(shape, bool), np.zeros(shape, bool))
+                   np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool))
 
     def _sliced(self, sl: tuple[slice, slice] | None) -> dict[str, np.ndarray]:
         names = ("prior", "prior_floor", "sigma", "parallax", "weight",
-                 "traversed", "centres", "contact", "imaged_floor", "wall_moat")
+                 "traversed", "centres", "contact", "imaged_floor", "wall_moat", "ray_stop")
         return {name: getattr(self, name) if sl is None else getattr(self, name)[sl] for name in names}
 
     def observations(self, bounds: tuple[int, int, int, int] | None = None) -> Observations:
@@ -322,6 +326,8 @@ def _local_observations(d: dict[str, np.ndarray]) -> Observations:
         floor, verified, np.where(prior, d["sigma"], np.nan), footprint,
         prior & (d["weight"] == 0), d["centres"] & ~verified, prior_free,
         d["wall_moat"] & ~(verified | prior | floor | footprint | prior_free),
+        # A contact-free footprint covered the cell, so no wall face stands there.
+        d["ray_stop"] & ~d["traversed"],
     )
 
 
@@ -329,7 +335,7 @@ def _empty_observations(shape: tuple[int, int]) -> Observations:
     return Observations(
         np.zeros(shape, bool), np.zeros(shape, bool), np.full(shape, np.nan, np.float32),
         np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool),
-        np.zeros(shape, bool), np.zeros(shape, bool),
+        np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool),
     )
 
 
@@ -395,7 +401,7 @@ class FusionCache:
 
 def project(
     grid: FloorGrid, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
-    far: float, radius: float, scale: float = 1.0, place_relative: bool = False,
+    far: float, radius: float, scale: float = 1.0, place_relative: bool = False, stop_range: float = 0.0,
 ) -> Observations:
     """Derive temporary cells from polar evidence at the current height and optics.
 
@@ -404,12 +410,13 @@ def project(
     two-frame fit for every acquired pair after an optics update.
     """
     return project_incremental(None, grid, places, height=height, optics=optics, far=far, radius=radius,
-                               scale=scale, place_relative=place_relative)[0]
+                               scale=scale, place_relative=place_relative, stop_range=stop_range)[0]
 
 
 def project_incremental(
     cache: FusionCache | None, grid: FloorGrid, places: tuple[Keyframe, ...], *, height: float | None,
     optics: Optics | None, far: float, radius: float, scale: float = 1.0, place_relative: bool = False,
+    stop_range: float = 0.0,
 ) -> tuple[Observations, FusionCache]:
     """Fuse each retained scan once, starting from ``cache`` while the geometry is unchanged.
 
@@ -419,9 +426,10 @@ def project_incremental(
     dropped from the retained window keeps the cells it added, so the map does not
     forget what it saw. Changing the geometry replays the scans still retained.
     Places keep the pose they were created with; a scan under a different pose is
-    fused as a new scan.
+    fused as a new scan. Departures seen no farther than ``stop_range`` are kept as
+    ``ray_stop`` cells; the default records none.
     """
-    meta = (grid, height, optics, far, radius, scale, place_relative)
+    meta = (grid, height, optics, far, radius, scale, place_relative, stop_range)
     place_margins = [covariance_margins(place.covariance) if place_relative else None for place in places]
     entries = tuple((place.pose, scan, margins)
                     for place, margins in zip(places, place_margins, strict=True) for scan in place.scans)
@@ -432,7 +440,7 @@ def project_incremental(
         return base.observations, replace(base, entries=entries)
     fusion = base.fusion.copy()
     active_bounds = _open_bounds(base.bounds, grid.shape)
-    setting = (grid, height, optics, far, radius, scale)
+    setting = (grid, height, optics, far, radius, scale, stop_range)
     for place_pose, scan, _ in grown:
         _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=active_bounds)
     for place_pose, scan, place_margins in added:
@@ -514,7 +522,7 @@ def _apply_scan(
     fusion: Fusion, memo: dict, place_pose: Pose, *, scan: Scan, setting: tuple,
     bounds: list[int] | None = None, place_margins: _Margins | None = None,
 ) -> None:
-    grid, height, optics, far, radius, scale = setting
+    grid, height, optics, far, radius, scale, stop_range = setting
     rays_key, _, contacts_key = _memo_keys(place_pose, scan, place_margins)
     ncols = grid.shape[1]
 
@@ -524,7 +532,7 @@ def _apply_scan(
     if height is not None and optics is not None:
         rays = _cached(memo, rays_key, (scan.rays, scan.floor_rays), lambda: _ray_cells(
             grid, scan, acquired(), height=height, optics=optics, far=far, scale=scale,
-            place_margins=place_margins))
+            place_margins=place_margins, stop_range=stop_range))
         _apply_rays(fusion, rays, bounds, ncols)
     _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=bounds)
     contact = _cached(memo, contacts_key, (scan.contacts,), lambda: _contact_cells(grid, scan, acquired(), radius))
@@ -574,14 +582,15 @@ def _apply_prior_cells(fusion: Fusion, prior: tuple, bounds: list[int] | None, n
 
 
 def _apply_rays(fusion: Fusion, cells: tuple, bounds: list[int] | None = None, ncols: int = 0) -> None:
-    prior, (imaged, imaged_odds, moat), (unique, odds, weight) = cells
+    prior, (imaged, imaged_odds, moat), (unique, odds, weight), stops = cells
     _apply_prior_cells(fusion, prior, bounds, ncols)
+    fusion.ray_stop.ravel()[stops] = True
     np.maximum.at(fusion.prior_floor.ravel(), imaged, imaged_odds)
     fusion.imaged_floor.ravel()[imaged] = True
     fusion.wall_moat.ravel()[moat] = True
     fusion.parallax.ravel()[unique] += odds
     fusion.weight.ravel()[unique] += weight
-    for indices in (imaged, moat, unique):
+    for indices in (imaged, moat, unique, stops):
         _expand_bounds(bounds, indices, ncols)
 
 
@@ -805,9 +814,9 @@ def _parallax_cells(
 
 def _ray_cells(
     grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, far: float, scale: float,
-    place_margins: _Margins | None = None,
-) -> tuple[tuple, tuple, tuple]:
-    """One scan's prior, imaged-floor and parallax cells, as flat grid indices with their values."""
+    place_margins: _Margins | None = None, stop_range: float = 0.0,
+) -> tuple[tuple, tuple, tuple, np.ndarray]:
+    """One scan's prior, imaged-floor, parallax and near-departure cells, as flat grid indices with their values."""
     ends = endpoints(scan, height, optics, far=far)
     raw = np.frombuffer(scan.rays, dtype=RAY)[ends.indices]
     xy = pose.points(ends.points)
@@ -816,7 +825,25 @@ def _ray_cells(
         grid, scan, pose, height=height, optics=optics, far=far, scale=scale, place_margins=place_margins,
     )
     parallax = _parallax_cells(grid, ends, raw, xy, floor_cells=floor_cells, tracks=tracks, scale=scale)
-    return prior, (imaged, imaged_odds.astype(np.float32), moat), parallax
+    stops = _stop_cells(grid, ends, raw, xy, stop_range=stop_range)
+    return prior, (imaged, imaged_odds.astype(np.float32), moat), parallax, stops
+
+
+def _stop_cells(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *, stop_range: float) -> np.ndarray:
+    """Cells where this scan saw the floor end at a wall face no farther than ``stop_range``.
+
+    A departure is a wall face when its column carries enough boundary evidence to bound the
+    imaged floor (``ScanProjection.floor_limit``) and parallax has not shown it moving with the
+    floor (``FLAT``, as in ``contour``). Only the range and those two existing tests select it; the
+    localization weight that keeps a distant face out of the prior does not apply. Midpoints join
+    adjacent faces the way ``_prior_cells`` does, so a hypothetical ray cannot pass between them.
+    """
+    face = ((raw["prior"] >= MIN_PRIOR_ODDS * EVIDENCE_SCALE) & (raw["kind"] != FLAT)
+            & (np.hypot(*ends.points.T) <= stop_range))
+    joined = np.flatnonzero(ends.joins & face[:-1] & face[1:])
+    points = np.concatenate((xy[face], (xy[joined] + xy[joined + 1]) / 2))
+    i, j, inside = grid.cells(*points.T)
+    return np.ravel_multi_index((i[inside], j[inside]), grid.shape)
 
 
 def _prior_cells(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *, scale: float) -> tuple:

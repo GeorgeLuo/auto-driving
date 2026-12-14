@@ -25,6 +25,7 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.regi
 )
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Kinematics, Progress, RiskBudget
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import GAIN_RANGE
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FREE, UNKNOWN, FloorGrid, GridView
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import (
     MapHistory, MapPipeline, MapPose, RayMap,
@@ -315,6 +316,49 @@ class KeyframeTests(unittest.TestCase):
         self.assertTrue(without_moat.graph.frontiers)
         self.assertEqual(with_moat.envelope, without_moat.envelope)
 
+    def test_near_wall_face_stops_gain_rays_even_when_too_uncertain_for_the_prior(self):
+        # RR2 (carbon-3-response.md:163): a departure within the gain range is recorded as a gain stop, though
+        # its range uncertainty keeps it out of the prior, the verified walls and the wall moat.
+        grid = FloorGrid(8, 8, 0.025)
+        for distance, kind, stop_range, expected in (
+            (1.2, PRIOR, GAIN_RANGE, True), (1.2, PRIOR, 0.0, False), (1.2, FLAT, GAIN_RANGE, False),
+            (1.6, PRIOR, GAIN_RANGE, False),
+        ):
+            with self.subTest(distance=distance, kind=kind, stop_range=stop_range):
+                sigma = 4 * grid.resolution  # range deviation: localization weight 1/17, under the prior's odds
+                scan = self._floor_scan(distance, sigma * HEIGHT / (HEIGHT**2 + distance**2), kind=kind)
+                place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+                observed = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05,
+                                   stop_range=stop_range)
+                (point,) = endpoints(scan, HEIGHT, OPTICS, far=3).points
+                self.assertFalse(np.isfinite(observed.prior_sigma).any() or observed.verified.any()
+                                 or observed.wall_moat.any())
+                self.assertEqual(bool(observed.ray_stop[grid.cell(*point)]), expected)
+                self.assertEqual(bool(observed.ray_stop.any()), expected)
+
+    def test_ray_stop_closes_wall_only_gain_and_leaves_navigation_unchanged(self):
+        # E-R2-1/E-R2-4 (implementation/PLAN.md:90,93): the mask only stops hypothetical gain rays.
+        grid = FloorGrid(4, 4, 0.025)
+        pose = MapPose(0, 0, 0)
+        mapper = MapPipeline(grid, pose, view=GridView(1.6, 0.12, 1.5), full_speed=1, radius=0.05, turn_radius=0.3)
+        x, _ = grid.centres()
+        face = np.zeros(grid.shape, bool)
+        face[grid.cell(0.6, 0)[0], :] = True
+        empty = np.zeros(grid.shape, bool)
+        rays = RayMap(x < 0.6, empty, np.full(grid.shape, np.nan), empty,
+                      {"place-0": pose}, {}, "place-0", "place-0", ray_stop=face)
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        _, stopped = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        _, leaking = mapper.update_rays(MapHistory(), pose, inputs, replace(rays, ray_stop=None))
+        self.assertEqual(stopped.envelope, leaking.envelope)
+        self.assertEqual(stopped.needs, leaking.needs)
+        self.assertEqual(stopped.graph.places, leaking.graph.places)
+        self.assertEqual([f.frontier_id for f in stopped.graph.frontiers],
+                         [f.frontier_id for f in leaking.graph.frontiers])
+        self.assertTrue(leaking.graph.frontiers)
+        self.assertTrue(all(f.status == "open" and f.expected_gain > 0 for f in leaking.graph.frontiers))
+        self.assertTrue(all(f.status != "open" and f.expected_gain <= 0 for f in stopped.graph.frontiers))
+
     def test_seed_jumps_blind_band_into_frustum_instead_of_trapping_on_spawn_island(self):
         grid = FloorGrid(4, 4, 0.025)
         pose = MapPose(0, 0, 0)
@@ -333,11 +377,11 @@ class KeyframeTests(unittest.TestCase):
                             for f in estimate.graph.frontiers))
 
     @staticmethod
-    def _floor_scan(distance, angular_sigma, *, prior=8, odds=0):
+    def _floor_scan(distance, angular_sigma, *, prior=8, odds=0, kind=PRIOR):
         boundary = BoundaryPrior((ColumnPrior(0, math.atan2(HEIGHT, distance), angular_sigma, prior, 0, False),),
                                  (), (), OPTICS.epoch)
         columns = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
-        raw = encode_columns(columns, np.array([PRIOR]), Samples(np.array([odds]), np.ones(1)))
+        raw = encode_columns(columns, np.array([kind]), Samples(np.array([odds]), np.ones(1)))
         return Scan(Pose(), 1, raw, optics=OPTICS, image_size=IMAGE_SIZE)
 
     def test_prior_free_covers_imaged_span_without_blind_band_or_wall_overshoot(self):

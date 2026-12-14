@@ -287,13 +287,13 @@ class FrontierTracker:
                     yield point, facing
 
     def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float) -> float:
-        """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles."""
+        """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles and wall faces."""
         step = self.view.facing_step
         key = point, facing if step is None else round(facing / step) * step
         entry = state.view_rays.get(key)
         if entry is None:
             px, pz = self.grid.centre(*point)
-            entry = g.visible_floor_trace(self.grid, state.observed == g.OCCUPIED, self.gain_view, x=px, z=pz,
+            entry = g.visible_floor_trace(self.grid, state.occluders(), self.gain_view, x=px, z=pz,
                                           heading=facing)
             if len(state.view_rays) >= VIEW_CACHE_SIZE:
                 del state.view_rays[next(iter(state.view_rays))]
@@ -399,7 +399,7 @@ class FrontierTracker:
         entry = state.view_rays.get(key)
         if entry is None:
             entry = g.visible_floor_trace(
-                self.grid, state.observed == g.OCCUPIED, self.gain_view, x=px, z=pz, heading=facing,
+                self.grid, state.occluders(), self.gain_view, x=px, z=pz, heading=facing,
             )
         return int((state.observed.ravel()[entry[0]] == g.UNKNOWN).sum())
 
@@ -417,10 +417,13 @@ class FrontierTracker:
         )
 
     def _disappearance_kind(self, state: MapState, frontier_id: str, drop: str | None) -> str:
-        """An identity that left the raster: observed if its lip is no longer unknown."""
-        had_lip = frontier_id in state.frontier_lips
-        lip_unknown = self._count_unknown_flat(state, state.frontier_lips.get(frontier_id, ()))
-        if had_lip and lip_unknown == 0:
+        """An identity that left the raster: observed if its recorded lip is no longer unknown.
+
+        The evidence is at least one recorded lip cell and none of them still unknown in ``observed``. An empty lip
+        proves nothing. Gain occluders (``MapState.occluders``) never count: they leave ``observed`` unchanged.
+        """
+        lip = state.frontier_lips.get(frontier_id, ())
+        if lip and self._count_unknown_flat(state, lip) == 0:
             return "observed_closed"
         if drop == "unreachable":
             return "unreachable"

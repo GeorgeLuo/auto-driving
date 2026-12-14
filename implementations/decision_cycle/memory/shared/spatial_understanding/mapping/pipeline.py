@@ -63,6 +63,7 @@ class RayMap:
     prior_free: np.ndarray | None = None  # imaged floor without corroborating parallax
     wall_moat: np.ndarray | None = None  # unknown cells within a wall departure buffer
     verified_sigma: np.ndarray | None = None  # grid-unit uncertainty of verified walls
+    ray_stop: np.ndarray | None = None  # observed wall faces; they stop hypothetical gain rays only
 
 
 class MapPipeline:
@@ -110,7 +111,8 @@ class MapPipeline:
         if state is None:
             state = MapState(np.full(self.grid.shape, g.UNKNOWN, np.int8), np.zeros(self.grid.shape, bool))
         else:
-            state = state.working_copy()
+            # Gain occluders follow this raster's occupied cells; a ray-stop mask is never carried over.
+            state = replace(state.working_copy(), gain_occluders=None)
         self._observe(state, free, occupied, footprint_clear)
         return self._derive(state, pose, inputs)
 
@@ -126,17 +128,20 @@ class MapPipeline:
             unverified_floor = rays.prior_free & ~(rays.free | rays.footprint_clear)
         occupied = rays.verified | np.isfinite(rays.prior_sigma)
         observed[occupied] = g.OCCUPIED
+        # Hypothetical gain rays also stop at observed wall faces. Only frontier view gain reads
+        # these occluders; navigation, standable cells and the envelope use ``observed``.
+        occluders = occupied if rays.ray_stop is None else occupied | rays.ray_stop
         metadata = {item.name: getattr(history, item.name) for item in fields(MapHistory)}
         view_rays: dict[tuple[tuple[int, int], float], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-        if isinstance(history, MapState) and np.array_equal(history.observed == g.OCCUPIED, occupied):
+        if isinstance(history, MapState) and np.array_equal(history.occluders(), occluders):
             view_rays = history.view_rays
         elif history.view_cache is not None and _same_view(history.view_cache[0], self.view):
             prev_occ = history.view_cache[1]
-            if np.array_equal(prev_occ, occupied):
+            if np.array_equal(prev_occ, occluders):
                 view_rays = history.view_cache[2]
             else:
-                added_flat = (occupied & ~prev_occ).ravel()
-                removed_flat = (prev_occ & ~occupied).ravel()
+                added_flat = (occluders & ~prev_occ).ravel()
+                removed_flat = (prev_occ & ~occluders).ravel()
                 has_added = bool(added_flat.any())
                 has_removed = bool(removed_flat.any())
                 view_rays = {
@@ -144,7 +149,8 @@ class MapPipeline:
                     if (not has_added or (not added_flat[entry[0]].any() and not added_flat[entry[1]].any()))
                     and (not has_removed or not removed_flat[entry[2]].any())
                 }
-        state = MapState(observed, rays.footprint_clear, **metadata, view_rays=view_rays).working_copy()
+        state = MapState(observed, rays.footprint_clear, **metadata, view_rays=view_rays,
+                         gain_occluders=occluders).working_copy()
         if rays.places is not None:
             state = replace(state, places=rays.places, portals=rays.portals, current=rays.current)
         state, estimate = self._derive(state, pose, inputs, rays=rays, unverified_floor=unverified_floor, graph_only=graph_only)
@@ -161,7 +167,7 @@ class MapPipeline:
             frontier_lips={key: value for key, value in state.frontier_lips.items() if key in active},
             frontier_status={key: value for key, value in state.frontier_status.items() if key in active},
             frontier_unbanned={key: value for key, value in state.frontier_unbanned.items() if key in active},
-            view_cache=(self.view, occupied, state.view_rays),
+            view_cache=(self.view, occluders, state.view_rays),
         ), estimate
 
     def _derive(

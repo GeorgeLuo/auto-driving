@@ -52,6 +52,89 @@ class FrontierTrackingTests(unittest.TestCase):
         self.assertTrue(frontiers)
         self.assertTrue(all(f.status != "open" or f.expected_gain > 0 for f in frontiers))
 
+    def test_gain_behind_an_observed_wall_face_is_not_open_but_a_doorway_stays_open(self):
+        # E-R2-1 (implementation/PLAN.md:90). The unseen side is the same in every case; only the observed
+        # wall face differs. A face across the whole edge leaves no gain, so the frontier is not open. A face
+        # with a doorway in it leaves the rays through the doorway, so the frontier stays open.
+        door = int(round(0.3 / GRID.resolution))  # a doorway wider than any robot this grid is used with
+        cut = GRID.cell(0.5, 0)[0]
+        centre = GRID.cell(0, 0)[1]
+        for name, face_columns, expected in (
+            ("no face", None, "open"),
+            ("wall face", np.ones(GRID.shape[1], bool), "unresolved"),
+            ("doorway", ~np.isin(np.arange(GRID.shape[1]), np.arange(centre - door // 2, centre + door // 2 + 1)),
+             "open"),
+        ):
+            with self.subTest(name):
+                state, maybe, search = _search(MIN_FRONTIER_CELLS)
+                if face_columns is not None:
+                    face = np.zeros(GRID.shape, bool)
+                    face[cut, face_columns] = True
+                    state = replace(state, gain_occluders=(state.observed == g.OCCUPIED) | face)
+                _, (frontier,) = self.tracker.detect(state, maybe, POSE, search)
+                self.assertEqual(frontier.status, expected)
+                self.assertEqual(frontier.expected_gain > 0, expected == "open")
+
+    def test_identity_through_open_masked_reopened_unreachable_and_observed_closed(self):
+        # CONSULT 20261214-203855 item 9: one identity through open, wall-face closure, reopening, unreachable and
+        # observed closure. Only an observed lip earns observed_closed; the gain mask never does.
+        cut = GRID.cell(0.5, 0)[0]
+        face = np.zeros(GRID.shape, bool)
+        face[cut, :] = True
+
+        def detect(state, maybe, search, *, mask=False):
+            if mask:
+                state = replace(state, gain_occluders=(state.observed == g.OCCUPIED) | face)
+            state, frontiers = self.tracker.detect(state, maybe, POSE, search)
+            return state, frontiers, {item.frontier_id: item for item in self.tracker.frontier_closures}
+
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, (opened,), closures = detect(state, maybe, search)
+        name = opened.frontier_id
+        self.assertEqual((opened.status, closures), ("open", {}))
+        lip = state.frontier_lips[name]
+        self.assertTrue(lip)
+
+        fresh, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, (masked,), closures = detect(replace_observed(state, fresh), maybe, search, mask=True)
+        self.assertEqual((masked.frontier_id, masked.status), (name, "unresolved"))
+        self.assertLessEqual(masked.expected_gain, 0)
+        self.assertEqual(closures[name].closure_kind, "viewpoints_exhausted")
+        self.assertEqual(closures[name].retained_support_cells, len(lip))  # the lip is still unseen
+
+        fresh, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, (reopened,), closures = detect(replace_observed(state, fresh), maybe, search)
+        self.assertEqual((reopened.frontier_id, reopened.status, closures), (name, "open", {}))
+        self.assertGreater(reopened.expected_gain, 0)
+
+        fresh, maybe, search = _search(MIN_FRONTIER_CELLS)
+        cut_off = replace(search, distance=np.full(GRID.shape, np.inf))
+        state, (unreachable,), closures = detect(replace_observed(state, fresh), maybe, cut_off)
+        self.assertEqual((unreachable.frontier_id, unreachable.status), (name, "unreachable"))
+        self.assertEqual(closures[name].closure_kind, "unreachable")
+
+        fresh, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, (back,), _ = detect(replace_observed(state, fresh), maybe, search)
+        self.assertEqual((back.frontier_id, back.status), (name, "open"))
+
+        def gone(observe_lip: bool, recorded_lip: tuple[int, ...]):
+            # The edge leaves the raster. Only ``observe_lip`` decides whether its lip cells were observed.
+            fresh, maybe, _ = _search(MIN_FRONTIER_CELLS)
+            if observe_lip:
+                fresh.observed[maybe] = g.FREE
+            maybe = np.zeros(GRID.shape, bool)
+            search = FrontierSearch(fresh.observed != g.OCCUPIED, fresh.observed == g.UNKNOWN,
+                                    np.where(fresh.observed != g.OCCUPIED, 0.0, np.inf))
+            carried = replace_observed(state, fresh)
+            carried = replace(carried, frontier_lips={name: recorded_lip})
+            _, frontiers, closures = detect(carried, maybe, search, mask=True)
+            self.assertEqual(frontiers, ())
+            return closures[name].closure_kind
+
+        self.assertEqual(gone(True, state.frontier_lips[name]), "observed_closed")
+        self.assertEqual(gone(False, state.frontier_lips[name]), "identity_lost")  # mask on, lip unseen
+        self.assertEqual(gone(True, ()), "identity_lost")  # no recorded lip: no observation evidence
+
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         state, (frontier,) = self.tracker.detect(state, maybe, POSE, search)

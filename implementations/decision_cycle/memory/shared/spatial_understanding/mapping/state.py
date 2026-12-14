@@ -85,6 +85,12 @@ class MapState(MapHistory):
     observed: np.ndarray
     footprint_clear: np.ndarray
     view_rays: dict[tuple[tuple[int, int], float], tuple[np.ndarray, np.ndarray, np.ndarray]] = field(default_factory=dict)
+    # What stops a hypothetical gain ray: occupied cells and observed wall faces. None means occupied cells only.
+    gain_occluders: np.ndarray | None = None
+
+    def occluders(self) -> np.ndarray:
+        """Cells that stop a hypothetical view-gain ray. Navigation never reads them."""
+        return self.observed == g.OCCUPIED if self.gain_occluders is None else self.gain_occluders
 
     def history(self) -> MapHistory:
         """Discard raster and sight caches once a raw-ray caller has used the result."""

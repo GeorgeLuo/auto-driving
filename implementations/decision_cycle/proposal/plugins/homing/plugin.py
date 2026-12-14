@@ -18,7 +18,7 @@ from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehi
 from autonomy.shared_memory import SharedMemory
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import OriginFix, SpatialContract
-from implementations.decision_cycle.proposal.plugins.homing.ledger import LEDGER_KEY, DockLedger
+from implementations.decision_cycle.proposal.plugins.homing.ledger import LEDGER_KEY, DockLedger, prior_application
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
@@ -348,6 +348,7 @@ class Homing:
             committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction,
             moving_hint=moving_direction(shared), box=self.stop_box,
             held=commit.leg, progress=travel - commit.leg_from, live=live,
+            motion=prior_application(context).motion,
         )
         if driven.reseed and contract.envelope_pose is not None:
             envelope = contract.envelope_pose

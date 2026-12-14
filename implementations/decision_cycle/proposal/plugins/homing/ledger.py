@@ -4,6 +4,8 @@ The ledger records both operands of the graph-only fallback condition, the ordin
 ordinary and selected commands, the live pose against the stop box, and how the previous decision's
 published autonomy application reconciles with the dock leg then in force (``plan_control_metadata``
 identity, applied flag and signed throttle). Missing identity is recorded as unknown, never inferred.
+``prior_application`` is that one reconciliation; the dock policy reads the same result to know which
+command is still being driven through the next reaction interval.
 """
 
 from __future__ import annotations
@@ -55,8 +57,9 @@ class DockLedger:
         ordinary_command, leg, leg_found = ordinary
         distance = math.hypot(measurement.x, measurement.z)
         heading = abs(math.remainder(measurement.heading, math.tau))
-        plugin, throttle, applied, composed = _prior(context)
-        credit = applied and plugin == PLUGIN_ID and throttle is not None and throttle * previous.direction > 0.0
+        prior = prior_application(context)
+        plugin, throttle, composed = prior.plugin, prior.throttle, prior.composed
+        credit = prior.homing and throttle is not None and throttle * previous.direction > 0.0
         return cls(
             tick=context.frame_index, reason=reason, graph_only=graph_only, leg_found=leg_found,
             anchor_exhausted=exhausted, leg=_leg(leg),
@@ -74,19 +77,42 @@ def _leg(leg: Capture | None) -> str | None:
     return None if leg is None else f"{leg.kind}{'+' if leg.arc.direction > 0 else '-'}"
 
 
-def _prior(context: DecisionFrameContext) -> tuple[str | None, float | None, bool, bool]:
-    """The latest autonomy application's sole contributing plugin, signed throttle, applied flag, and composition.
+@dataclass(frozen=True)
+class PriorApplication:
+    """The latest autonomy application: its sole contributing plugin, command, applied flag and composition."""
+
+    plugin: str | None = None
+    throttle: float | None = None
+    steering: float | None = None
+    applied: bool = False
+    composed: bool = False
+
+    @property
+    def homing(self) -> bool:
+        """An applied command whose sole proposer is homing."""
+        return self.applied and self.plugin == PLUGIN_ID and self.throttle is not None
+
+    @property
+    def motion(self) -> tuple[float, float] | None:
+        """``(steering, signed throttle)`` of an applied homing command, else None (unknown or another driver)."""
+        if not self.homing or self.steering is None or self.throttle is None:
+            return None
+        return self.steering, self.throttle
+
+
+def prior_application(context: DecisionFrameContext) -> PriorApplication:
+    """The latest autonomy application, reconciled to a single proposer.
 
     Selected plans carry ``plugin_id``; composed plans (a filtered cap) only the ``plugin_ids`` contribution
     array. A plan with several contributors, or none recorded, has no single proposer: unknown.
     """
     autonomy = [item for item in read_control_applications(context.shared_memory) or () if item.mode == "autonomy"]
     if not autonomy:
-        return None, None, False, False
+        return PriorApplication()
     latest = autonomy[-1]
     metadata = latest.control.metadata
     contributors = metadata.get("plugin_ids")
     sole = contributors[0] if isinstance(contributors, list) and len(contributors) == 1 else None
     plugin = sole if isinstance(sole, str) else None
     composed = "plugin_ids" in metadata and "proposal_id" not in metadata
-    return plugin, latest.control.throttle, latest.applied, composed
+    return PriorApplication(plugin, latest.control.throttle, latest.control.steering, latest.applied, composed)

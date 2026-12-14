@@ -4,6 +4,10 @@ from dataclasses import replace
 import math
 import unittest
 
+from autonomy.decision_cycle.action.publication import CONTROL_APPLICATIONS_KEY
+from autonomy.runtime.control import AutonomyControl
+from autonomy.runtime.execution import ControlApplication
+from implementations.decision_cycle.proposal.plugins.homing.ledger import prior_application
 from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
@@ -17,11 +21,13 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     _turns_back_inside,
     arcs,
     dock_throttle,
+    drives_leg,
     dock_drive,
     held_setup,
     outward_setup,
     pose_on_arc,
     reaches_box,
+    steering_for_curvature,
     terminal_capture,
     terminal_leg,
 )
@@ -259,35 +265,86 @@ class TerminalThrottleTests(unittest.TestCase):
         for direction in (1, -1):
             leg = _leg("capture", direction, 0.2101)
             ramped = max(dock_throttle(0.4, DOCKING.slow_within, 0.2101, 0.0997), DOCKING.min_throttle)
-            speed = _terminal_throttle(leg, DOCKING, 0.0997, self.open_view)
+            speed = _terminal_throttle(leg, DOCKING, 0.0997, self.open_view, settled=True)
             self.assertAlmostEqual(ramped, 0.1681, places=4)
             self.assertAlmostEqual(speed, 0.4)  # cruise binds: the law is 2.1
 
     def test_the_reaction_law_binds_near_the_braking_point(self):
         for direction in (1, -1):
-            speed = _terminal_throttle(_leg("capture", direction, 0.02), DOCKING, 0.1, self.open_view)
+            speed = _terminal_throttle(_leg("capture", direction, 0.02), DOCKING, 0.1, self.open_view, settled=True)
             self.assertAlmostEqual(speed, 0.2)
             self.assertLessEqual(speed * 0.1, 0.02 + 1e-12)  # reaction travel ends at the braking point
 
     def test_the_floor_never_overrides_the_law_or_cruise(self):
-        self.assertAlmostEqual(_terminal_throttle(_leg("capture", -1, 0.005), DOCKING, 0.1, self.open_view), 0.05)
-        self.assertEqual(_terminal_throttle(_leg("capture", 1, 0.0), DOCKING, 0.1, self.open_view), 0.0)
+        self.assertAlmostEqual(_terminal_throttle(_leg("capture", -1, 0.005), DOCKING, 0.1, self.open_view, settled=True), 0.05)
+        self.assertEqual(_terminal_throttle(_leg("capture", 1, 0.0), DOCKING, 0.1, self.open_view, settled=True), 0.0)
         slow = replace(DOCKING, cruise=0.1, reverse_cruise=0.1)
         for kind in ("capture", "setup"):
-            self.assertLessEqual(_terminal_throttle(_leg(kind, 1, 0.3), slow, 0.1, self.open_view), 0.1)
+            for settled in (True, False):
+                self.assertLessEqual(_terminal_throttle(_leg(kind, 1, 0.3), slow, 0.1, self.open_view, settled=settled), 0.1)
 
     def test_a_setup_and_an_unmeasured_reaction_keep_the_ramp(self):
-        setup = _terminal_throttle(_leg("setup", -1, 0.2101), DOCKING, 0.0997, self.open_view)
+        setup = _terminal_throttle(_leg("setup", -1, 0.2101), DOCKING, 0.0997, self.open_view, settled=True)
         self.assertAlmostEqual(setup, 0.4 * 0.2101 / DOCKING.slow_within)
-        unmeasured = _terminal_throttle(_leg("capture", -1, 0.2101), DOCKING, 0.0, self.open_view)
+        unmeasured = _terminal_throttle(_leg("capture", -1, 0.2101), DOCKING, 0.0, self.open_view, settled=True)
         self.assertAlmostEqual(unmeasured, 0.4 * 0.2101 / DOCKING.slow_within)
+        unsettled = _terminal_throttle(_leg("capture", -1, 0.2101), DOCKING, 0.0997, self.open_view)
+        self.assertAlmostEqual(unsettled, 0.4 * 0.2101 / DOCKING.slow_within)
 
     def test_the_parallax_cap_still_applies_last(self):
         fast = replace(DOCKING, cruise=0.9, reverse_cruise=0.9)
         leg = _leg("capture", 1, 1.0, travel=1.0, curvature=0.0)
         flagged = replace(self.open_view, zero_parallax=(True,) * len(self.open_view.bearings))
-        self.assertAlmostEqual(_terminal_throttle(leg, fast, 0.1, self.open_view), 0.9)
-        self.assertAlmostEqual(_terminal_throttle(leg, fast, 0.1, flagged), ZERO_PARALLAX_CAP)
+        self.assertAlmostEqual(_terminal_throttle(leg, fast, 0.1, self.open_view, settled=True), 0.9)
+        self.assertAlmostEqual(_terminal_throttle(leg, fast, 0.1, flagged, settled=True), ZERO_PARALLAX_CAP)
+
+    def test_only_the_applied_command_on_the_legs_arc_settles_it(self):
+        step = (KINEMATICS.yaw_rate_left + KINEMATICS.yaw_rate_right) / (DOCKING.count - 1)
+        for direction in (1, -1):
+            leg = _leg("capture", direction, 0.2, curvature=4 * step)
+            own = steering_for_curvature(leg.arc.curvature, KINEMATICS)
+            adjacent = steering_for_curvature(leg.arc.curvature + step, KINEMATICS)
+            farther = steering_for_curvature(leg.arc.curvature + 2 * step, KINEMATICS)
+            self.assertTrue(drives_leg(leg, (own, 0.15 * direction), KINEMATICS, DOCKING.count))
+            self.assertTrue(drives_leg(leg, (adjacent, 0.4 * direction), KINEMATICS, DOCKING.count))
+            self.assertFalse(drives_leg(leg, (farther, 0.4 * direction), KINEMATICS, DOCKING.count))
+            self.assertFalse(drives_leg(leg, (own, -0.15 * direction), KINEMATICS, DOCKING.count))  # a cusp
+            self.assertFalse(drives_leg(leg, (own, 0.0), KINEMATICS, DOCKING.count))
+            self.assertFalse(drives_leg(leg, None, KINEMATICS, DOCKING.count))
+
+
+def _applied(steering, throttle, *, plugin="homing", applied=True, mode="autonomy"):
+    metadata = {"plugin_ids": [plugin], "proposal_ids": ["p"], "proposal_id": "p", "plugin_id": plugin}
+    return ControlApplication("d", mode, applied, "applied", AutonomyControl(steering=steering, throttle=throttle,
+                                                                           metadata=metadata))
+
+
+class SettledCaptureTests(unittest.TestCase):
+    """Homing reads the prior application through the ledger's reconciliation before dropping the ramp."""
+
+    def _propose(self, applications):
+        shared = {DOCK_KEY: DockCommit(direction=-1, tick=0)}
+        if applications is not None:
+            shared[CONTROL_APPLICATIONS_KEY] = tuple(applications)
+        active = mission("dock", "homing", target=None)
+        return Homing().propose(context(shared, 1, contract(origin_fix=fix(0.3)), active=active)).command, shared
+
+    def test_a_capture_already_driven_drops_the_ramp_and_one_entered_across_a_cusp_keeps_it(self):
+        first, shared = self._propose(None)
+        self.assertEqual(shared[DOCK_KEY].leg.kind, "capture")
+        settled, _ = self._propose([_applied(first.steering, first.throttle)])
+        cusp, _ = self._propose([_applied(first.steering, -first.throttle)])
+        other, _ = self._propose([_applied(first.steering, first.throttle, plugin="recovery")])
+        unapplied, _ = self._propose([_applied(first.steering, first.throttle, applied=False)])
+        self.assertLess(settled.throttle, first.throttle)  # reverse: faster is more negative
+        self.assertEqual((cusp, other, unapplied), (first, first, first))
+
+    def test_the_reconciliation_is_the_ledgers(self):
+        context_of = lambda items: context({CONTROL_APPLICATIONS_KEY: tuple(items)}, 1, contract())
+        self.assertEqual(prior_application(context_of([_applied(0.2, -0.3)])).motion, (0.2, -0.3))
+        for item in (_applied(0.2, -0.3, plugin="recovery"), _applied(0.2, -0.3, applied=False),
+                     _applied(0.2, -0.3, mode="manual")):
+            self.assertIsNone(prior_application(context_of([item])).motion)
 
 
 if __name__ == "__main__":

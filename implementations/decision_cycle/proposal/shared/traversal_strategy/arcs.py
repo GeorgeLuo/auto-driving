@@ -897,7 +897,8 @@ def terminal_leg(candidates: list[Arc], point: tuple[float, float], heading: flo
 def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Driving, *, eps: float,
                heading: float | None, committed: int, dwell_complete: bool, reaction: float,
                moving_hint: int = 0, box: StopBox | None = None, held: Capture | None = None,
-               progress: float = 0.0, live: tuple[tuple[float, float], float | None] | None = None) -> DockDrive:
+               progress: float = 0.0, live: tuple[tuple[float, float], float | None] | None = None,
+               motion: tuple[float, float] | None = None) -> DockDrive:
     """``drive_toward`` for dock: a committed leg and a throttle that may fall below 0.15.
 
     With ``box``, a terminal leg into the stop box (``terminal_leg``) takes precedence
@@ -906,6 +907,7 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
     jitter. ``live`` is the same goal and heading on the current measurement: a
     terminal leg whose end or braking pose no longer reaches the box there is
     released, and the leg is planned again on the measurement (``DockDrive.reseed``).
+    ``motion`` is the applied command still in force, ``(steering, signed throttle)``, or None when unknown.
     """
     fix, kinematics = contract.origin_fix, contract.kinematics
     if fix is None or kinematics is None:
@@ -922,7 +924,7 @@ def dock_drive(contract: SpatialContract, goal: tuple[float, float], driving: Dr
         driven, point, facing, reseed = _terminal_drive(
             contract, sampled, (point, facing), driving, reaction=reaction, held=held, progress=progress,
             live=None if live is None else _frame(fix, live),
-            committed=committed, box=box, clearance=clearance, radius=radius, moving=moving_hint,
+            committed=committed, box=box, clearance=clearance, radius=radius, moving=moving_hint, motion=motion,
         )
         if driven is not None:
             return driven
@@ -957,15 +959,17 @@ def _turns_back_inside(arc: Arc, point: tuple[float, float], box: StopBox, reach
 
 def _terminal_drive(contract: SpatialContract, sampled: list[Arc], carried: tuple[tuple[float, float], float | None],
                     driving: Driving, *, reaction: float, held: Capture | None, progress: float,
-                    live: tuple[tuple[float, float], float | None] | None,
+                    live: tuple[tuple[float, float], float | None] | None, motion: tuple[float, float] | None,
                     **plan) -> tuple[DockDrive | None, tuple[float, float], float | None, bool]:
     """The terminal leg's drive, or None for the committed-leg fallback, and the goal it was planned on."""
     plan.update(lag_travel=reaction * driving.cruise, driving=driving)
     leg = terminal_leg(sampled, *carried, held=held, progress=progress, **plan)
     leg, point, facing, reseed = _checked_on_measurement(leg, sampled, carried, live, plan)
-    throttle = 0.0 if leg is None else _terminal_throttle(leg, driving, reaction, contract.envelope)
-    if leg is not None and throttle > 0.0 and contract.kinematics is not None:
-        drive = DockDrive(command(leg.arc, contract.kinematics, throttle), leg.arc.direction, leg, reseed)
+    kinematics = contract.kinematics
+    settled = leg is not None and kinematics is not None and drives_leg(leg, motion, kinematics, driving.count)
+    throttle = 0.0 if leg is None else _terminal_throttle(leg, driving, reaction, contract.envelope, settled=settled)
+    if leg is not None and throttle > 0.0 and kinematics is not None:
+        drive = DockDrive(command(leg.arc, kinematics, throttle), leg.arc.direction, leg, reseed)
         return drive, point, facing, reseed
     return None, point, facing, reseed
 
@@ -1027,20 +1031,42 @@ def _no_usable_arc(sampled: list[Arc], committed: int) -> bool:
     return committed != 0 and not any(arc.direction == committed and arc.travel >= MIN_TRAVEL for arc in sampled)
 
 
-def _terminal_throttle(leg: Capture, driving: Driving, reaction: float, envelope: ClearanceEnvelope) -> float:
+def drives_leg(leg: Capture, motion: tuple[float, float] | None, kinematics: Kinematics, count: int) -> bool:
+    """Whether the applied command in force already drives ``leg``'s arc, at the planner's resolution.
+
+    Until the next decision acts, the body keeps the applied ``(steering, signed throttle)``. It
+    drives the leg when its throttle has the leg's sign and its steering is within one sampled
+    curvature (``count`` samples across the yaw-rate range) of the leg's steering: adjacent
+    samples are what the planner alternates between. Unknown motion does not drive the leg.
+    """
+    if motion is None:
+        return False
+    steering, throttle = motion
+    if throttle * leg.arc.direction <= 0.0:
+        return False
+    step = (kinematics.yaw_rate_left + kinematics.yaw_rate_right) / max(count - 1, 1)
+    own = steering_for_curvature(leg.arc.curvature, kinematics)
+    width = max(abs(steering_for_curvature(leg.arc.curvature + delta, kinematics) - own) for delta in (-step, step))
+    return abs(steering - own) <= width + 1e-9
+
+
+def _terminal_throttle(leg: Capture, driving: Driving, reaction: float, envelope: ClearanceEnvelope, *,
+                       settled: bool = False) -> float:
     """The terminal leg's speed on the distance to its braking point, floored under every cap.
 
     A capture with a measured reaction is certified: its end and its braking point, the
-    reaction travel earlier, are both in the stop box. It drives at the fastest speed the
-    caps allow, ``min(cruise, remaining / reaction)``: at that speed the travel until the
-    next decision acts ends at or before the braking point. The comfort ramp is dropped
-    there. A setup, or a capture without a measured reaction, keeps ``dock_throttle``.
+    reaction travel earlier, are both in the stop box. When the applied command in force
+    already drives it (``settled``, see ``drives_leg``), the reaction interval moves along
+    that arc, so it drives at the fastest speed the caps allow, ``min(cruise, remaining /
+    reaction)``: the travel until the next decision acts ends at or before the braking point.
+    The comfort ramp is dropped there. A capture entered across a cusp or a steering change,
+    a setup, or a capture without a measured reaction keeps ``dock_throttle``.
     The ``min_throttle`` floor lifts the ramp only, never above cruise or the reaction law;
     the zero-parallax cap applies last.
     """
     cruise = driving.cruise if leg.arc.direction > 0 else driving.reverse_cruise
     law = leg.remaining / reaction if reaction > 0.0 else cruise
-    if leg.kind == "capture" and reaction > 0.0:
+    if leg.kind == "capture" and reaction > 0.0 and settled:
         speed = min(cruise, law)
     else:
         speed = dock_throttle(cruise, driving.slow_within, leg.remaining, reaction)

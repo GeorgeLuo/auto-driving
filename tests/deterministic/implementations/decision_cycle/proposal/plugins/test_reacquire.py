@@ -343,7 +343,8 @@ class DockLedgerTests(unittest.TestCase):
 
     @staticmethod
     def _application(throttle, *, plugin="homing", applied=True, mode="autonomy"):
-        metadata = {} if plugin is None else {"plugin_id": plugin}
+        metadata = {} if plugin is None else {"plugin_ids": [plugin], "proposal_ids": ["p"], "proposal_id": "p",
+                                              "plugin_id": plugin}
         return ControlApplication("d4", mode, applied, "applied",
                                   AutonomyControl(steering=0.0, throttle=throttle, metadata=metadata))
 
@@ -372,3 +373,12 @@ class DockLedgerTests(unittest.TestCase):
             with self.subTest(application=application):
                 self.assertEqual(self._ledger([application]).prior_credit, credited)
         self.assertEqual(self._ledger().prior_plugin, None)
+
+    def test_a_filtered_cap_keeps_its_proposer_through_the_contribution_array(self):
+        capped = ControlApplication("d4", "autonomy", True, "applied", AutonomyControl(
+            steering=0.0, throttle=0.15, metadata={"plugin_ids": ["homing"], "proposal_ids": ["p"]}))
+        ledger = self._ledger([capped])
+        self.assertEqual((ledger.prior_plugin, ledger.prior_composed, ledger.prior_credit), ("homing", True, True))
+        shared = ControlApplication("d4", "autonomy", True, "applied", AutonomyControl(
+            steering=0.0, throttle=0.15, metadata={"plugin_ids": ["homing", "recovery"], "proposal_ids": ["p", "q"]}))
+        self.assertEqual(self._ledger([shared]).prior_plugin, None)

@@ -15,8 +15,10 @@ from statistics import NormalDist
 
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.proposal.values import ActionProposal, ProposedVehicleCommand
+from autonomy.shared_memory import SharedMemory
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import OriginFix, SpatialContract
+from implementations.decision_cycle.proposal.plugins.homing.ledger import LEDGER_KEY, DockLedger
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
@@ -53,6 +55,9 @@ HOME_KEY = "proposal.homing.home_hold"
 REACQUIRE_KEY = "proposal.homing.reacquire"
 # Phases the reacquisition episode survives: the return leg, dock, and the recovery that interrupts them.
 LATCHED = ("home", "dock", "recover", "safe_hold")
+# The reacquisition status published for each episode stage (others publish "idle"), and the stage after it.
+PUBLISHED = {"returning": "returning", "approach": "approach", "exhausted": "exhausted"}
+AFTER_PUBLISH = {"exhausted": "spent"}
 # Live distance an in-box continuation must gain each decision, so it cannot creep indefinitely.
 CONTINUATION_PROGRESS = STEP / 10.0
 
@@ -125,6 +130,8 @@ class Homing:
 
     def propose(self, context: DecisionFrameContext) -> ActionProposal:
         shared = context.shared_memory
+        if shared is None:
+            return inactive(self.plugin_id, context, "not in charge")
         contract, mission = SEAM.read(shared), MISSION.read(shared)
         _drop_stale_state(shared, None if mission is None else mission.phase)
         if contract is None or mission is None or mission.active_plugin != self.plugin_id:
@@ -159,7 +166,7 @@ class Homing:
         """
         measurement = dock_drive_fix(contract.origin_fix, self.fix_max_age)
         assert measurement is not None
-        commit, dt = _commit(context.shared_memory)
+        commit, dt = _commit(_memory(context))
         reference, commit = _dock_reference(measurement, contract.envelope_pose, commit)
         # The envelope lives in state.pose's body frame. Pre-rotate the origin into that
         # frame and hand dock_drive an identity fix so it does not rotate again.
@@ -179,15 +186,19 @@ class Homing:
         ordinary = plan(commit)
         command, reason, episode, staged = self._select(context, contract, mission.eps, episode, commit=commit,
                                                         ordinary=ordinary, plan=plan, dt=dt)
-        if context.shared_memory is not None:
-            context.shared_memory[DOCK_KEY] = staged
+        _memory(context)[DOCK_KEY] = staged
+        _memory(context)[LEDGER_KEY] = DockLedger.of(
+            context, reason=reason, measurement=measurement, box=self.stop_box, previous=commit,
+            ordinary=(ordinary.command, ordinary.commit.leg, ordinary.leg_found), staged=staged, command=command,
+            graph_only=self._graph_only(contract, dt, self.stop_box.limit),
+            exhausted=_anchor_exhausted(_memory(context)))
         return command, goal, reason, driving_contract, episode
 
     def _select(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode, *,
                 commit: DockCommit, ordinary: DockPlan, plan: Callable[[DockCommit], DockPlan], dt: float,
                 ) -> tuple[ProposedVehicleCommand | None, str, Episode, DockCommit]:
         """The selected dock command and the one commit staged for it."""
-        shared = context.shared_memory
+        shared = _memory(context)
         exhausted_anchor = _anchor_exhausted(shared)
         if not (self._graph_only(contract, dt, self.stop_box.limit) and (not ordinary.leg_found or exhausted_anchor)):
             return ordinary.command, "origin", episode, replace(ordinary.commit, near=None)
@@ -243,9 +254,9 @@ class Homing:
             return chosen, reason, episode, proposal
         return chosen, reason, episode, DockCommit(tick=context.frame_index)
 
-    def _note_ray(self, shared, contract: SpatialContract) -> Episode:
+    def _note_ray(self, shared: SharedMemory, contract: SpatialContract) -> Episode:
         """Record an age-0 valid ray inside the dock entry radius. One reached mid-attempt is a reacquisition."""
-        held = None if shared is None else shared.get(REACQUIRE_KEY)
+        held = shared.get(REACQUIRE_KEY)
         episode = held if isinstance(held, Episode) else Episode()
         fix = contract.origin_fix
         if (fix is not None and fix.valid and fix.source == "ray_registration" and fix.age == 0
@@ -288,19 +299,16 @@ class Homing:
             return None, "reacquisition exhausted", replace(episode, stage="exhausted"), None
         return back, "return to last ray pose", episode, None
 
-    def _publish(self, shared, tick: int, episode: Episode) -> None:
-        if shared is None:
-            return
-        status = episode.stage if episode.stage in ("returning", "approach", "exhausted") else "idle"
-        REACQUIRE.write(shared, Reacquisition(tick, status, episode.reacquired))
+    def _publish(self, shared: SharedMemory, tick: int, episode: Episode) -> None:
+        REACQUIRE.write(shared, Reacquisition(tick, PUBLISHED.get(episode.stage, "idle"), episode.reacquired))
         # Exhaustion is reported once; the episode then waits for a new ray.
-        shared[REACQUIRE_KEY] = replace(episode, stage="spent") if episode.stage == "exhausted" else episode
+        shared[REACQUIRE_KEY] = replace(episode, stage=AFTER_PUBLISH.get(episode.stage, episode.stage))
 
     def _home(
         self, context: DecisionFrameContext, contract: SpatialContract, eps: float, *, track: bool,
     ) -> tuple[ProposedVehicleCommand | None, tuple[float, float], str]:
-        shared = context.shared_memory
-        held = None if shared is None else shared.get(HOME_KEY)
+        shared = _memory(context)
+        held = shared.get(HOME_KEY)
         (goal, reason), hold = home_goal(contract, eps, held if isinstance(held, HomeHold) else HomeHold())
         heading = None
         fix = contract.origin_fix
@@ -309,7 +317,7 @@ class Homing:
             # Aim for the heading of the stored origin view to regain overlap.
             heading = 0.0
         command = drive_toward(contract, goal, self.driving, eps=eps, heading=heading, moving=moving_direction(shared))
-        if shared is not None and track:
+        if track:
             if command is None:
                 shared.pop(HOME_KEY, None)
             else:
@@ -318,7 +326,7 @@ class Homing:
 
     def _dock(self, context: DecisionFrameContext, contract: SpatialContract,
               goal: tuple[float, float], heading: float, *, commit: DockCommit, dt: float, travel_pose: OriginFix,
-              live: tuple[tuple[float, float], float] | None = None, measurement: OriginFix | None = None,
+              measurement: OriginFix, live: tuple[tuple[float, float], float] | None = None,
               ) -> DockPlan:
         """Plan the committed leg without writing shared memory. The mission machine decides the stop.
 
@@ -326,23 +334,22 @@ class Homing:
         there, the leg planned on the measurement is driven and the carried reference is
         reseeded on that measurement.
         """
-        shared = context.shared_memory
+        shared = _memory(context)
         travel = _advanced_travel(commit, travel_pose)
         kinematics = contract.kinematics
-        radius = 0.0 if kinematics is None else kinematics.turn_radius
+        radius, lag = (0.0, None) if kinematics is None else (kinematics.turn_radius, kinematics.lag)
         dwell_complete = commit.direction != 0 and (
             context.frame_index - commit.tick >= commit_dwell_ticks(self.docking.cruise, dt)
             or travel >= radius / 2.0
         )
-        reaction = 0.0 if kinematics is None else kinematics.lag + (dt if dt > 0.0 else 0.0)
-        mission = MISSION.read(shared)
+        reaction = 0.0 if lag is None else lag + max(dt, 0.0)
         driven = dock_drive(
-            contract, goal, self.docking, eps=0.0 if mission is None else mission.eps, heading=heading,
+            contract, goal, self.docking, eps=_eps(shared), heading=heading,
             committed=commit.direction, dwell_complete=dwell_complete, reaction=reaction,
             moving_hint=moving_direction(shared), box=self.stop_box,
             held=commit.leg, progress=travel - commit.leg_from, live=live,
         )
-        if driven.reseed and measurement is not None and contract.envelope_pose is not None:
+        if driven.reseed and contract.envelope_pose is not None:
             envelope = contract.envelope_pose
             commit = replace(commit, ox=measurement.x - envelope.x, oz=measurement.z - envelope.z,
                              oh=measurement.heading - envelope.heading, leg=None, leg_from=travel)
@@ -373,7 +380,7 @@ def _arrive(context: DecisionFrameContext, episode: Episode, commit: DockCommit 
     only that plan's commit is proposed for staging.
     """
     approach = -episode.tried
-    if commit is not None and approach and plan is not None:
+    if plan is not None and approach:  # a dock: ``plan`` is given with the dock commit
         proposal = plan(approach)
         applied = proposal.command
         if applied is None or applied.throttle * approach <= 0.0:
@@ -388,25 +395,34 @@ def _drives(command: ProposedVehicleCommand | None, direction: int) -> bool:
     return command is not None and command.throttle * direction > 0.0
 
 
-def _drop_stale_state(shared, phase: str | None) -> None:
+def _eps(shared: SharedMemory) -> float:
+    """The mission's risk level; 0 before the mission publishes one."""
+    mission = MISSION.read(shared)
+    return 0.0 if mission is None else mission.eps
+
+
+def _memory(context: DecisionFrameContext) -> SharedMemory:
+    """The cycle's shared memory: ``propose`` returns before any planning without one."""
+    shared = context.shared_memory
+    assert shared is not None
+    return shared
+
+
+def _drop_stale_state(shared: SharedMemory, phase: str | None) -> None:
     """The dock leg lives in dock, the home hold in home, the reacquisition episode while latched."""
-    if shared is None:
-        return
     for key, kept in ((DOCK_KEY, phase == "dock"), (HOME_KEY, phase == "home"), (REACQUIRE_KEY, phase in LATCHED)):
         if not kept:
             shared.pop(key, None)
 
 
-def _anchor_exhausted(shared) -> bool:
+def _anchor_exhausted(shared: SharedMemory) -> bool:
     """The mission's graph-stop anchor can no longer certify any stop (``graph_guard.exhausted``)."""
-    raw = None if shared is None else shared.get(STATE_KEY)
+    raw = shared.get(STATE_KEY)
     return isinstance(raw, PhaseState) and raw.guard is not None and exhausted(raw.guard)
 
 
-def _commit(shared) -> tuple[DockCommit, float]:
+def _commit(shared: SharedMemory) -> tuple[DockCommit, float]:
     """The leg recorded last tick, and the measured decision interval."""
-    if shared is None:
-        return DockCommit(), 0.0
     held = shared.get(DOCK_KEY)
     commit = held if isinstance(held, DockCommit) else DockCommit()
     raw = shared.get(STATE_KEY)

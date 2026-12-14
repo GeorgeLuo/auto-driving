@@ -48,6 +48,7 @@ from implementations.decision_cycle.perception.plugins.d1_feature_tracks.plugin 
 from implementations.decision_cycle.plan.plugins.risk_filter.plugin import RiskFilter
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import FrontierExplorer
+from implementations.decision_cycle.proposal.plugins.homing.ledger import LEDGER_KEY, DockLedger
 from implementations.decision_cycle.proposal.plugins.homing.plugin import Homing
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
@@ -366,4 +367,7 @@ def _trace_line(sample: DecisionSample, shared: dict[str, object], *, entering_h
     held = shared.get(STATE_KEY)
     if isinstance(held, PhaseState) and held.guard_view is not None:
         line["graph_guard"] = held.guard_view.as_trace()
+    ledger = shared.get(LEDGER_KEY)
+    if isinstance(ledger, DockLedger) and ledger.tick == sample.decision:
+        line["dock_ledger"] = ledger.as_trace()
     return line

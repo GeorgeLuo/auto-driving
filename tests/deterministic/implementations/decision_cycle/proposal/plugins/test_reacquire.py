@@ -1,10 +1,16 @@
 """Dock ray reacquisition: one return to the last ray pose, one different approach, then exhaustion."""
 
 from dataclasses import replace
+import math
 import unittest
+
+from autonomy.decision_cycle.action.publication import CONTROL_APPLICATIONS_KEY
+from autonomy.runtime.control import AutonomyControl
+from autonomy.runtime.execution import ControlApplication
 
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
+from implementations.decision_cycle.proposal.plugins.homing.ledger import LEDGER_KEY
 from implementations.decision_cycle.proposal.plugins.homing.plugin import (
     DOCK_KEY, REACQUIRE_KEY, DockCommit, DockPlan, Episode, Homing,
 )
@@ -330,3 +336,39 @@ class LiveExhaustionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DockLedgerTests(unittest.TestCase):
+    """The dock ledger records both fallback operands and reconciles the prior autonomy application."""
+
+    @staticmethod
+    def _application(throttle, *, plugin="homing", applied=True, mode="autonomy"):
+        metadata = {} if plugin is None else {"plugin_id": plugin}
+        return ControlApplication("d4", mode, applied, "applied",
+                                  AutonomyControl(steering=0.0, throttle=throttle, metadata=metadata))
+
+    def _ledger(self, applications=None, *, guard=None):
+        shared = {REACQUIRE_KEY: Episode(anchor=fix(0.5, 0.2, 1.8)), DOCK_KEY: DockCommit(direction=1, tick=0),
+                  STATE_KEY: PhaseState(phase="dock", dt_s=5.0 / 60.0, guard=guard)}
+        if applications is not None:
+            shared[CONTROL_APPLICATIONS_KEY] = tuple(applications)
+        Homing().propose(context(shared, 5, contract(origin_fix=graph(0.6, 0.3, 2.0)), active=DOCK))
+        return shared[LEDGER_KEY]
+
+    def test_the_fallback_operands_and_live_box_are_recorded(self):
+        ledger = self._ledger()
+        self.assertEqual((ledger.tick, ledger.graph_only, ledger.leg_found, ledger.anchor_exhausted),
+                         (5, True, False, False))
+        self.assertEqual(ledger.reason, "return to last ray pose")
+        self.assertFalse(ledger.in_box)
+        self.assertAlmostEqual(ledger.distance, math.hypot(0.6, 0.3))
+        self.assertEqual(ledger.as_trace()["distance"], round(math.hypot(0.6, 0.3), 4))
+
+    def test_only_an_applied_homing_command_in_the_leg_direction_earns_credit(self):
+        cases = ((self._application(0.3), True), (self._application(-0.3), False),
+                 (self._application(0.3, plugin="recovery"), False), (self._application(0.3, plugin=None), False),
+                 (self._application(0.3, applied=False), False), (self._application(0.3, mode="manual"), False))
+        for application, credited in cases:
+            with self.subTest(application=application):
+                self.assertEqual(self._ledger([application]).prior_credit, credited)
+        self.assertEqual(self._ledger().prior_plugin, None)

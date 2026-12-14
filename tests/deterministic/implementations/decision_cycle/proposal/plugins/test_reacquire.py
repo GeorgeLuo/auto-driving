@@ -6,8 +6,9 @@ import unittest
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
 from implementations.decision_cycle.proposal.plugins.homing.plugin import (
-    DOCK_KEY, REACQUIRE_KEY, DockCommit, Episode, Homing,
+    DOCK_KEY, REACQUIRE_KEY, DockCommit, DockPlan, Episode, Homing,
 )
+from autonomy.decision_cycle.proposal.values import ProposedVehicleCommand
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState, advance
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import Arc, Capture, commit_dwell_ticks
@@ -144,6 +145,85 @@ class ExhaustedAnchorTests(unittest.TestCase):
         self.assertIn("return to last ray pose", candidate.reason)
         self.assertEqual(shared[REACQUIRE_KEY].stage, "returning")
         self.assertEqual(shared[DOCK_KEY], DockCommit(tick=5))
+
+
+class PlanningCommitmentTests(unittest.TestCase):
+    """Dock candidates are planned without side effects; only the selected proposal is staged."""
+
+    def test_dock_planning_writes_nothing_and_is_order_independent(self):
+        plugin = Homing()
+        seam = contract(origin_fix=graph(0.6, 0.3, 2.0))
+        held = DockCommit(direction=1, tick=0, ox=0.01, oz=0.0, oh=0.0)
+        shared = {DOCK_KEY: held}
+        ctx = context(shared, 5, seam, active=DOCK)
+        starts = (held, replace(held, direction=-1, tick=5, travel=0.0))
+
+        def run(order):
+            return [plugin._dock(ctx, seam, (0.0, 0.0), 0.0, commit=start, dt=5.0 / 60.0,
+                                 travel_pose=seam.origin_fix, measurement=seam.origin_fix) for start in order]
+
+        forward, backward = run(starts), run(starts[::-1])
+        self.assertEqual(forward, backward[::-1])
+        self.assertIs(shared[DOCK_KEY], held)
+
+    def test_a_discarded_different_approach_stages_nothing_and_keeps_no_offset(self):
+        rows = LiveExhaustionTests()._visit([fix(0.3)] + LiveExhaustionTests._zigzag(10, step=0.1, turn=0.15))
+        exhausted_row = next(row for row in rows if row[3] == "no clear arc toward reacquisition exhausted")
+        self.assertEqual(exhausted_row[4], DockCommit(tick=exhausted_row[0]))
+
+
+class InBoxContinuationTests(unittest.TestCase):
+    """A graph-only dock inside the nominal box keeps an inward approach while the live distance falls."""
+
+    def _propose(self, pose, commit, *, guard=None):
+        shared = {REACQUIRE_KEY: Episode(anchor=fix(0.3, 0.1, 0.3)), DOCK_KEY: commit,
+                  STATE_KEY: PhaseState(phase="dock", dt_s=5.0 / 60.0, guard=guard)}
+        candidate = Homing().propose(context(shared, 5, contract(origin_fix=pose), active=DOCK))
+        return candidate, shared
+
+    def test_an_inward_leg_in_the_box_continues_instead_of_reversing_to_the_ray_pose(self):
+        candidate, shared = self._propose(graph(-0.1), DockCommit(direction=1, tick=0))
+        self.assertEqual(candidate.reason, "dock: in-box continuation")
+        self.assertGreater(candidate.command.throttle, 0.0)
+        self.assertAlmostEqual(shared[DOCK_KEY].near, 0.1)
+        self.assertEqual(shared[REACQUIRE_KEY].stage, "idle")
+
+    def test_an_outward_leg_lost_progress_or_a_pose_outside_the_box_falls_back(self):
+        for pose, near in ((graph(0.1), None), (graph(-0.1), 0.102), (graph(-0.1, 0.0, 0.5), None)):
+            with self.subTest(pose=pose, near=near):
+                candidate, shared = self._propose(pose, DockCommit(direction=1, tick=0, near=near))
+                self.assertNotEqual(candidate.reason, "dock: in-box continuation")
+                self.assertIsNone(shared[DOCK_KEY].near)
+
+    def test_the_last_direction_is_searched_when_the_ordinary_choice_turns_away(self):
+        plugin = Homing()
+        shared = {REACQUIRE_KEY: Episode(anchor=fix(0.3, 0.1, 0.3)), STATE_KEY: PhaseState(phase="dock", dt_s=5.0 / 60.0)}
+        seam = contract(origin_fix=graph(-0.1))
+        ctx = context(shared, 5, seam, active=DOCK)
+        commit = DockCommit(direction=1, tick=0)
+        away = DockPlan(ProposedVehicleCommand(steering=0.0, throttle=-0.3), DockCommit(direction=-1, tick=5), False)
+        searched = []
+
+        def plan(start):
+            searched.append(start)
+            return DockPlan(ProposedVehicleCommand(steering=0.0, throttle=0.2), replace(start, x=-0.1, z=0.0), False)
+
+        command, reason, _, staged = plugin._select(ctx, seam, 0.02, Episode(anchor=fix(0.3, 0.1, 0.3)),
+                                                    commit=commit, ordinary=away, plan=plan, dt=5.0 / 60.0)
+        self.assertEqual(reason, "in-box continuation")
+        self.assertGreater(command.throttle, 0.0)
+        self.assertEqual((searched[0].direction, searched[0].tick), (1, 5))
+        self.assertEqual((staged.direction, staged.near), (1, 0.1))
+
+    def test_an_exhausted_anchor_only_finishes_a_continuation_in_progress(self):
+        ray = Pose2(0.0, 0.0, 0.0)
+        spent = GraphAnchor(ray=ray, envelope0=None, k=32, length=0.594378, turn=1.810895, previous=ray)
+        self.assertTrue(exhausted(spent))
+        fresh, _ = self._propose(graph(-0.1), DockCommit(direction=1, tick=0), guard=spent)
+        self.assertNotEqual(fresh.reason, "dock: in-box continuation")
+        going, shared = self._propose(graph(-0.1), DockCommit(direction=1, tick=0, near=0.12), guard=spent)
+        self.assertEqual(going.reason, "dock: in-box continuation")
+        self.assertAlmostEqual(shared[DOCK_KEY].near, 0.1)
 
 
 FEASIBLE = FilterOutcome(9, "feasible", None, None, "test plan")

@@ -33,6 +33,7 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     moving_direction,
     occluded,
     open_bearing,
+    STEP,
     StopBox,
     sweep_command,
 )
@@ -52,6 +53,8 @@ HOME_KEY = "proposal.homing.home_hold"
 REACQUIRE_KEY = "proposal.homing.reacquire"
 # Phases the reacquisition episode survives: the return leg, dock, and the recovery that interrupts them.
 LATCHED = ("home", "dock", "recover", "safe_hold")
+# Live distance an in-box continuation must gain each decision, so it cannot creep indefinitely.
+CONTINUATION_PROGRESS = STEP / 10.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,16 @@ class DockCommit:
     oh: float | None = None
     leg: Capture | None = None  # the terminal leg planned this tick: first-leg length and terminal pose
     leg_from: float = 0.0  # ``travel`` when the setup leg in ``leg`` began
+    near: float | None = None  # live distance to the origin while an in-box continuation is driven
+
+
+@dataclass(frozen=True)
+class DockPlan:
+    """A side-effect-free dock calculation: the command, the commit it would stage, and whether a leg was found."""
+
+    command: ProposedVehicleCommand | None
+    commit: DockCommit
+    leg_found: bool
 
 
 @dataclass(frozen=True)
@@ -129,8 +142,8 @@ class Homing:
             command, goal, reason = self._home(context, contract, mission.eps, track=mission.phase == "home")
             _, dt = _commit(shared)
             if mission.phase == "home" and self._graph_only(contract, dt, self.dock_radius):
-                command, reason, episode = self._reacquire(context, contract, mission.eps, episode,
-                                                           commit=None, command=command, reason=reason)
+                command, reason, episode, _ = self._reacquire(context, contract, mission.eps, episode,
+                                                              commit=None, command=command, reason=reason)
         self._publish(shared, context.frame_index, episode)
         if command is None and mission.serving is not None:
             command = sweep_command(driving_contract, mission.serving, goal=goal, creep=mission.creep_speed)
@@ -140,7 +153,10 @@ class Homing:
         return drive(self.plugin_id, context, command, f"{mission.phase}: {reason}", confidence=0.9)
 
     def _dock_phase(self, context: DecisionFrameContext, contract: SpatialContract, mission, episode: Episode):
-        """The committed dock leg on the origin fix, or the reacquisition attempt when it is graph-only."""
+        """The committed dock leg on the origin fix, or the reacquisition attempt when it is graph-only.
+
+        Every candidate is planned without side effects; only the selected proposal's commit is staged.
+        """
         measurement = dock_drive_fix(contract.origin_fix, self.fix_max_age)
         assert measurement is not None
         commit, dt = _commit(context.shared_memory)
@@ -149,41 +165,83 @@ class Homing:
         # frame and hand dock_drive an identity fix so it does not rotate again.
         envelope_heading = None if contract.envelope_pose is None else contract.envelope_pose.heading
         goal = dock_body_goal(reference, envelope_heading)
-        heading, reason = -reference.heading, "origin"
+        heading = -reference.heading
         driving_contract = replace(contract, origin_fix=OriginFix(
             0.0, 0.0, 0.0, measurement.covariance, measurement.source, measurement.age, measurement.valid,
         ))
         travel_pose = contract.envelope_pose or measurement
         live = (dock_body_goal(measurement, envelope_heading), -measurement.heading)
-        command, leg_found = self._dock(context, driving_contract, goal, heading, commit=commit, dt=dt,
-                                        travel_pose=travel_pose, measurement=measurement, live=live)
 
-        def plan(direction: int) -> ProposedVehicleCommand | None:
-            """The dock leg this tick with ``direction`` newly committed, stored as the leg in force."""
-            fresh = replace(commit, direction=direction, tick=context.frame_index, travel=0.0, x=None, z=None,
-                            leg=None, leg_from=0.0)
-            return self._dock(context, driving_contract, goal, heading, commit=fresh, dt=dt,
-                              travel_pose=travel_pose, measurement=measurement, live=live)[0]
+        def plan(start: DockCommit) -> DockPlan:
+            return self._dock(context, driving_contract, goal, heading, commit=start, dt=dt,
+                              travel_pose=travel_pose, measurement=measurement, live=live)
 
-        if self._graph_only(contract, dt, self.stop_box.limit) and (
-                not leg_found or _anchor_exhausted(context.shared_memory)):
-            command, reason, episode = self._graph_fallback(context, contract, mission.eps, episode,
-                                                            commit=commit, command=command, reason=reason,
-                                                            plan=plan)
+        ordinary = plan(commit)
+        command, reason, episode, staged = self._select(context, contract, mission.eps, episode, commit=commit,
+                                                        ordinary=ordinary, plan=plan, dt=dt)
+        if context.shared_memory is not None:
+            context.shared_memory[DOCK_KEY] = staged
         return command, goal, reason, driving_contract, episode
 
-    def _graph_fallback(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode,
-                        *, commit: DockCommit, command: ProposedVehicleCommand | None, reason: str,
-                        plan: Callable[[int], ProposedVehicleCommand | None] | None = None):
-        """``_reacquire`` on a graph-only dock. A dock leg it displaces is not left committed."""
+    def _select(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode, *,
+                commit: DockCommit, ordinary: DockPlan, plan: Callable[[DockCommit], DockPlan], dt: float,
+                ) -> tuple[ProposedVehicleCommand | None, str, Episode, DockCommit]:
+        """The selected dock command and the one commit staged for it."""
         shared = context.shared_memory
-        stored = None if shared is None else shared.get(DOCK_KEY)
-        chosen, reason, episode = self._reacquire(context, contract, eps, episode,
-                                                  commit=commit, command=command, reason=reason, plan=plan)
-        if chosen is not command and shared is not None and shared.get(DOCK_KEY) is stored:
-            # The dock leg stored this tick is not the command applied: drop that commitment.
-            shared[DOCK_KEY] = DockCommit(tick=context.frame_index)
-        return chosen, reason, episode
+        exhausted_anchor = _anchor_exhausted(shared)
+        if not (self._graph_only(contract, dt, self.stop_box.limit) and (not ordinary.leg_found or exhausted_anchor)):
+            return ordinary.command, "origin", episode, replace(ordinary.commit, near=None)
+        measurement = contract.origin_fix
+        assert measurement is not None
+        # The last executed direction is searched on the live pose even when the ordinary choice turns away.
+        held = ordinary if _drives(ordinary.command, commit.direction) else plan(replace(commit, tick=context.frame_index))
+        near = self._continuation(measurement, commit, held, exhausted=exhausted_anchor)
+        if near is not None:
+            return held.command, "in-box continuation", episode, replace(held.commit, near=near)
+
+        def fresh(direction: int) -> DockPlan:
+            return plan(replace(commit, direction=direction, tick=context.frame_index, travel=0.0, x=None, z=None,
+                                leg=None, leg_from=0.0))
+
+        command, reason, episode, staged = self._graph_fallback(
+            context, contract, eps, episode, commit=commit, ordinary=ordinary, reason="origin", plan=fresh)
+        return command, reason, episode, replace(staged, near=None)
+
+    def _continuation(self, measurement: OriginFix, commit: DockCommit, ordinary: DockPlan, *,
+                      exhausted: bool) -> float | None:
+        """The live distance when a graph-only dock inside the nominal stop box keeps its inward approach.
+
+        The terminal planner plans nothing once the body is in the box, while the mission still needs
+        live stop evidence. The ordinary command is kept only while it drives the last executed
+        direction and the live distance to the origin keeps falling, so it ends on blockage, lost
+        progress or passing the origin; an exhausted anchor only finishes a continuation in progress.
+        Only the mission stops.
+        """
+        distance = math.hypot(measurement.x, measurement.z)
+        in_box = (distance <= self.stop_box.position
+                  and abs(math.remainder(measurement.heading, math.tau)) <= self.stop_box.heading)
+        same_direction = _drives(ordinary.command, commit.direction)
+        inward = body_point(measurement, 0.0, 0.0)[0] * commit.direction > 0.0
+        if not (in_box and same_direction and inward):
+            return None  # outside the box, blocked, another direction, or the origin is not ahead of the motion
+        if commit.near is None:
+            return None if exhausted else distance
+        return distance if distance <= commit.near - CONTINUATION_PROGRESS else None
+
+    def _graph_fallback(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode,
+                        *, commit: DockCommit, ordinary: DockPlan, reason: str,
+                        plan: Callable[[int], DockPlan]) -> tuple[ProposedVehicleCommand | None, str, Episode, DockCommit]:
+        """``_reacquire`` on a graph-only dock, and the commit to stage for the command it selects.
+
+        A dock leg it displaces is not left committed: a discarded proposal stages nothing.
+        """
+        chosen, reason, episode, proposal = self._reacquire(
+            context, contract, eps, episode, commit=commit, command=ordinary.command, reason=reason, plan=plan)
+        if chosen is ordinary.command:
+            return chosen, reason, episode, ordinary.commit
+        if proposal is not None:
+            return chosen, reason, episode, proposal
+        return chosen, reason, episode, DockCommit(tick=context.frame_index)
 
     def _note_ray(self, shared, contract: SpatialContract) -> Episode:
         """Record an age-0 valid ray inside the dock entry radius. One reached mid-attempt is a reacquisition."""
@@ -205,18 +263,18 @@ class Homing:
 
     def _reacquire(self, context: DecisionFrameContext, contract: SpatialContract, eps: float, episode: Episode, *,
                    commit: DockCommit | None, command: ProposedVehicleCommand | None, reason: str,
-                   plan: Callable[[int], ProposedVehicleCommand | None] | None = None,
-                   ) -> tuple[ProposedVehicleCommand | None, str, Episode]:
+                   plan: Callable[[int], DockPlan] | None = None,
+                   ) -> tuple[ProposedVehicleCommand | None, str, Episode, DockCommit | None]:
         """One clearance-checked return to the last ray pose, then one different terminal approach.
 
-        On a dock, ``plan`` drives a leg in a given direction. The different approach is credited
-        only when the leg planned in it actually drives that way this tick; otherwise the attempt
-        is exhausted and the leg it would have displaced is not left committed.
+        On a dock, ``plan`` computes, without side effects, a leg in a given direction. The different
+        approach is credited only when that leg actually drives that way this tick; its commit is then
+        returned for staging. Otherwise the attempt is exhausted and no proposal is returned.
         """
         if episode.anchor is None or episode.stage == "spent":
-            return command, reason, episode
+            return command, reason, episode, None
         if episode.stage == "approach":
-            return _approach_tick(episode, commit, command, reason)
+            return (*_approach_tick(episode, commit, command, reason), None)
         if episode.stage == "idle":
             episode = replace(episode, stage="returning", tried=0 if commit is None else commit.direction)
         anchor, fix = episode.anchor, contract.origin_fix
@@ -227,8 +285,8 @@ class Homing:
         back = drive_toward(contract, (anchor.x, anchor.z), self.docking, eps=eps, heading=anchor.heading,
                             moving=moving_direction(context.shared_memory))
         if back is None:
-            return None, "reacquisition exhausted", replace(episode, stage="exhausted")
-        return back, "return to last ray pose", episode
+            return None, "reacquisition exhausted", replace(episode, stage="exhausted"), None
+        return back, "return to last ray pose", episode, None
 
     def _publish(self, shared, tick: int, episode: Episode) -> None:
         if shared is None:
@@ -260,8 +318,9 @@ class Homing:
 
     def _dock(self, context: DecisionFrameContext, contract: SpatialContract,
               goal: tuple[float, float], heading: float, *, commit: DockCommit, dt: float, travel_pose: OriginFix,
-              live: tuple[tuple[float, float], float] | None = None, measurement: OriginFix | None = None):
-        """Drive the committed leg. The mission machine decides when the pose is a stop.
+              live: tuple[tuple[float, float], float] | None = None, measurement: OriginFix | None = None,
+              ) -> DockPlan:
+        """Plan the committed leg without writing shared memory. The mission machine decides the stop.
 
         ``live`` is the goal on the current measurement. When the carried leg misses the box
         there, the leg planned on the measurement is driven and the carried reference is
@@ -287,10 +346,9 @@ class Homing:
             envelope = contract.envelope_pose
             commit = replace(commit, ox=measurement.x - envelope.x, oz=measurement.z - envelope.z,
                              oh=measurement.heading - envelope.heading, leg=None, leg_from=travel)
-        if shared is not None:
-            _store_commit(shared, commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose,
-                          leg=driven.leg, reseeded=driven.reseed)
-        return driven.command, driven.leg is not None
+        proposed = _next_commit(commit, driven.direction, travel, tick=context.frame_index, pose=travel_pose,
+                                leg=driven.leg, reseeded=driven.reseed)
+        return DockPlan(driven.command, proposed, driven.leg is not None)
 
 
 def _approach_tick(episode: Episode, commit: DockCommit | None, command: ProposedVehicleCommand | None,
@@ -307,25 +365,28 @@ def _approach_tick(episode: Episode, commit: DockCommit | None, command: Propose
 
 
 def _arrive(context: DecisionFrameContext, episode: Episode, commit: DockCommit | None, *,
-            command: ProposedVehicleCommand | None, reason: str,
-            plan: Callable[[int], ProposedVehicleCommand | None] | None,
-            ) -> tuple[ProposedVehicleCommand | None, str, Episode]:
+            command: ProposedVehicleCommand | None, reason: str, plan: Callable[[int], DockPlan] | None,
+            ) -> tuple[ProposedVehicleCommand | None, str, Episode, DockCommit | None]:
     """Arrived at the last ray pose without a new ray: the next leg must differ from the one that lost it.
 
-    On a dock the approach is credited only with a ``plan`` command that drives it this tick.
+    On a dock the approach is credited only with a ``plan`` command that drives it this tick, and
+    only that plan's commit is proposed for staging.
     """
-    shared = context.shared_memory
     approach = -episode.tried
     if commit is not None and approach and plan is not None:
-        applied = plan(approach)
+        proposal = plan(approach)
+        applied = proposal.command
         if applied is None or applied.throttle * approach <= 0.0:
-            if shared is not None:
-                shared[DOCK_KEY] = DockCommit(tick=context.frame_index)
-            return None, "reacquisition exhausted", replace(episode, stage="exhausted")
-        return applied, "different approach", replace(episode, stage="approach", approach=approach)
-    if shared is not None and commit is not None:
-        shared[DOCK_KEY] = DockCommit(direction=approach, tick=context.frame_index)
-    return command, reason, replace(episode, stage="approach", approach=approach)
+            return None, "reacquisition exhausted", replace(episode, stage="exhausted"), None
+        return applied, "different approach", replace(episode, stage="approach", approach=approach), proposal.commit
+    staged = None if commit is None else DockCommit(direction=approach, tick=context.frame_index)
+    return command, reason, replace(episode, stage="approach", approach=approach), staged
+
+
+def _drives(command: ProposedVehicleCommand | None, direction: int) -> bool:
+    """Whether ``command`` moves in the nonzero ``direction``."""
+    return command is not None and command.throttle * direction > 0.0
+
 
 def _drop_stale_state(shared, phase: str | None) -> None:
     """The dock leg lives in dock, the home hold in home, the reacquisition episode while latched."""
@@ -378,18 +439,17 @@ def _advanced_travel(commit: DockCommit, pose: OriginFix) -> float:
     return commit.travel + math.hypot(pose.x - commit.x, pose.z - commit.z)
 
 
-def _store_commit(shared, commit: DockCommit, direction: int, travel: float, *, tick: int, pose: OriginFix,
-                  leg: Capture | None = None, reseeded: bool = False) -> None:
+def _next_commit(commit: DockCommit, direction: int, travel: float, *, tick: int, pose: OriginFix,
+                 leg: Capture | None = None, reseeded: bool = False) -> DockCommit:
+    """The commit a dock plan proposes: a new leg on a direction change, else the leg in force advanced."""
     if direction != commit.direction:
         # A reseeded leg was planned on the measurement: its offset is carried whatever its direction.
         offset = dict(ox=commit.ox, oz=commit.oz, oh=commit.oh) if reseeded else {}
-        shared[DOCK_KEY] = DockCommit(direction=direction, tick=tick, x=pose.x, z=pose.z, leg=leg, **offset)
-        return
+        return DockCommit(direction=direction, tick=tick, x=pose.x, z=pose.z, leg=leg, **offset)
     # A setup leg keeps its start while the same first leg is driven, so its length is measured.
     same = (leg is not None and commit.leg is not None and leg.kind == commit.leg.kind == "setup"
             and leg.end == commit.leg.end and leg.arc.curvature == commit.leg.arc.curvature)
-    shared[DOCK_KEY] = replace(commit, travel=travel, x=pose.x, z=pose.z, leg=leg,
-                               leg_from=commit.leg_from if same else travel)
+    return replace(commit, travel=travel, x=pose.x, z=pose.z, leg=leg, leg_from=commit.leg_from if same else travel)
 
 
 def home_goal(

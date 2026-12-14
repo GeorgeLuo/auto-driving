@@ -23,7 +23,7 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.moti
 from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import MATCH_DISTANCE
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
-from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing, _store_commit
+from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing, _next_commit
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig, PhaseState
 from implementations.decision_cycle.proposal.plugins.mission_fsm.plugin import STATE_KEY, MissionFsm
 from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs import (
@@ -345,9 +345,7 @@ class CommitmentTests(unittest.TestCase):
         pose = fix(0.35)
         for reseeded, offset in ((True, (0.01, 0.02, 0.03)), (False, (None, None, None))):
             with self.subTest(reseeded=reseeded):
-                shared = {}
-                _store_commit(shared, commit, 1, 0.1, tick=11, pose=pose, reseeded=reseeded)
-                stored = shared[DOCK_KEY]
+                stored = _next_commit(commit, 1, 0.1, tick=11, pose=pose, reseeded=reseeded)
                 self.assertEqual((stored.direction, stored.tick, stored.x, stored.z), (1, 11, pose.x, pose.z))
                 self.assertEqual((stored.ox, stored.oz, stored.oh), offset)
 

@@ -309,7 +309,8 @@ class CommitmentTests(unittest.TestCase):
         active = mission("dock", "homing", target=None)
         held = DockCommit(direction=-1, tick=10, x=0.40, z=0.0, ox=0.0, oz=0.0, oh=0.0)
         env = replace(fix(0.35, 0.01, 0.02), source="graph")
-        direct = plugin.propose(context({DOCK_KEY: held}, 11, contract(origin_fix=env), active=active))
+        carried = {DOCK_KEY: held}
+        direct = plugin.propose(context(carried, 11, contract(origin_fix=env), active=active))
         shared = {DOCK_KEY: held}
         measurement = fix(env.x + 0.06, env.z, env.heading + 0.06)
         moved = plugin.propose(context(shared, 11, contract(origin_fix=measurement, envelope_pose=env),
@@ -319,7 +320,9 @@ class CommitmentTests(unittest.TestCase):
         self.assertAlmostEqual(shared[DOCK_KEY].oh, 0.06)
         self.assertEqual(shared[DOCK_KEY].direction, -1)
         self.assertEqual(shared[DOCK_KEY].leg.kind, "capture")
-        self.assertLess(moved.command.throttle, direct.command.throttle)
+        # The leg planned on the measurement is the one driven: farther from the box, and at least as fast.
+        self.assertGreater(shared[DOCK_KEY].leg.remaining, carried[DOCK_KEY].leg.remaining)
+        self.assertLessEqual(moved.command.throttle, direct.command.throttle)
 
     def test_an_empty_search_on_the_measurement_keeps_the_offset_and_steers_on_the_measurement(self):
         plugin = Homing()

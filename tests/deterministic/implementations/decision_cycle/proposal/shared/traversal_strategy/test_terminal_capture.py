@@ -12,8 +12,11 @@ from implementations.decision_cycle.proposal.shared.traversal_strategy.arcs impo
     Capture,
     PolarClearance,
     StopBox,
+    ZERO_PARALLAX_CAP,
+    _terminal_throttle,
     _turns_back_inside,
     arcs,
+    dock_throttle,
     dock_drive,
     held_setup,
     outward_setup,
@@ -187,8 +190,8 @@ class LiveRevalidationTests(unittest.TestCase):
         replanned = dock_drive(seam, far, DOCKING, **common)
         self.assertEqual(replanned.leg.arc.direction, carried.leg.arc.direction)
         self.assertTrue(moved.reseed)
-        self.assertEqual(moved.command, replanned.command)
-        self.assertNotEqual(moved.command, carried.command)
+        self.assertEqual((moved.command, moved.leg), (replanned.command, replanned.leg))
+        self.assertNotEqual(moved.leg, carried.leg)
 
     def test_a_measurement_alone_does_not_reverse_the_leg_in_force(self):
         seam = contract(envelope=envelope(), origin_fix=fix())
@@ -240,6 +243,51 @@ class FallbackRetentionTests(unittest.TestCase):
         edge = dock_drive(seam, (-BOX.limit + 0.01, 0.0), DOCKING, **kwargs)
         self.assertGreater(edge.command.throttle, 0.0)
         self.assertEqual(edge.direction, 0)
+
+
+def _leg(kind, direction, remaining, travel=0.25, curvature=1.18):
+    arc = Arc(curvature, direction, travel, pose_on_arc(curvature, direction * travel))
+    return Capture(arc, travel, remaining, arc.end, kind, 0 if kind == "capture" else -direction)
+
+
+class TerminalThrottleTests(unittest.TestCase):
+    """Capture speed: cruise, reaction law and parallax cap; the floor never exceeds a cap."""
+
+    open_view = envelope()
+
+    def test_a_certified_capture_drops_the_ramp_on_both_signs(self):
+        for direction in (1, -1):
+            leg = _leg("capture", direction, 0.2101)
+            ramped = max(dock_throttle(0.4, DOCKING.slow_within, 0.2101, 0.0997), DOCKING.min_throttle)
+            speed = _terminal_throttle(leg, DOCKING, 0.0997, self.open_view)
+            self.assertAlmostEqual(ramped, 0.1681, places=4)
+            self.assertAlmostEqual(speed, 0.4)  # cruise binds: the law is 2.1
+
+    def test_the_reaction_law_binds_near_the_braking_point(self):
+        for direction in (1, -1):
+            speed = _terminal_throttle(_leg("capture", direction, 0.02), DOCKING, 0.1, self.open_view)
+            self.assertAlmostEqual(speed, 0.2)
+            self.assertLessEqual(speed * 0.1, 0.02 + 1e-12)  # reaction travel ends at the braking point
+
+    def test_the_floor_never_overrides_the_law_or_cruise(self):
+        self.assertAlmostEqual(_terminal_throttle(_leg("capture", -1, 0.005), DOCKING, 0.1, self.open_view), 0.05)
+        self.assertEqual(_terminal_throttle(_leg("capture", 1, 0.0), DOCKING, 0.1, self.open_view), 0.0)
+        slow = replace(DOCKING, cruise=0.1, reverse_cruise=0.1)
+        for kind in ("capture", "setup"):
+            self.assertLessEqual(_terminal_throttle(_leg(kind, 1, 0.3), slow, 0.1, self.open_view), 0.1)
+
+    def test_a_setup_and_an_unmeasured_reaction_keep_the_ramp(self):
+        setup = _terminal_throttle(_leg("setup", -1, 0.2101), DOCKING, 0.0997, self.open_view)
+        self.assertAlmostEqual(setup, 0.4 * 0.2101 / DOCKING.slow_within)
+        unmeasured = _terminal_throttle(_leg("capture", -1, 0.2101), DOCKING, 0.0, self.open_view)
+        self.assertAlmostEqual(unmeasured, 0.4 * 0.2101 / DOCKING.slow_within)
+
+    def test_the_parallax_cap_still_applies_last(self):
+        fast = replace(DOCKING, cruise=0.9, reverse_cruise=0.9)
+        leg = _leg("capture", 1, 1.0, travel=1.0, curvature=0.0)
+        flagged = replace(self.open_view, zero_parallax=(True,) * len(self.open_view.bearings))
+        self.assertAlmostEqual(_terminal_throttle(leg, fast, 0.1, self.open_view), 0.9)
+        self.assertAlmostEqual(_terminal_throttle(leg, fast, 0.1, flagged), ZERO_PARALLAX_CAP)
 
 
 if __name__ == "__main__":

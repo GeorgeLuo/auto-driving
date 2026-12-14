@@ -1028,15 +1028,23 @@ def _no_usable_arc(sampled: list[Arc], committed: int) -> bool:
 
 
 def _terminal_throttle(leg: Capture, driving: Driving, reaction: float, envelope: ClearanceEnvelope) -> float:
-    """``dock_throttle`` on the distance to the braking point, floored at ``min_throttle`` under the reaction law.
+    """The terminal leg's speed on the distance to its braking point, floored under every cap.
 
-    The ramp alone falls below what moves the body a few STEPs out. The reaction law
-    still bounds the floor, so the reaction travel never passes the braking point.
+    A capture with a measured reaction is certified: its end and its braking point, the
+    reaction travel earlier, are both in the stop box. It drives at the fastest speed the
+    caps allow, ``min(cruise, remaining / reaction)``: at that speed the travel until the
+    next decision acts ends at or before the braking point. The comfort ramp is dropped
+    there. A setup, or a capture without a measured reaction, keeps ``dock_throttle``.
+    The ``min_throttle`` floor lifts the ramp only, never above cruise or the reaction law;
+    the zero-parallax cap applies last.
     """
     cruise = driving.cruise if leg.arc.direction > 0 else driving.reverse_cruise
     law = leg.remaining / reaction if reaction > 0.0 else cruise
-    throttle = max(dock_throttle(cruise, driving.slow_within, leg.remaining, reaction),
-                   min(driving.min_throttle, law))
+    if leg.kind == "capture" and reaction > 0.0:
+        speed = min(cruise, law)
+    else:
+        speed = dock_throttle(cruise, driving.slow_within, leg.remaining, reaction)
+    throttle = max(speed, min(driving.min_throttle, law, cruise))
     if crosses_zero_parallax(envelope, leg.arc.curvature, leg.arc.direction, leg.travel):
         throttle = min(throttle, ZERO_PARALLAX_CAP)
     return throttle

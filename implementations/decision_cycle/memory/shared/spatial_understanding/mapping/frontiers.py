@@ -261,16 +261,18 @@ class FrontierTracker:
         unbanned = 0 if banned or not np.isfinite(search.distance[middle]) else 1
         place_items = list(state.places.items()) if standable_places is None else standable_places
         candidates = self._viewpoint_candidates(middle, cells, pose, search.unknown)
-        best, unbanned = self._best_view(state, candidates, pose, search, place_items, failed, best, unbanned)
+        best, unbanned = self._best_view(state, candidates, pose=pose, search=search, place_items=place_items,
+                                         failed=failed, best=best, unbanned=unbanned)
         if unbanned == 0:
             # Every sampled stand is banned or off the reachable set. That does not show the edge cannot be seen:
             # stands around the middle at the same standoffs, facing it, are offered before the edge retires.
             ring = self._ring_candidates(middle)
-            best, unbanned = self._best_view(state, ring, pose, search, place_items, failed, best, unbanned)
+            best, unbanned = self._best_view(state, ring, pose=pose, search=search, place_items=place_items,
+                                             failed=failed, best=best, unbanned=unbanned)
         return replace(best, unbanned=unbanned)
 
     def _best_view(
-        self, state: MapState, candidates: Iterator[tuple[tuple[int, int], float]], pose: MapPose,
+        self, state: MapState, candidates: Iterator[tuple[tuple[int, int], float]], *, pose: MapPose,
         search: FrontierSearch, place_items: list[tuple[str, MapPose]],
         failed: tuple[tuple[float, float, float], ...], best: _Viewpoint, unbanned: int,
     ) -> tuple[_Viewpoint, int]:

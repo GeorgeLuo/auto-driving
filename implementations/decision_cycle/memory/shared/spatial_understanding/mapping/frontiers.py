@@ -10,6 +10,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
+import cv2
 import numpy as np
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Frontier, FrontierClosure
@@ -59,6 +60,8 @@ class FrontierSearch:
     unknown: np.ndarray
     distance: np.ndarray
     traversed_centres: np.ndarray | None = None
+    # The disk radius ``maybe`` expands unknown cells by. A lip cell is maybe because unknown cells lie this close.
+    support_radius: float | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,7 @@ class FrontierTracker:
         drop_reason: dict[str, str] = {}
         drop_unbanned: dict[str, int] = {}
         lips: dict[str, tuple[int, ...]] = {}
+        witnesses: dict[str, tuple[int, ...]] = {}
         statuses: dict[str, str] = {}
         unbanned: dict[str, int] = {}
         closures: list[FrontierClosure] = []
@@ -143,6 +147,7 @@ class FrontierTracker:
             )
             frontiers.append(frontier)
             lips[frontier_id] = self._lip_indices(cells, maybe)
+            witnesses[frontier_id] = self._lip_witness(state, lips[frontier_id], search)
             statuses[frontier_id] = frontier.status
             unbanned[frontier_id] = viewpoint.unbanned
             previous_status = state.frontier_status.get(frontier_id)
@@ -163,6 +168,8 @@ class FrontierTracker:
             ))
         state.frontier_lips.clear()
         state.frontier_lips.update(lips)
+        state.frontier_witness.clear()
+        state.frontier_witness.update(witnesses)
         state.frontier_status.clear()
         state.frontier_status.update(statuses)
         state.frontier_unbanned.clear()
@@ -255,6 +262,10 @@ class FrontierTracker:
             if not reachable or same:
                 continue
             gain = self._view_gain(state, search.unknown, point, facing)
+            if gain <= 0 < best.gain:
+                # A view that gains nothing never displaces a positive one: best_score starts below zero, so
+                # without this a zero-gain stand would replace the positive edge middle and retire the frontier.
+                continue
             turn = self.turn_radius * abs(wrap(facing - pose.heading))
             score = gain / (self.turn_radius + float(search.distance[point]) + turn)
             if score <= best_score:
@@ -287,18 +298,29 @@ class FrontierTracker:
                     yield point, facing
 
     def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float) -> float:
-        """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles and wall faces."""
+        """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles and wall faces.
+
+        A ray also stops at an occluder it would cross between two samples. After tracing, a cell the fused scans
+        already imaged as floor at its centre (``MapState.gain_seen``) is not counted; it never stops a ray.
+        """
+        entry = self._trace(state, point, facing, store=True)
+        return NATS_PER_CELL * int(_counted(state, unknown, entry[0]).sum())
+
+    def _trace(self, state: MapState, point: tuple[int, int], facing: float, *, store: bool,
+               x: float | None = None, z: float | None = None) -> tuple[np.ndarray, ...]:
+        """The cached gain trace for a stand and facing; a miss traces against the current gain occluders."""
         step = self.view.facing_step
         key = point, facing if step is None else round(facing / step) * step
         entry = state.view_rays.get(key)
         if entry is None:
-            px, pz = self.grid.centre(*point)
+            px, pz = self.grid.centre(*point) if x is None or z is None else (x, z)
             entry = g.visible_floor_trace(self.grid, state.occluders(), self.gain_view, x=px, z=pz,
-                                          heading=facing)
-            if len(state.view_rays) >= VIEW_CACHE_SIZE:
-                del state.view_rays[next(iter(state.view_rays))]
-            state.view_rays[key] = entry
-        return NATS_PER_CELL * int(unknown.ravel()[entry[0]].sum())
+                                          heading=facing, crossing=True)
+            if store:
+                if len(state.view_rays) >= VIEW_CACHE_SIZE:
+                    del state.view_rays[next(iter(state.view_rays))]
+                state.view_rays[key] = entry
+        return entry
 
     def _same_view(self, point: tuple[int, int], facing: float, views: tuple[tuple[float, float, float], ...]) -> bool:
         """A facing ban matches distance and heading. A stand-cell ban (NaN heading) matches distance only."""
@@ -382,6 +404,30 @@ class FrontierTracker:
                     found.append(flat)
         return tuple(found)
 
+    def _lip_witness(self, state: MapState, lip: tuple[int, ...], search: FrontierSearch) -> tuple[int, ...]:
+        """The unknown cells that make this lip maybe: unseen cells within the support radius of a lip cell.
+
+        ``maybe`` expands unknown cells by the disk radius, so a lip cell can itself be known floor. Its witness is
+        the cells still unknown in ``observed`` (not wall moat) that put it within reach. Observation can only be
+        claimed for a lip whose witness was non-empty when it was recorded.
+        """
+        if not lip:
+            return ()
+        height, width = state.observed.shape
+        radius = 1.5 * self.grid.resolution if search.support_radius is None else search.support_radius
+        kernel = g.disk(radius / self.grid.resolution)
+        pad = kernel.shape[0] // 2
+        flat = np.asarray(lip, dtype=np.intp)
+        li, lj = flat // width, flat % width
+        i0, i1 = max(int(li.min()) - pad, 0), min(int(li.max()) + pad + 1, height)
+        j0, j1 = max(int(lj.min()) - pad, 0), min(int(lj.max()) + pad + 1, width)
+        local = np.zeros((i1 - i0, j1 - j0), np.uint8)
+        local[li - i0, lj - j0] = 1
+        near = cv2.dilate(local, kernel).astype(bool)
+        unseen = search.unknown[i0:i1, j0:j1] & (state.observed[i0:i1, j0:j1] == g.UNKNOWN)
+        wi, wj = np.nonzero(near & unseen)
+        return tuple(int(value) for value in (wi + i0) * width + (wj + j0))
+
     def _count_unknown_flat(self, state: MapState, indices: tuple[int, ...]) -> int:
         if not indices:
             return 0
@@ -393,14 +439,7 @@ class FrontierTracker:
         if view is None:
             return 0
         px, pz, facing = view
-        point = self.grid.cell(px, pz)
-        step = self.view.facing_step
-        key = (point, facing if step is None else round(facing / step) * step)
-        entry = state.view_rays.get(key)
-        if entry is None:
-            entry = g.visible_floor_trace(
-                self.grid, state.occluders(), self.gain_view, x=px, z=pz, heading=facing,
-            )
+        entry = self._trace(state, self.grid.cell(px, pz), facing, store=False, x=px, z=pz)
         return int((state.observed.ravel()[entry[0]] == g.UNKNOWN).sum())
 
     def _closure(
@@ -417,19 +456,31 @@ class FrontierTracker:
         )
 
     def _disappearance_kind(self, state: MapState, frontier_id: str, drop: str | None) -> str:
-        """An identity that left the raster: observed if its recorded lip is no longer unknown.
+        """An identity that left the raster: observed if its recorded lip and the lip's witness are resolved.
 
-        The evidence is at least one recorded lip cell and none of them still unknown in ``observed``. An empty lip
-        proves nothing. Gain occluders (``MapState.occluders``) never count: they leave ``observed`` unchanged.
+        The evidence is at least one recorded lip cell and none of them still unknown in ``observed``, and a
+        non-empty witness (the unknown cells behind the lip when it was recorded) none of which is still unknown in
+        ``observed``. An empty lip or an empty witness proves nothing. Gain occluders (``MapState.occluders``),
+        the wall moat and the gain-only seen bit never count: they leave ``observed`` unchanged.
         """
         lip = state.frontier_lips.get(frontier_id, ())
-        if lip and self._count_unknown_flat(state, lip) == 0:
+        witness = state.frontier_witness.get(frontier_id, ())
+        if (lip and self._count_unknown_flat(state, lip) == 0
+                and witness and self._count_unknown_flat(state, witness) == 0):
             return "observed_closed"
         if drop == "unreachable":
             return "unreachable"
         if drop == "viewpoints_exhausted":
             return "viewpoints_exhausted"
         return "identity_lost"
+
+
+def _counted(state: MapState, unknown: np.ndarray, rays: np.ndarray) -> np.ndarray:
+    """Which traced cells a view gains: unknown ones the fused scans have not already imaged as floor."""
+    counted = unknown.ravel()[rays]
+    if state.gain_seen is not None:
+        counted = counted & ~state.gain_seen.ravel()[rays]
+    return counted
 
 
 def _edge_middle(cells: np.ndarray, distance: np.ndarray) -> tuple[int, int]:

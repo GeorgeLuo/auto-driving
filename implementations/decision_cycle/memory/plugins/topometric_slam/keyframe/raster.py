@@ -270,6 +270,9 @@ class Observations:
     # Cells holding a departure seen within the stop range. Only hypothetical view gain stops at them
     # (pipeline.RayMap.ray_stop); navigation, standable and the envelope never read this mask.
     ray_stop: np.ndarray
+    # Cells left unknown whose centre lay inside a scan's supported floor sector. Only frontier gain counting
+    # skips them (pipeline.RayMap.gain_seen); they never occlude and nothing else reads them.
+    gain_seen: np.ndarray
 
 
 @dataclass(frozen=True, eq=False)
@@ -287,17 +290,18 @@ class Fusion:
     imaged_floor: np.ndarray
     wall_moat: np.ndarray
     ray_stop: np.ndarray
+    gain_seen: np.ndarray
 
     @classmethod
     def empty(cls, shape: tuple[int, int]) -> Fusion:
         return cls(np.zeros(shape, np.float32), np.zeros(shape, np.float32), np.full(shape, np.nan, np.float32),
                    np.zeros(shape, np.float32), np.zeros(shape, np.float32),
                    np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, np.float32),
-                   np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool))
+                   np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool))
 
     def _sliced(self, sl: tuple[slice, slice] | None) -> dict[str, np.ndarray]:
         names = ("prior", "prior_floor", "sigma", "parallax", "weight",
-                 "traversed", "centres", "contact", "imaged_floor", "wall_moat", "ray_stop")
+                 "traversed", "centres", "contact", "imaged_floor", "wall_moat", "ray_stop", "gain_seen")
         return {name: getattr(self, name) if sl is None else getattr(self, name)[sl] for name in names}
 
     def observations(self, bounds: tuple[int, int, int, int] | None = None) -> Observations:
@@ -328,6 +332,7 @@ def _local_observations(d: dict[str, np.ndarray]) -> Observations:
         d["wall_moat"] & ~(verified | prior | floor | footprint | prior_free),
         # A contact-free footprint covered the cell, so no wall face stands there.
         d["ray_stop"] & ~d["traversed"],
+        d["gain_seen"] & ~(verified | prior | floor | footprint | prior_free),
     )
 
 
@@ -335,7 +340,7 @@ def _empty_observations(shape: tuple[int, int]) -> Observations:
     return Observations(
         np.zeros(shape, bool), np.zeros(shape, bool), np.full(shape, np.nan, np.float32),
         np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool),
-        np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool),
+        np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool), np.zeros(shape, bool),
     )
 
 
@@ -402,6 +407,7 @@ class FusionCache:
 def project(
     grid: FloorGrid, places: tuple[Keyframe, ...], *, height: float | None, optics: Optics | None,
     far: float, radius: float, scale: float = 1.0, place_relative: bool = False, stop_range: float = 0.0,
+    gain_floor: bool = False,
 ) -> Observations:
     """Derive temporary cells from polar evidence at the current height and optics.
 
@@ -410,13 +416,14 @@ def project(
     two-frame fit for every acquired pair after an optics update.
     """
     return project_incremental(None, grid, places, height=height, optics=optics, far=far, radius=radius,
-                               scale=scale, place_relative=place_relative, stop_range=stop_range)[0]
+                               scale=scale, place_relative=place_relative, stop_range=stop_range,
+                               gain_floor=gain_floor)[0]
 
 
 def project_incremental(
     cache: FusionCache | None, grid: FloorGrid, places: tuple[Keyframe, ...], *, height: float | None,
     optics: Optics | None, far: float, radius: float, scale: float = 1.0, place_relative: bool = False,
-    stop_range: float = 0.0,
+    stop_range: float = 0.0, gain_floor: bool = False,
 ) -> tuple[Observations, FusionCache]:
     """Fuse each retained scan once, starting from ``cache`` while the geometry is unchanged.
 
@@ -427,9 +434,10 @@ def project_incremental(
     forget what it saw. Changing the geometry replays the scans still retained.
     Places keep the pose they were created with; a scan under a different pose is
     fused as a new scan. Departures seen no farther than ``stop_range`` are kept as
-    ``ray_stop`` cells; the default records none.
+    ``ray_stop`` cells; the default records none. ``gain_floor`` also keeps cells whose centre,
+    not whole square, lay in a supported floor sector as ``gain_seen``; the default records none.
     """
-    meta = (grid, height, optics, far, radius, scale, place_relative, stop_range)
+    meta = (grid, height, optics, far, radius, scale, place_relative, stop_range, gain_floor)
     place_margins = [covariance_margins(place.covariance) if place_relative else None for place in places]
     entries = tuple((place.pose, scan, margins)
                     for place, margins in zip(places, place_margins, strict=True) for scan in place.scans)
@@ -440,7 +448,7 @@ def project_incremental(
         return base.observations, replace(base, entries=entries)
     fusion = base.fusion.copy()
     active_bounds = _open_bounds(base.bounds, grid.shape)
-    setting = (grid, height, optics, far, radius, scale, stop_range)
+    setting = (grid, height, optics, far, radius, scale, stop_range, gain_floor)
     for place_pose, scan, _ in grown:
         _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=active_bounds)
     for place_pose, scan, place_margins in added:
@@ -522,7 +530,7 @@ def _apply_scan(
     fusion: Fusion, memo: dict, place_pose: Pose, *, scan: Scan, setting: tuple,
     bounds: list[int] | None = None, place_margins: _Margins | None = None,
 ) -> None:
-    grid, height, optics, far, radius, scale, stop_range = setting
+    grid, height, optics, far, radius, scale, stop_range, gain_floor = setting
     rays_key, _, contacts_key = _memo_keys(place_pose, scan, place_margins)
     ncols = grid.shape[1]
 
@@ -532,7 +540,7 @@ def _apply_scan(
     if height is not None and optics is not None:
         rays = _cached(memo, rays_key, (scan.rays, scan.floor_rays), lambda: _ray_cells(
             grid, scan, acquired(), height=height, optics=optics, far=far, scale=scale,
-            place_margins=place_margins, stop_range=stop_range))
+            place_margins=place_margins, stop_range=stop_range, gain_floor=gain_floor))
         _apply_rays(fusion, rays, bounds, ncols)
     _apply_footprint(fusion, memo, grid, place_pose=place_pose, scan=scan, radius=radius, bounds=bounds)
     contact = _cached(memo, contacts_key, (scan.contacts,), lambda: _contact_cells(grid, scan, acquired(), radius))
@@ -582,15 +590,16 @@ def _apply_prior_cells(fusion: Fusion, prior: tuple, bounds: list[int] | None, n
 
 
 def _apply_rays(fusion: Fusion, cells: tuple, bounds: list[int] | None = None, ncols: int = 0) -> None:
-    prior, (imaged, imaged_odds, moat), (unique, odds, weight), stops = cells
+    prior, (imaged, imaged_odds, moat), (unique, odds, weight), stops, centred = cells
     _apply_prior_cells(fusion, prior, bounds, ncols)
     fusion.ray_stop.ravel()[stops] = True
+    fusion.gain_seen.ravel()[centred] = True
     np.maximum.at(fusion.prior_floor.ravel(), imaged, imaged_odds)
     fusion.imaged_floor.ravel()[imaged] = True
     fusion.wall_moat.ravel()[moat] = True
     fusion.parallax.ravel()[unique] += odds
     fusion.weight.ravel()[unique] += weight
-    for indices in (imaged, moat, unique, stops):
+    for indices in (imaged, moat, unique, stops, centred):
         _expand_bounds(bounds, indices, ncols)
 
 
@@ -658,6 +667,20 @@ def _imaged_floor(
     place_margins: _Margins | None = None,
 ) -> tuple[np.ndarray, np.ndarray, _FloorBounds, np.ndarray]:
     """Project each visible column up to its conservative departure range."""
+    p, safe, order, bounds, near = _floor_sector(scan, height=height, optics=optics, far=far, scale=scale,
+                                                 place_margins=place_margins)
+    cells, columns, distance = _sector_cells(grid, pose, near=near, safe=safe, order=order, bounds=bounds)
+    return (
+        cells, _floor_odds(p.raw[columns], distance, height=height, scale=scale, resolution=grid.resolution), bounds,
+        _wall_moat_cells(grid, pose, bounds, near=near, safe=safe, bearing=p.bearing,
+                         ranges=p.ranges, sigma=p.sigma, raw=p.raw, stops=p.stops, order=order, scale=scale),
+    )
+
+
+def _floor_sector(
+    scan: Scan, *, height: float, optics: Optics, far: float, scale: float, place_margins: _Margins | None,
+) -> tuple[ScanProjection, np.ndarray, np.ndarray, _FloorBounds, np.ndarray]:
+    """A scan's columns, conservative floor limits, bearing order, pose-margined bounds and frustum near limits."""
     p = project_scan(scan, height, optics, far=far)
     safe = p.floor_limit(scale)
     order = np.argsort(p.bearing)
@@ -669,12 +692,25 @@ def _imaged_floor(
         heading = math.sqrt(abs(heading ** 2 - place_heading ** 2))
     bounds = _FloorBounds(p.bearing[order], safe[order], position, heading)
     near = _scan_near(p.bearing, p.bearing, optics, height, far=far, image_size=scan.image_size)
-    cells, columns, distance = _sector_cells(grid, pose, near=near, safe=safe, order=order, bounds=bounds)
-    return (
-        cells, _floor_odds(p.raw[columns], distance, height=height, scale=scale, resolution=grid.resolution), bounds,
-        _wall_moat_cells(grid, pose, bounds, near=near, safe=safe, bearing=p.bearing,
-                         ranges=p.ranges, sigma=p.sigma, raw=p.raw, stops=p.stops, order=order, scale=scale),
-    )
+    return p, safe, order, bounds, near
+
+
+def centre_imaged_cells(
+    grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, far: float, scale: float,
+    place_margins: _Margins | None = None,
+) -> np.ndarray:
+    """Cells whose centre lay inside this scan's supported floor sector, as flat grid indices.
+
+    The same acquired pose, conservative column limits (departure less two sigma, none for a column without
+    boundary evidence), pose margins, depth-discontinuity rule, fan edges and frustum near limit as the imaged
+    floor, but tested at the cell centre instead of its far corner. A single column supports no sector, so it
+    yields none. These cells are floor the scan imaged; they are not a whole verified square.
+    """
+    _, safe, order, bounds, near = _floor_sector(scan, height=height, optics=optics, far=far, scale=scale,
+                                                 place_margins=place_margins)
+    if len(order) <= 1:
+        return np.empty(0, dtype=int)
+    return _sector_cells(grid, pose, near=near, safe=safe, order=order, bounds=bounds, corner=False)[0]
 
 
 def _floor_odds(raw: np.ndarray, distance: np.ndarray, *, height: float, scale: float, resolution: float) -> np.ndarray:
@@ -727,8 +763,12 @@ def _localization_weight(sigma: np.ndarray, scale: float, resolution: float) -> 
 
 def _sector_cells(
     grid: FloorGrid, pose: Pose, *, near: np.ndarray, safe: np.ndarray, order: np.ndarray, bounds: _FloorBounds,
+    corner: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Fill the imaged sector between supported columns, including cells untouched by rays."""
+    """Fill the imaged sector between supported columns, including cells untouched by rays.
+
+    A cell counts when its far corner is supported; with ``corner`` false, when its centre is.
+    """
     if len(order) <= 1:
         return _segment_cells(grid, pose, bounds.bearings, near, safe, bounds=bounds)
     extent = float(safe.max()) + grid.resolution
@@ -743,7 +783,7 @@ def _sector_cells(
     distance = np.hypot(x, z)
     half = grid.resolution / 2
     angle = np.remainder(np.arctan2(z, x) - pose.heading + math.pi, math.tau) - math.pi
-    supported = bounds.supported(angle, distance, np.hypot(np.abs(x) + half, np.abs(z) + half))
+    supported = bounds.supported(angle, distance, np.hypot(np.abs(x) + half, np.abs(z) + half) if corner else distance)
     columns = order[_nearest_column(angle[supported], bounds.bearings)]
     seen = distance[supported] >= near[columns]
     return (i * grid.shape[1] + j)[supported][seen], columns[seen], distance[supported][seen]
@@ -814,9 +854,9 @@ def _parallax_cells(
 
 def _ray_cells(
     grid: FloorGrid, scan: Scan, pose: Pose, *, height: float, optics: Optics, far: float, scale: float,
-    place_margins: _Margins | None = None, stop_range: float = 0.0,
-) -> tuple[tuple, tuple, tuple, np.ndarray]:
-    """One scan's prior, imaged-floor, parallax and near-departure cells, as flat grid indices with their values."""
+    place_margins: _Margins | None = None, stop_range: float = 0.0, gain_floor: bool = False,
+) -> tuple[tuple, tuple, tuple, np.ndarray, np.ndarray]:
+    """One scan's prior, imaged-floor, parallax, near-departure and centre-imaged cells, as flat grid indices."""
     ends = endpoints(scan, height, optics, far=far)
     raw = np.frombuffer(scan.rays, dtype=RAY)[ends.indices]
     xy = pose.points(ends.points)
@@ -826,7 +866,9 @@ def _ray_cells(
     )
     parallax = _parallax_cells(grid, ends, raw, xy, floor_cells=floor_cells, tracks=tracks, scale=scale)
     stops = _stop_cells(grid, ends, raw, xy, stop_range=stop_range)
-    return prior, (imaged, imaged_odds.astype(np.float32), moat), parallax, stops
+    centred = (centre_imaged_cells(grid, scan, pose, height=height, optics=optics, far=far, scale=scale,
+                                   place_margins=place_margins) if gain_floor else np.empty(0, dtype=int))
+    return prior, (imaged, imaged_odds.astype(np.float32), moat), parallax, stops, centred
 
 
 def _stop_cells(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *, stop_range: float) -> np.ndarray:
@@ -835,15 +877,41 @@ def _stop_cells(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarra
     A departure is a wall face when its column carries enough boundary evidence to bound the
     imaged floor (``ScanProjection.floor_limit``) and parallax has not shown it moving with the
     floor (``FLAT``, as in ``contour``). Only the range and those two existing tests select it; the
-    localization weight that keeps a distant face out of the prior does not apply. Midpoints join
-    adjacent faces the way ``_prior_cells`` does, so a hypothetical ray cannot pass between them.
+    localization weight that keeps a distant face out of the prior does not apply. Two faces join
+    only where ``endpoints`` joins them (adjacent columns, depth continuous within ``MAX_JUMP``);
+    every cell the measured segment between them passes through is a face cell, so a
+    hypothetical ray cannot pass between the samples. Unsupported columns and jambs are never bridged.
     """
     face = ((raw["prior"] >= MIN_PRIOR_ODDS * EVIDENCE_SCALE) & (raw["kind"] != FLAT)
             & (np.hypot(*ends.points.T) <= stop_range))
     joined = np.flatnonzero(ends.joins & face[:-1] & face[1:])
-    points = np.concatenate((xy[face], (xy[joined] + xy[joined + 1]) / 2))
-    i, j, inside = grid.cells(*points.T)
-    return np.ravel_multi_index((i[inside], j[inside]), grid.shape)
+    i, j, inside = grid.cells(*xy[face].T)
+    cells = [np.ravel_multi_index((i[inside], j[inside]), grid.shape)]
+    cells.extend(segment_cells(grid, xy[k], xy[k + 1]) for k in joined)
+    return np.unique(np.concatenate(cells)) if len(cells) > 1 else cells[0]
+
+
+def segment_cells(grid: FloorGrid, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Flat indices of every in-grid cell the segment from ``a`` to ``b`` passes through (both ends included).
+
+    The segment is split at each grid line it crosses; the cell holding each piece's midpoint is one it passes
+    through. Touching a corner alone enters neither side cell.
+    """
+    origin = np.array((grid.columns / 2, grid.rows / 2))
+    p0, p1 = (np.asarray(a, float) + origin) / grid.resolution, (np.asarray(b, float) + origin) / grid.resolution
+    cuts = [np.array((0.0, 1.0))]
+    for axis in (0, 1):
+        lo, hi = sorted((p0[axis], p1[axis]))
+        lines = np.arange(math.floor(lo) + 1, math.ceil(hi))
+        if lines.size and p1[axis] != p0[axis]:
+            cuts.append((lines - p0[axis]) / (p1[axis] - p0[axis]))
+    t = np.unique(np.clip(np.concatenate(cuts), 0.0, 1.0))
+    mids = np.concatenate(((0.0,), (t[:-1] + t[1:]) / 2, (1.0,)))
+    points = p0 + (p1 - p0) * mids[:, None]
+    i, j = np.floor(points[:, 0]).astype(np.int64), np.floor(points[:, 1]).astype(np.int64)
+    nx, nz = grid.shape
+    inside = (i >= 0) & (i < nx) & (j >= 0) & (j < nz)
+    return np.unique(i[inside] * nz + j[inside])
 
 
 def _prior_cells(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *, scale: float) -> tuple:

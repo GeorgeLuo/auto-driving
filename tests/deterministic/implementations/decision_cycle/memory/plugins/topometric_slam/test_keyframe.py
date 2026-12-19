@@ -359,6 +359,100 @@ class KeyframeTests(unittest.TestCase):
         self.assertTrue(all(f.status == "open" and f.expected_gain > 0 for f in leaking.graph.frontiers))
         self.assertTrue(all(f.status != "open" and f.expected_gain <= 0 for f in stopped.graph.frontiers))
 
+    def test_joined_oblique_wall_faces_leave_no_gap_between_samples(self):
+        # Sparse columns on an oblique wall place face samples more than a cell apart. Every cell the measured
+        # segment between two joined samples passes through is a face cell, so no gain ray passes between them.
+        # An unjoined pair (a jamb: depth jump over MAX_JUMP) is never bridged.
+        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import segment_cells
+        from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import visible_floor_trace
+
+        grid = FloorGrid(4, 4, 0.025)
+        normal, offset = 0.4, 0.7
+        bearings = np.linspace(-0.5, 0.5, 17)
+        columns = [ColumnPrior(b, math.atan2(HEIGHT, offset / math.cos(b - normal)), 0.0005, 8, 0, False)
+                   for b in bearings]
+        boundary = BoundaryPrior(tuple(columns), (), (), OPTICS.epoch)
+        fan = floor_columns(boundary, OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE)
+        scan = Scan(Pose(), 1, encode_columns(fan, np.full(len(bearings), PRIOR)), optics=OPTICS,
+                    image_size=IMAGE_SIZE)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        stops = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05,
+                        stop_range=GAIN_RANGE).ray_stop
+        ends = endpoints(scan, HEIGHT, OPTICS, far=3)
+        self.assertTrue(ends.joins.all())
+        gaps = np.hypot(*np.diff(ends.points, axis=0).T)
+        self.assertGreater(gaps.max(), 1.5 * grid.resolution)  # samples alone would leave holes
+        for k in range(len(ends.points) - 1):
+            chain = segment_cells(grid, ends.points[k], ends.points[k + 1])
+            self.assertTrue(stops.ravel()[chain].all())
+            i, j = np.divmod(chain, grid.shape[1])
+            self.assertEqual(len(chain) - 1, np.ptp(i) + np.ptp(j))  # a 4-connected run of cells
+        xs, zs = grid.centres()
+        beyond = xs * math.cos(normal) + zs * math.sin(normal) > offset + 2 * grid.resolution
+        view = GridView(0.8, 0.05, 1.5)
+        for crossing in (False, True):
+            floor = visible_floor_trace(grid, stops, view, x=0, z=0, heading=0.0, crossing=crossing)[0]
+            self.assertFalse(beyond.ravel()[floor].any())
+        # A jamb is not bridged: the pair across the depth jump is not joined, and no face cell lies between.
+        jamb = [ColumnPrior(b, math.atan2(HEIGHT, 0.7 if b < 0 else 1.0), 0.0005, 8, 0, False)
+                for b in (-0.06, -0.02, 0.02, 0.06)]
+        fan = floor_columns(BoundaryPrior(tuple(jamb), (), (), OPTICS.epoch), OPTICS, far=3, height=HEIGHT,
+                            image_size=IMAGE_SIZE)
+        scan = Scan(Pose(), 1, encode_columns(fan, np.full(4, PRIOR)), optics=OPTICS, image_size=IMAGE_SIZE)
+        ends = endpoints(scan, HEIGHT, OPTICS, far=3)
+        self.assertEqual(ends.joins.tolist(), [True, False, True])
+        stops = project(grid, (Keyframe("place-0", Pose(), (0,) * 9, (scan,)),), height=HEIGHT, optics=OPTICS,
+                        far=3, radius=0.05, stop_range=GAIN_RANGE).ray_stop
+        between = segment_cells(grid, ends.points[1], ends.points[2])
+        inner = np.setdiff1d(between, np.concatenate([segment_cells(grid, p, p) for p in ends.points[1:3]]))
+        self.assertTrue(inner.size)
+        self.assertFalse(stops.ravel()[inner].any())
+
+    def test_gain_seen_marks_only_the_centre_imaged_ring_and_only_in_planning(self):
+        # The imaged floor keeps a square only when its far corner is supported. The gain-only bit keeps the
+        # cells whose centre is supported but whose square is not, with the same limits, near check and fan.
+        grid = FloorGrid(4, 4, 0.025)
+        scan = Scan(Pose(), 1, encode_columns(
+            floor_columns(corner_prior(Pose()), OPTICS, far=3, height=HEIGHT, image_size=IMAGE_SIZE),
+            np.full(65, PRIOR)), optics=OPTICS, image_size=IMAGE_SIZE)
+        place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
+        plain = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05)
+        marked = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05, gain_floor=True)
+        for name in ("free", "verified", "footprint", "zero_parallax", "traversed_centres", "prior_free",
+                     "wall_moat", "ray_stop"):
+            np.testing.assert_array_equal(getattr(plain, name), getattr(marked, name), err_msg=name)
+        np.testing.assert_array_equal(np.isfinite(plain.prior_sigma), np.isfinite(marked.prior_sigma))
+        self.assertFalse(plain.gain_seen.any())
+        self.assertTrue(marked.gain_seen.any())
+        known = marked.free | marked.prior_free | marked.verified | np.isfinite(marked.prior_sigma)
+        self.assertFalse((marked.gain_seen & known).any())
+        # Every marked cell touches the imaged floor: it is the ring the far-corner test left, not new floor.
+        from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import within_radius
+        self.assertFalse((marked.gain_seen & ~within_radius(marked.prior_free, 1.5 * grid.resolution,
+                                                            grid.resolution)).any())
+        # Nothing behind the walls of the room is marked.
+        xs, zs = grid.centres()
+        self.assertFalse((marked.gain_seen & ((xs > 0.85) | (zs > 0.40) | (zs < -0.36))).any())
+
+    def test_gain_seen_changes_gain_only_never_navigation(self):
+        grid = FloorGrid(4, 4, 0.025)
+        pose = MapPose(0, 0, 0)
+        mapper = MapPipeline(grid, pose, view=GridView(1.6, 0.12, 1.5), full_speed=1, radius=0.05, turn_radius=0.3)
+        x, _ = grid.centres()
+        empty = np.zeros(grid.shape, bool)
+        rays = RayMap(x < 0.6, empty, np.full(grid.shape, np.nan), empty,
+                      {"place-0": pose}, {}, "place-0", "place-0")
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        _, counted = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        _, seen = mapper.update_rays(MapHistory(), pose, inputs, replace(rays, gain_seen=x >= 0.6))
+        self.assertEqual(seen.envelope, counted.envelope)
+        self.assertEqual(seen.needs, counted.needs)
+        self.assertEqual(seen.graph.places, counted.graph.places)
+        self.assertEqual([f.frontier_id for f in seen.graph.frontiers], [f.frontier_id for f in counted.graph.frontiers])
+        self.assertTrue(counted.graph.frontiers)
+        self.assertTrue(all(f.status == "open" and f.expected_gain > 0 for f in counted.graph.frontiers))
+        self.assertTrue(all(f.status != "open" and f.expected_gain <= 0 for f in seen.graph.frontiers))
+
     def test_seed_jumps_blind_band_into_frustum_instead_of_trapping_on_spawn_island(self):
         grid = FloorGrid(4, 4, 0.025)
         pose = MapPose(0, 0, 0)

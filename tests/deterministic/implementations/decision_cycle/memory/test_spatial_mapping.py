@@ -155,6 +155,59 @@ class MappingTests(unittest.TestCase):
         _, retry = self.update(previous, tick=2, recovery=outcome)
         self.assertEqual(retry.graph.frontiers, estimate.graph.frontiers)
 
+    def test_gain_trace_stops_where_a_ray_crosses_a_diagonal_occluder(self):
+        # An oblique wall rasterizes as diagonal neighbours. Half-cell samples can step from one side to the other
+        # through the shared corner region without landing on a wall cell. The gain trace tests the segment
+        # between samples; the floor it keeps is still the samples before the stop.
+        grid = FloorGrid(4, 4, 0.025)
+        view = GridView(1.2, 0.05, 1.5)
+        occluders = np.zeros(grid.shape, bool)
+        i0, j0 = grid.cell(0.5, -0.6)
+        for k in range(-40, 60):
+            occluders[i0 + k, j0 + k] = True  # a 45-degree wall, diagonal neighbours only, across the whole view
+        xs, zs = grid.centres()
+        beyond = (xs - 0.5) - (zs + 0.6) > 2 * grid.resolution  # cells more than two cells past the wall line
+        for heading in (0.0, 0.3, -0.4, 1.0):
+            with self.subTest(heading=heading):
+                default = visible_floor_trace(grid, occluders, view, x=0, z=0, heading=heading)
+                crossing = visible_floor_trace(grid, occluders, view, x=0, z=0, heading=heading, crossing=True)
+                self.assertEqual(len(default), 3)
+                self.assertEqual(len(crossing), 4)
+                self.assertFalse(beyond.ravel()[crossing[0]].any())
+                self.assertTrue(set(crossing[0].tolist()) <= set(default[0].tolist()))
+                self.assertTrue(occluders.ravel()[crossing[2]].all())
+                self.assertFalse(occluders.ravel()[crossing[3]].any())
+        leaks = [beyond.ravel()[visible_floor_trace(grid, occluders, view, x=0, z=0, heading=h)[0]].any()
+                 for h in (0.0, 0.3, -0.4, 1.0)]
+        self.assertTrue(any(leaks))  # the default trace leaks through the corners
+
+    def test_view_cache_drops_a_trace_when_an_occluder_lands_on_a_cell_it_crossed(self):
+        from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import MapHistory, RayMap
+
+        empty = np.zeros(self.grid.shape, bool)
+        rays = RayMap(self.floor, self.wall, np.full(self.grid.shape, np.nan), empty,
+                      {"place-0": self.origin}, {}, "place-0", "place-0")
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        history, _ = self.pipeline.update_rays(MapHistory(), self.origin, inputs, rays, graph_only=True)
+        cache = history.view_cache[2]
+        self.assertTrue(cache)
+        self.assertTrue(all(len(entry) == 4 for entry in cache.values()))
+        key, entry, cell = next(
+            (key, entry, int(cell)) for key, entry in cache.items()
+            for cell in np.setdiff1d(entry[3], np.union1d(entry[0], entry[1]))
+        )
+        occ = self.wall.copy()
+        occ.ravel()[cell] = True
+        history2, _ = self.pipeline.update_rays(history, self.origin, replace(inputs, frame_index=2),
+                                                replace(rays, verified=occ), graph_only=True)
+        kept = history2.view_cache[2].get(key)
+        self.assertTrue(kept is None or kept is not entry)
+        # Switching back to the unmasked input drops the traces that stopped at the removed cell.
+        history3, _ = self.pipeline.update_rays(history2, self.origin, replace(inputs, frame_index=3), rays,
+                                                graph_only=True)
+        stopped = [k for k, value in history2.view_cache[2].items() if cell in value[2]]
+        self.assertTrue(all(history3.view_cache[2].get(k) is not history2.view_cache[2][k] for k in stopped))
+
     def test_within_radius_dense_complement_erode_matches_dilate_and_view_cache_invalidates(self):
         import cv2
         from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import disk

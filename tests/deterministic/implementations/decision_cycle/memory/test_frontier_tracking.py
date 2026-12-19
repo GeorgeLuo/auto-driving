@@ -117,23 +117,109 @@ class FrontierTrackingTests(unittest.TestCase):
         state, (back,), _ = detect(replace_observed(state, fresh), maybe, search)
         self.assertEqual((back.frontier_id, back.status), (name, "open"))
 
-        def gone(observe_lip: bool, recorded_lip: tuple[int, ...]):
-            # The edge leaves the raster. Only ``observe_lip`` decides whether its lip cells were observed.
+        witness = state.frontier_witness[name]
+        self.assertTrue(witness)
+        self.assertTrue(set(lip) <= set(witness))  # the fixture's lip cells are themselves unknown
+
+        def gone(observed: str, recorded_lip: tuple[int, ...], recorded_witness: tuple[int, ...] | None = None):
+            # The edge leaves the raster. ``observed`` decides which cells were observed: "support" every unknown
+            # cell, "lip" only the maybe band, "none" nothing (the gain mask alone).
             fresh, maybe, _ = _search(MIN_FRONTIER_CELLS)
-            if observe_lip:
+            if observed == "support":
+                fresh.observed[fresh.observed == g.UNKNOWN] = g.FREE
+            elif observed == "lip":
                 fresh.observed[maybe] = g.FREE
             maybe = np.zeros(GRID.shape, bool)
             search = FrontierSearch(fresh.observed != g.OCCUPIED, fresh.observed == g.UNKNOWN,
                                     np.where(fresh.observed != g.OCCUPIED, 0.0, np.inf))
             carried = replace_observed(state, fresh)
-            carried = replace(carried, frontier_lips={name: recorded_lip})
+            carried = replace(carried, frontier_lips={name: recorded_lip}, frontier_witness={
+                name: witness if recorded_witness is None else recorded_witness})
             _, frontiers, closures = detect(carried, maybe, search, mask=True)
             self.assertEqual(frontiers, ())
             return closures[name].closure_kind
 
-        self.assertEqual(gone(True, state.frontier_lips[name]), "observed_closed")
-        self.assertEqual(gone(False, state.frontier_lips[name]), "identity_lost")  # mask on, lip unseen
-        self.assertEqual(gone(True, ()), "identity_lost")  # no recorded lip: no observation evidence
+        self.assertEqual(gone("support", lip), "observed_closed")
+        self.assertEqual(gone("none", lip), "identity_lost")  # mask on, lip unseen
+        self.assertEqual(gone("support", ()), "identity_lost")  # no recorded lip: no observation evidence
+        # The lip band alone was observed; unknown support recorded behind it is still unknown.
+        self.assertEqual(gone("lip", lip), "identity_lost")
+        # A lip whose witness was empty when recorded (already-known-only support) proves nothing.
+        self.assertEqual(gone("support", lip, ()), "identity_lost")
+
+    def test_lip_witness_holds_the_unknown_support_of_a_known_lip(self):
+        # maybe expands unknown cells by the disk radius, so a lip cell can be known floor. Its witness is the
+        # unknown cells within that radius; a lip with no unknown cell in reach records an empty witness.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        cut = GRID.cell(0.5, 0)[0]
+        state.observed[cut:cut + 2] = g.FREE  # the maybe band is known floor; unknown starts two cells further
+        search = replace(search, unknown=state.observed == g.UNKNOWN, support_radius=3 * GRID.resolution)
+        state, (frontier,) = self.tracker.detect(state, maybe, POSE, search)
+        name = frontier.frontier_id
+        lip = state.frontier_lips[name]
+        witness = state.frontier_witness[name]
+        self.assertTrue(lip)
+        self.assertEqual(self.tracker._count_unknown_flat(state, lip), 0)  # the old rule would already close it
+        self.assertTrue(witness)
+        self.assertTrue(all(state.observed.ravel()[index] == g.UNKNOWN for index in witness))
+        self.assertFalse(set(lip) & set(witness))
+        far = replace(search, support_radius=0.5 * GRID.resolution)
+        state, _ = self.tracker.detect(state, maybe, POSE, far)
+        self.assertEqual(state.frontier_witness[name], ())
+
+    def test_gain_skips_floor_already_imaged_at_the_cell_centre_without_occluding(self):
+        # Repeated floor: a cell whose centre a scan imaged is not gained again. It never stops a ray, so unseen
+        # floor beyond a seen near band still counts, down to a single genuine cell.
+        cut = GRID.cell(0.5, 0)[0]
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        _, (full,) = self.tracker.detect(state, maybe, POSE, search)
+        self.assertEqual(full.status, "open")
+        unknown = state.observed == g.UNKNOWN
+        for name, seen, expected in (
+            ("all seen", unknown, "unresolved"),
+            ("near band seen", unknown & (np.arange(GRID.shape[0]) < cut + 4)[:, None], "open"),
+        ):
+            with self.subTest(name):
+                state, maybe, search = _search(MIN_FRONTIER_CELLS)
+                state = replace(state, gain_seen=seen)
+                _, (frontier,) = self.tracker.detect(state, maybe, POSE, search)
+                self.assertEqual(frontier.status, expected)
+                self.assertEqual(frontier.expected_gain > 0, expected == "open")
+                self.assertLess(frontier.expected_gain, full.expected_gain)
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        target = GRID.cell(*self.tracker.grid.centre(cut + 6, GRID.cell(0, 0)[1]))
+        single = unknown.copy()
+        single[target] = False
+        state = replace(state, gain_seen=single)
+        _, (frontier,) = self.tracker.detect(state, maybe, POSE, search)
+        self.assertEqual(frontier.status, "open")
+        self.assertAlmostEqual(frontier.expected_gain, np.log(2.0))
+
+    def test_zero_gain_stand_never_displaces_a_positive_edge_middle(self):
+        # best_score starts at -1, so a zero score used to replace the positive middle and retire the frontier.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        tracker = self.tracker
+        middle_gain = {}
+        original = tracker._view_gain
+
+        def gain(state, unknown, point, facing):
+            value = original(state, unknown, point, facing)
+            if not middle_gain:
+                middle_gain["cell"] = point  # the first call values the edge middle
+                return value
+            return value if point == middle_gain["cell"] else 0.0
+
+        tracker._view_gain = gain
+        try:
+            _, (frontier,) = tracker.detect(state, maybe, POSE, search)
+        finally:
+            tracker._view_gain = original
+        self.assertEqual(frontier.status, "open")
+        self.assertGreater(frontier.expected_gain, 0)
+        # Among positive stands the ranking is unchanged: with real gains the chosen view is the same as before.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        _, (ranked,) = tracker.detect(state, maybe, POSE, search)
+        self.assertEqual(ranked.status, "open")
 
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)

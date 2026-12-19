@@ -146,7 +146,7 @@ class KeyframeTopometricSlam:
             {(a, b): count for a, b, count in state.portals}, state.current, state.last_safe,
             observations.zero_parallax[:, ::-1], observations.traversed_centres[:, ::-1],
             prior_free=observations.prior_free[:, ::-1], wall_moat=observations.wall_moat[:, ::-1],
-            ray_stop=observations.ray_stop[:, ::-1],
+            ray_stop=observations.ray_stop[:, ::-1], gain_seen=observations.gain_seen[:, ::-1],
         )
         history, mapped = mapper.update_rays(
             state.history, _map_pose(state.pose, _covariance(state.covariance)), inputs, rays, graph_only=True,
@@ -405,9 +405,10 @@ class KeyframeTopometricSlam:
     def _fuse_planning(self, state: TopometricState) -> tuple[Observations, FusionCache]:
         # Faces seen within the frontier gain range occlude hypothetical gain rays. The mapper's
         # full_speed is 1.0 (_build_graph), so GAIN_RANGE action-seconds is GAIN_RANGE map units.
+        # Floor imaged at a cell centre is kept for gain counting only (Observations.gain_seen).
         return project_incremental(state.planning_fusion, self.grid, state.places, height=state.height,
                                    optics=state.optics, far=VIEW_RANGE, radius=self.radius, scale=state.prior_scale,
-                                   place_relative=True, stop_range=GAIN_RANGE)
+                                   place_relative=True, stop_range=GAIN_RANGE, gain_floor=True)
 
     def _project(self, state: TopometricState) -> Observations:
         return self._fuse(state)[0]

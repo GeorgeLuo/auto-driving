@@ -69,10 +69,12 @@ class MapHistory:
     blacklist: dict[str, int] = field(default_factory=dict)
     handled_episodes: set[str] = field(default_factory=set)
     last_abandonment: int = -1
-    view_cache: tuple[g.GridView, np.ndarray, dict[tuple[tuple[int, int], float], tuple[np.ndarray, np.ndarray, np.ndarray]]] | None = None
+    view_cache: tuple[g.GridView, np.ndarray, dict[tuple[tuple[int, int], float], tuple[np.ndarray, ...]]] | None = None
     # Unknown lip cells (flat indices) and last published status, so a later tick can
     # tell an observed edge from a lost identity. Neither value is read by strategy.
     frontier_lips: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    # Unknown cells behind each lip when it was recorded (flat indices): the observation witness.
+    frontier_witness: dict[str, tuple[int, ...]] = field(default_factory=dict)
     frontier_status: dict[str, str] = field(default_factory=dict)
     frontier_unbanned: dict[str, int] = field(default_factory=dict)
     last_frontier_closures: tuple[FrontierClosure, ...] = ()
@@ -84,9 +86,11 @@ class MapState(MapHistory):
 
     observed: np.ndarray
     footprint_clear: np.ndarray
-    view_rays: dict[tuple[tuple[int, int], float], tuple[np.ndarray, np.ndarray, np.ndarray]] = field(default_factory=dict)
+    view_rays: dict[tuple[tuple[int, int], float], tuple[np.ndarray, ...]] = field(default_factory=dict)
     # What stops a hypothetical gain ray: occupied cells and observed wall faces. None means occupied cells only.
     gain_occluders: np.ndarray | None = None
+    # Unknown cells whose centre a fused scan imaged as floor. Gain counting skips them; nothing else reads them.
+    gain_seen: np.ndarray | None = None
 
     def occluders(self) -> np.ndarray:
         """Cells that stop a hypothetical view-gain ray. Navigation never reads them."""
@@ -104,6 +108,7 @@ class MapState(MapHistory):
             failed=self.failed.copy(), views=self.views.copy(), failed_views=self.failed_views.copy(),
             blacklist=self.blacklist.copy(),
             handled_episodes=self.handled_episodes.copy(), view_rays=self.view_rays.copy(),
-            frontier_lips=self.frontier_lips.copy(), frontier_status=self.frontier_status.copy(),
+            frontier_lips=self.frontier_lips.copy(), frontier_witness=self.frontier_witness.copy(),
+            frontier_status=self.frontier_status.copy(),
             frontier_unbanned=self.frontier_unbanned.copy(),
         )

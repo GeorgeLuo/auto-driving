@@ -258,6 +258,7 @@ class FrontierTracker:
         best_score = -1.0
         unbanned = 0 if banned or not np.isfinite(search.distance[middle]) else 1
         place_items = list(state.places.items()) if standable_places is None else standable_places
+        routed: tuple[float, tuple[int, int], float, float] | None = None  # best unanchored positive view
         for point, facing in self._viewpoint_candidates(middle, cells, pose, search.unknown):
             reachable = bool(np.isfinite(search.distance[point]))
             same = self._same_view(point, facing, failed)
@@ -279,9 +280,39 @@ class FrontierTracker:
             anchor = next((name for name, place in places
                            if g.segment_clear(search.standable, self.grid, (place.x, place.z), (px, pz))), None)
             if anchor is None:
+                if gain > 0 and (routed is None or score > routed[0]):
+                    routed = (score, point, facing, gain)
                 continue
             best_score, best = score, _Viewpoint(point, anchor, facing, gain)
+        if best.gain <= 0 and routed is not None:
+            # No positive view has a straight segment from a place, and the middle gains nothing (banned or blind).
+            # A reachable, unbanned view that gains is still legal: anchor it where its reach path meets a place.
+            _score, point, facing, gain = routed
+            anchor = self._route_anchor(point, search, place_items)
+            if anchor is not None:
+                best = _Viewpoint(point, anchor, facing, gain)
         return replace(best, unbanned=unbanned)
+
+    def _route_anchor(self, point: tuple[int, int], search: FrontierSearch,
+                      place_items: list[tuple[str, MapPose]]) -> str | None:
+        """The place nearest to the first cell, walking ``point``'s reach path back down the distance field, that has
+        a clear straight segment from a place; None if the path reaches the robot without meeting one."""
+        distance = search.distance
+        nx, nz = distance.shape
+        cell = point
+        while True:
+            cx, cz = self.grid.centre(*cell)
+            places = sorted(place_items, key=lambda entry: math.hypot(entry[1].x - cx, entry[1].z - cz))
+            anchor = next((name for name, place in places
+                           if g.segment_clear(search.standable, self.grid, (place.x, place.z), (cx, cz))), None)
+            if anchor is not None:
+                return anchor
+            i, j = cell
+            step = min(((i + a, j + b) for a in (-1, 0, 1) for b in (-1, 0, 1)
+                        if (a or b) and 0 <= i + a < nx and 0 <= j + b < nz), key=lambda c: distance[c])
+            if not distance[step] < distance[cell]:
+                return None
+            cell = step
 
     def _viewpoint_candidates(self, middle: tuple[int, int], cells: np.ndarray, pose: MapPose,
                               unknown: np.ndarray) -> Iterator[tuple[tuple[int, int], float]]:

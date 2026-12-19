@@ -221,6 +221,44 @@ class FrontierTrackingTests(unittest.TestCase):
         _, (ranked,) = tracker.detect(state, maybe, POSE, search)
         self.assertEqual(ranked.status, "open")
 
+    def test_banned_middle_falls_back_to_a_reachable_view_anchored_along_its_reach_path(self):
+        # X+0 d428 (runs/fixloop/R2/r2-e0): the middle's approach failed and every reachable standoff that gained
+        # lacked a straight segment from a place, so the frontier retired with legal views left.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        x, z = GRID.centres()
+        standable = search.standable.copy()
+        standable[(x >= -0.15) & (x <= -0.10) & (np.abs(z) <= 0.4)] = False  # a wall between the places and the edge
+        distance = np.where(standable, 0.6 - z, np.inf)  # reach runs up past the wall's end
+        search = FrontierSearch(standable, search.unknown, distance)
+        robot, side = MapPose(-0.5, 0.0, 0.0), MapPose(-0.5, 0.6, 0.0)
+
+        edge_only = FrontierSearch(standable, search.unknown, np.where(x > 0.45, distance, np.inf))
+
+        def detect(places, sight, previous=None):
+            fresh = replace(state, places=places, current="place-0")
+            if previous is not None:
+                fresh = replace_observed(previous, fresh)
+            return self.tracker.detect(fresh, maybe, POSE, sight, tick=1)
+
+        # With a place beside the wall's end the reach path meets a clear segment; with no standoff reachable
+        # (only the edge itself) the banned middle leaves nothing legal and the frontier retires.
+        for places, sight, expected in (({"place-0": robot, "place-1": side}, search, ("open", "place-1")),
+                                        ({"place-0": robot}, edge_only, ("unresolved", None))):
+            with self.subTest(places=sorted(places)):
+                first, (frontier,) = detect(places, sight)
+                name = frontier.frontier_id
+                self.assertEqual((frontier.status, frontier.anchor), ("open", "place-0"))  # the unchecked middle
+                self.tracker._strike(first, name, stand=True, tick=1)
+                after, (frontier,) = detect(places, sight, first)
+                self.assertEqual(frontier.status, expected[0])
+                if expected[1] is None:
+                    self.assertLessEqual(frontier.expected_gain, 0)  # no place on any reach path: retired
+                    continue
+                self.assertGreater(frontier.expected_gain, 0)
+                self.assertEqual(frontier.anchor, expected[1])
+                view = after.views[name]
+                self.assertFalse(self.tracker._same_view(GRID.cell(view[0], view[1]), view[2], after.failed_views[name]))
+
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         state, (frontier,) = self.tracker.detect(state, maybe, POSE, search)

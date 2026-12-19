@@ -318,7 +318,10 @@ class KeyframeTests(unittest.TestCase):
 
     def test_near_wall_face_stops_gain_rays_even_when_too_uncertain_for_the_prior(self):
         # RR2 (carbon-3-response.md:163): a departure within the gain range is recorded as a gain stop, though
-        # its range uncertainty keeps it out of the prior, the verified walls and the wall moat.
+        # its range uncertainty keeps it out of the prior, the verified walls and the wall moat. The stop sits at
+        # the departure's far bound (range plus two deviations); the ambiguous band before it stays gainable.
+        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import _far_bound
+
         grid = FloorGrid(8, 8, 0.025)
         for distance, kind, stop_range, expected in (
             (1.2, PRIOR, GAIN_RANGE, True), (1.2, PRIOR, 0.0, False), (1.2, FLAT, GAIN_RANGE, False),
@@ -330,10 +333,12 @@ class KeyframeTests(unittest.TestCase):
                 place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
                 observed = project(grid, (place,), height=HEIGHT, optics=OPTICS, far=3, radius=0.05,
                                    stop_range=stop_range)
-                (point,) = endpoints(scan, HEIGHT, OPTICS, far=3).points
+                ends = endpoints(scan, HEIGHT, OPTICS, far=3)
+                (point,), (far_point,) = ends.points, _far_bound(ends, 1.0)
                 self.assertFalse(np.isfinite(observed.prior_sigma).any() or observed.verified.any()
                                  or observed.wall_moat.any())
-                self.assertEqual(bool(observed.ray_stop[grid.cell(*point)]), expected)
+                self.assertEqual(bool(observed.ray_stop[grid.cell(*far_point)]), expected)
+                self.assertFalse(observed.ray_stop[grid.cell(*point)])  # the measured range is ambiguous floor
                 self.assertEqual(bool(observed.ray_stop.any()), expected)
 
     def test_ray_stop_closes_wall_only_gain_and_leaves_navigation_unchanged(self):
@@ -363,7 +368,10 @@ class KeyframeTests(unittest.TestCase):
         # Sparse columns on an oblique wall place face samples more than a cell apart. Every cell the measured
         # segment between two joined samples passes through is a face cell, so no gain ray passes between them.
         # An unjoined pair (a jamb: depth jump over MAX_JUMP) is never bridged.
-        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import segment_cells
+        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
+            _far_bound,
+            segment_cells,
+        )
         from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import visible_floor_trace
 
         grid = FloorGrid(4, 4, 0.025)
@@ -382,8 +390,9 @@ class KeyframeTests(unittest.TestCase):
         self.assertTrue(ends.joins.all())
         gaps = np.hypot(*np.diff(ends.points, axis=0).T)
         self.assertGreater(gaps.max(), 1.5 * grid.resolution)  # samples alone would leave holes
-        for k in range(len(ends.points) - 1):
-            chain = segment_cells(grid, ends.points[k], ends.points[k + 1])
+        faces = _far_bound(ends, 1.0)
+        for k in range(len(faces) - 1):
+            chain = segment_cells(grid, faces[k], faces[k + 1])
             self.assertTrue(stops.ravel()[chain].all())
             i, j = np.divmod(chain, grid.shape[1])
             self.assertEqual(len(chain) - 1, np.ptp(i) + np.ptp(j))  # a 4-connected run of cells
@@ -403,8 +412,9 @@ class KeyframeTests(unittest.TestCase):
         self.assertEqual(ends.joins.tolist(), [True, False, True])
         stops = project(grid, (Keyframe("place-0", Pose(), (0,) * 9, (scan,)),), height=HEIGHT, optics=OPTICS,
                         far=3, radius=0.05, stop_range=GAIN_RANGE).ray_stop
-        between = segment_cells(grid, ends.points[1], ends.points[2])
-        inner = np.setdiff1d(between, np.concatenate([segment_cells(grid, p, p) for p in ends.points[1:3]]))
+        faces = _far_bound(ends, 1.0)
+        between = segment_cells(grid, faces[1], faces[2])
+        inner = np.setdiff1d(between, np.concatenate([segment_cells(grid, p, p) for p in faces[1:3]]))
         self.assertTrue(inner.size)
         self.assertFalse(stops.ravel()[inner].any())
 

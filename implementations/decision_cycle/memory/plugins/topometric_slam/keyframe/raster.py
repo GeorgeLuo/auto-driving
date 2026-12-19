@@ -865,14 +865,27 @@ def _ray_cells(
         grid, scan, pose, height=height, optics=optics, far=far, scale=scale, place_margins=place_margins,
     )
     parallax = _parallax_cells(grid, ends, raw, xy, floor_cells=floor_cells, tracks=tracks, scale=scale)
-    stops = _stop_cells(grid, ends, raw, xy, stop_range=stop_range)
+    stops = _stop_cells(grid, ends, raw, pose.points(_far_bound(ends, scale)), stop_range=stop_range)
     centred = (centre_imaged_cells(grid, scan, pose, height=height, optics=optics, far=far, scale=scale,
                                    place_margins=place_margins) if gain_floor else np.empty(0, dtype=int))
     return prior, (imaged, imaged_odds.astype(np.float32), moat), parallax, stops, centred
 
 
+def _far_bound(ends: Endpoints, scale: float) -> np.ndarray:
+    """Each departure moved out along its column to its range plus two standard deviations, in the scan frame.
+
+    ``floor_limit`` claims floor only to the range less two deviations; the band between that and the far bound
+    is ambiguous floor. A gain-only face stops hypothetical rays at the far bound, so it never removes that band.
+    """
+    reach = np.hypot(*ends.points.T)
+    grow = (reach + 2 * scale * ends.sigma) / np.maximum(reach, 1e-9)
+    return ends.points * grow[:, None]
+
+
 def _stop_cells(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *, stop_range: float) -> np.ndarray:
     """Cells where this scan saw the floor end at a wall face no farther than ``stop_range``.
+
+    ``xy`` places each face (``_far_bound``); the range test reads the measured departure in ``ends``.
 
     A departure is a wall face when its column carries enough boundary evidence to bound the
     imaged floor (``ScanProjection.floor_limit``) and parallax has not shown it moving with the

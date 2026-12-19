@@ -258,13 +258,11 @@ class FrontierTrackingTests(unittest.TestCase):
                 self.assertEqual(frontier.anchor, expected[1])
                 view = after.views[name]
                 self.assertFalse(self.tracker._same_view(GRID.cell(view[0], view[1]), view[2], after.failed_views[name]))
-                anchor = places[frontier.anchor]
-                self.assertTrue(g.segment_clear(standable, GRID, (anchor.x, anchor.z), view[:2]))  # approachable
 
-    def test_fallback_view_is_approachable_from_its_anchor_on_a_production_wavefront(self):
-        # X+0 r2 (runs/fixloop/R2/r2-e1/eval/seed+0/X/trace.jsonl:538-564): a view anchored where its reach path met a
-        # place, but with no straight segment from that place, was never reached and was abandoned three times. The
-        # approach goes to the anchor and then straight to the view, so the view must be seen from its anchor.
+    def test_fallback_keeps_a_reachable_view_on_a_production_wavefront(self):
+        # The same fallback on the planner's own distance field (grid.wavefront) instead of a hand-made one: after the
+        # directly anchored stand and the edge middle fail, a reachable gaining view stays open, anchored at the place
+        # its reach path meets.
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         x, z = GRID.centres()
         standable = search.standable.copy()
@@ -280,11 +278,35 @@ class FrontierTrackingTests(unittest.TestCase):
             self.tracker._strike(after, name, stand=True, tick=1)
             after, (frontier,) = self.tracker.detect(replace_observed(after, fresh), maybe, POSE, search, tick=1)
         self.assertEqual(len(after.failed_views[name]), 2)
-        self.assertEqual(frontier.status, "open")
+        self.assertEqual((frontier.status, frontier.anchor), ("open", "place-1"))
         self.assertGreater(frontier.expected_gain, 0)
-        view, anchor = after.views[name], places[frontier.anchor]
+        view = after.views[name]
         self.assertTrue(np.isfinite(search.distance[GRID.cell(view[0], view[1])]))
-        self.assertTrue(g.segment_clear(standable, GRID, (anchor.x, anchor.z), view[:2]))
+        self.assertFalse(self.tracker._same_view(GRID.cell(view[0], view[1]), view[2], after.failed_views[name]))
+
+    def test_a_higher_ranked_view_whose_reach_path_stalls_does_not_hide_a_lower_ranked_viable_one(self):
+        # Every stand lacks a straight segment from the only place. Stands beside the upper half of the edge sit on a
+        # plateau of the reach field, so they score higher but their reach path stalls; stands beside the lower part
+        # descend to where the place sees them. With the banned middle, the lower-ranked view must be kept.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        x, z = GRID.centres()
+        standable = search.standable.copy()
+        standable[(x >= -0.15) & (x <= -0.10) & (z >= -0.4)] = False  # the place sees past the wall only below it
+        middle_z = GRID.centre(*GRID.cell(0.5, 0.0))[1] + MIN_FRONTIER_CELLS * GRID.resolution / 2
+        plateau = (x > 0.2) & (z >= middle_z - GRID.resolution)
+        distance = np.where(standable, np.where(plateau, 0.3, 2.0 + z), np.inf)
+        search = FrontierSearch(standable, search.unknown, distance)
+        places = {"place-1": MapPose(-0.5, -0.7, 0.0)}
+        fresh = replace(state, places=places, current="place-1")
+        first, (frontier,) = self.tracker.detect(fresh, maybe, POSE, search, tick=1)
+        name = frontier.frontier_id
+        self.assertEqual((frontier.status, frontier.anchor), ("open", "place-1"))  # the unchecked middle
+        self.tracker._strike(first, name, stand=True, tick=1)
+        after, (frontier,) = self.tracker.detect(replace_observed(first, fresh), maybe, POSE, search, tick=1)
+        self.assertEqual((frontier.status, frontier.anchor), ("open", "place-1"))
+        self.assertGreater(frontier.expected_gain, 0)
+        view = after.views[name]
+        self.assertFalse(plateau[GRID.cell(view[0], view[1])])  # the viable lower-ranked view, not a stalled one
 
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)

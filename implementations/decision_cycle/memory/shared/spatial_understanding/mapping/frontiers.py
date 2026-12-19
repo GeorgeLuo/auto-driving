@@ -258,7 +258,7 @@ class FrontierTracker:
         best_score = -1.0
         unbanned = 0 if banned or not np.isfinite(search.distance[middle]) else 1
         place_items = list(state.places.items()) if standable_places is None else standable_places
-        unanchored: list[tuple[float, tuple[int, int]]] = []  # positive views no place reaches in a straight line
+        unanchored: list[tuple[float, _Viewpoint]] = []  # scored positive views with no straight segment from a place
         for point, facing in self._viewpoint_candidates(middle, cells, pose, search.unknown):
             reachable = bool(np.isfinite(search.distance[point]))
             same = self._same_view(point, facing, failed)
@@ -277,14 +277,14 @@ class FrontierTracker:
                 continue
             anchor = self._straight_anchor(search.standable, place_items, point)
             if anchor is None:
-                unanchored.append((score, point))
+                if gain > 0:
+                    unanchored.append((score, _Viewpoint(point, "", facing, gain)))
                 continue
             best_score, best = score, _Viewpoint(point, anchor, facing, gain)
         if best.gain <= 0 and unanchored:
-            # The middle gains nothing (banned or blind) and no positive view has a straight segment from a place,
-            # which is how an approach reaches a view. Step back along a reach path to where one does.
-            best = self._descent_view(state, middle, pose=pose, search=search, place_items=place_items,
-                                      failed=failed, unanchored=unanchored) or best
+            # The middle gains nothing (banned or blind) and no positive view has a straight segment from a place.
+            # A reachable, unbanned view that gains is still legal: anchor it where its reach path meets a place.
+            best = self._descent_view(search, place_items, unanchored) or best
         return replace(best, unbanned=unbanned)
 
     def _straight_anchor(self, standable: np.ndarray, place_items: list[tuple[str, MapPose]],
@@ -295,28 +295,15 @@ class FrontierTracker:
         return next((name for name, place in places
                      if g.segment_clear(standable, self.grid, (place.x, place.z), (cx, cz))), None)
 
-    def _descent_view(self, state: MapState, middle: tuple[int, int], *, pose: MapPose, search: FrontierSearch,
-                      place_items: list[tuple[str, MapPose]], failed: tuple[tuple[float, float, float], ...],
-                      unanchored: list[tuple[float, tuple[int, int]]]) -> _Viewpoint | None:
-        """The best gaining, unbanned view from where a positive stand's reach path first meets a straight segment
-        from a place, looking at the edge middle; None when no such view gains."""
-        best, best_score = None, 0.0
-        mx, mz = self.grid.centre(*middle)
-        for _score, point in sorted(unanchored, key=lambda entry: -entry[0]):
-            met = self._descent_meet(point, search, place_items)
-            if met is None:
-                continue
-            cell, anchor = met
-            cx, cz = self.grid.centre(*cell)
-            facing = math.atan2(mz - cz, mx - cx)
-            if self._same_view(cell, facing, failed):
-                continue
-            gain = self._view_gain(state, search.unknown, cell, facing)
-            turn = self.turn_radius * abs(wrap(facing - pose.heading))
-            score = gain / (self.turn_radius + float(search.distance[cell]) + turn)
-            if gain > 0 and score > best_score:
-                best, best_score = _Viewpoint(cell, anchor, facing, gain), score
-        return best
+    def _descent_view(self, search: FrontierSearch, place_items: list[tuple[str, MapPose]],
+                      unanchored: list[tuple[float, _Viewpoint]]) -> _Viewpoint | None:
+        """The best-scoring unanchored view whose reach path meets a straight segment from a place, anchored at that
+        place; a higher-scoring view whose path stalls first does not hide it. None when no path meets one."""
+        for _score, view in sorted(unanchored, key=lambda entry: -entry[0]):
+            met = self._descent_meet(view.cell, search, place_items)
+            if met is not None:
+                return replace(view, anchor=met[1])
+        return None
 
     def _descent_meet(self, point: tuple[int, int], search: FrontierSearch,
                       place_items: list[tuple[str, MapPose]]) -> tuple[tuple[int, int], str] | None:

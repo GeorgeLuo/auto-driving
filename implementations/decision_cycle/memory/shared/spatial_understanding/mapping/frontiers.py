@@ -39,6 +39,9 @@ EDGE_SAMPLES = 3
 # each standoff (a 22.5 degree step) before the edge can retire as viewpoints_exhausted.
 RING_BEARINGS = 16
 MAX_STAND_CELLS = EDGE_SAMPLES * len(STANDOFFS) + 1
+# A cell that this many fused scans traced within gain range, unoccluded, and left without any floor, wall or
+# moat evidence is not counted as view gain (MapHistory.empty_looks). None counts every unknown cell.
+EMPTY_LOOK_LIMIT: int | None = 3
 
 # T1b. A reachable frontier retires only when no unbanned positive-gain candidate remains.
 # False restores the c2299918 attempt counter so telemetry can be checked alone.
@@ -379,6 +382,7 @@ class FrontierTracker:
 
         A ray also stops at an occluder it would cross between two samples. After tracing, a cell the fused scans
         already imaged as floor at its centre (``MapState.gain_seen``) is not counted; it never stops a ray.
+        Neither is one repeated empty looks have left without evidence (``MapHistory.empty_looks``).
         """
         entry = self._trace(state, point, facing, store=True)
         return NATS_PER_CELL * int(_counted(state, unknown, entry[0]).sum())
@@ -544,10 +548,15 @@ class FrontierTracker:
 
 
 def _counted(state: MapState, unknown: np.ndarray, rays: np.ndarray) -> np.ndarray:
-    """Which traced cells a view gains: unknown ones the fused scans have not already imaged as floor."""
+    """Which traced cells a view gains: unknown ones the fused scans have not already imaged as floor.
+
+    Nor cells that ``EMPTY_LOOK_LIMIT`` fused scans already looked at and left without evidence.
+    """
     counted = unknown.ravel()[rays]
     if state.gain_seen is not None:
         counted = counted & ~state.gain_seen.ravel()[rays]
+    if EMPTY_LOOK_LIMIT is not None and state.empty_looks is not None:
+        counted = counted & (state.empty_looks.ravel()[rays] < EMPTY_LOOK_LIMIT)
     return counted
 
 

@@ -346,6 +346,38 @@ class FrontierTrackingTests(unittest.TestCase):
         kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
         self.assertIn("viewpoints_exhausted", kinds)
 
+    def test_edge_whose_only_standable_cell_is_its_banned_middle_retires_at_once(self):
+        # Control for the ring: the same edge, but only its middle cell stays standable, so no sampled or ring
+        # stand exists. One approach failure there leaves no alternative, and the edge retires at that strike.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        x, z = GRID.centres()
+        cut = GRID.cell(0.5, 0)[0]
+        edge_z = GRID.centre(*GRID.cell(0.5, 0))[1] + MIN_FRONTIER_CELLS * GRID.resolution / 2
+        standable = search.standable.copy()
+        standable[(np.arange(GRID.shape[0])[:, None] < cut - 2) & (np.abs(z - edge_z) < 0.1)] = False
+        distance = np.where(standable, np.hypot(x, z), np.inf)
+        fresh = replace(state, places={"place-0": MapPose(-0.5, -0.5, 0.0)}, current="place-0")
+        first, (frontier,) = self.tracker.detect(fresh, maybe, POSE, FrontierSearch(standable, search.unknown, distance),
+                                                 tick=1)
+        name = frontier.frontier_id
+        middle = GRID.cell(*first.views[name][:2])
+        # Keep only the edge strip itself (it is shorter than the first standoff), so the middle is the only stand.
+        strip = standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution) & self._near(middle, 0.1)
+        lonely = FrontierSearch(strip, search.unknown, np.where(strip, distance, np.inf))
+        before, (frontier,) = self.tracker.detect(replace_observed(first, fresh), maybe, POSE, lonely, tick=1)
+        self.assertEqual((frontier.status, GRID.cell(*before.views[name][:2])), ("open", middle))
+        self.tracker._strike(before, name, stand=True, tick=1)
+        after, found = self.tracker.detect(replace_observed(before, fresh), maybe, POSE, lonely, tick=1)
+        self.assertTrue(all(item.frontier_id != name or item.status != "open" for item in found))
+        kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
+        self.assertIn("viewpoints_exhausted", kinds)
+
+    @staticmethod
+    def _near(cell, radius):
+        x, z = GRID.centres()
+        cx, cz = GRID.centre(*cell)
+        return np.hypot(x - cx, z - cz) < radius
+
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         state, (frontier,) = self.tracker.detect(state, maybe, POSE, search)

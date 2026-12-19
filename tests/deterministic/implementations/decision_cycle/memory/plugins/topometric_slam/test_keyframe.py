@@ -25,8 +25,15 @@ from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.regi
 )
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Kinematics, Progress, RiskBudget
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import frontiers as frontiers_module
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import GAIN_RANGE
-from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FREE, UNKNOWN, FloorGrid, GridView
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import (
+    FREE,
+    UNKNOWN,
+    FloorGrid,
+    GridView,
+    visible_floor_trace,
+)
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import (
     MapHistory, MapPipeline, MapPose, RayMap,
 )
@@ -465,6 +472,62 @@ class KeyframeTests(unittest.TestCase):
         self.assertTrue(counted.graph.frontiers)
         self.assertTrue(all(f.status == "open" and f.expected_gain > 0 for f in counted.graph.frontiers))
         self.assertTrue(all(f.status != "open" and f.expected_gain <= 0 for f in seen.graph.frontiers))
+
+    def _empty_look_case(self):
+        # A corridor of floor ends in an unknown pocket that walls enclose; nothing in the pocket ever returns.
+        grid = FloorGrid(4, 4, 0.025)
+        pose = MapPose(0, 0, 0)
+        mapper = MapPipeline(grid, pose, view=GridView(1.6, 0.12, 1.5), full_speed=1, radius=0.05, turn_radius=0.3)
+        x, z = grid.centres()
+        floor = (x > -0.3) & (x < 0.6) & (abs(z) < 0.3)
+        pocket = (x >= 0.6) & (x < 0.9) & (abs(z) < 0.3)
+        moat = pocket & (x >= 0.8) & (abs(z) < 0.05)
+        seen = pocket & (x < 0.65) & (abs(z) < 0.05)
+        rays = RayMap(floor, ~(floor | pocket), np.full(grid.shape, np.nan), np.zeros(grid.shape, bool),
+                      {"place-0": pose}, {}, "place-0", "place-0", wall_moat=moat, gain_seen=seen)
+        stands = [MapPose(0.3, side, 0.0) for side in (-0.15, 0.0, 0.15)]
+        looks = tuple((tick, stands[(tick - 1) % 3]) for tick in range(1, 10))
+        return grid, pose, mapper, rays, looks, (pocket & ~moat & ~seen)
+
+    def test_repeated_empty_looks_stop_counting_only_those_cells_and_never_change_navigation(self):
+        grid, pose, mapper, rays, looks, blank = self._empty_look_case()
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        plain_history, plain = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        history, looked = mapper.update_rays(MapHistory(), pose, inputs, replace(rays, looks=looks))
+        occluders = ~(rays.free | blank | rays.wall_moat | rays.gain_seen)
+        expected = np.zeros(blank.size, int)
+        for _tick, stand in looks:
+            trace = visible_floor_trace(grid, occluders, mapper.frontiers.gain_view,
+                                        x=stand.x, z=stand.z, heading=stand.heading, crossing=True)[0]
+            expected[trace[blank.ravel()[trace]]] += 1
+        # Each look counts once on the unknown, evidence-free cells its own gain trace reached, and nowhere else.
+        np.testing.assert_array_equal(history.empty_looks.ravel(), expected)
+        self.assertTrue((expected[blank.ravel()] >= 3).all())
+        self.assertEqual(history.last_look, 9)
+        self.assertIsNone(plain_history.empty_looks)
+        # A later build that sees the same scans again does not count them twice.
+        again, _ = mapper.update_rays(history, pose, inputs, replace(rays, looks=looks))
+        np.testing.assert_array_equal(again.empty_looks, history.empty_looks)
+        # Gain only: navigation, places and frontier identities are the same; the looked-at pocket offers no gain.
+        self.assertEqual(looked.envelope, plain.envelope)
+        self.assertEqual(looked.needs, plain.needs)
+        self.assertEqual(looked.graph.places, plain.graph.places)
+        self.assertEqual([f.frontier_id for f in looked.graph.frontiers], [f.frontier_id for f in plain.graph.frontiers])
+        self.assertTrue(plain.graph.frontiers)
+        self.assertTrue(all(f.status == "open" and f.expected_gain > 0 for f in plain.graph.frontiers))
+        self.assertTrue(all(f.status != "open" and f.expected_gain <= 0 for f in looked.graph.frontiers))
+
+    def test_empty_looks_below_the_limit_or_disabled_leave_gain_unchanged(self):
+        _grid, pose, mapper, rays, looks, _blank = self._empty_look_case()
+        inputs = UnderstandingInputs(1, 0, None, None, None, None, None)
+        _, plain = mapper.update_rays(MapHistory(), pose, inputs, rays)
+        gains = [(f.frontier_id, f.status, f.expected_gain) for f in plain.graph.frontiers]
+        # Two looks, however placed, leave every count under the limit.
+        _, below = mapper.update_rays(MapHistory(), pose, inputs, replace(rays, looks=looks[:2]))
+        self.assertEqual([(f.frontier_id, f.status, f.expected_gain) for f in below.graph.frontiers], gains)
+        with patch(f"{frontiers_module.__name__}.EMPTY_LOOK_LIMIT", None):
+            _, disabled = mapper.update_rays(MapHistory(), pose, inputs, replace(rays, looks=looks))
+        self.assertEqual([(f.frontier_id, f.status, f.expected_gain) for f in disabled.graph.frontiers], gains)
 
     def test_seed_jumps_blind_band_into_frustum_instead_of_trapping_on_spawn_island(self):
         grid = FloorGrid(4, 4, 0.025)

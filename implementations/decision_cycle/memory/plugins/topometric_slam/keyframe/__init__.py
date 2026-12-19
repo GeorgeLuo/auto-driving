@@ -147,6 +147,8 @@ class KeyframeTopometricSlam:
             observations.zero_parallax[:, ::-1], observations.traversed_centres[:, ::-1],
             prior_free=observations.prior_free[:, ::-1], wall_moat=observations.wall_moat[:, ::-1],
             ray_stop=observations.ray_stop[:, ::-1], gain_seen=observations.gain_seen[:, ::-1],
+            looks=tuple((scan.tick, _map_pose(place.pose.compose(scan.pose), (0.0,) * 9))
+                        for place in state.places for scan in place.scans if scan.rays),
         )
         history, mapped = mapper.update_rays(
             state.history, _map_pose(state.pose, _covariance(state.covariance)), inputs, rays, graph_only=True,

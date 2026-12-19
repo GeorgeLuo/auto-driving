@@ -35,6 +35,9 @@ VIEW_CACHE_SIZE = 512
 # _viewpoint also keeps the on-edge middle when every standoff is banned. That is the
 # stand-cell budget of one generation; approach failures may not retry past it.
 EDGE_SAMPLES = 3
+# When every sampled stand is banned or unreachable, _viewpoint also tries this many bearings around the middle at
+# each standoff (a 22.5 degree step) before the edge can retire as viewpoints_exhausted.
+RING_BEARINGS = 16
 MAX_STAND_CELLS = EDGE_SAMPLES * len(STANDOFFS) + 1
 
 # T1b. A reachable frontier retires only when no unbanned positive-gain candidate remains.
@@ -255,11 +258,26 @@ class FrontierTracker:
         banned = self._same_view(middle, facing, failed)
         best = _Viewpoint(middle, state.current, facing,
                           0.0 if banned else self._view_gain(state, search.unknown, middle, facing))
-        best_score = -1.0
         unbanned = 0 if banned or not np.isfinite(search.distance[middle]) else 1
         place_items = list(state.places.items()) if standable_places is None else standable_places
+        candidates = self._viewpoint_candidates(middle, cells, pose, search.unknown)
+        best, unbanned = self._best_view(state, candidates, pose, search, place_items, failed, best, unbanned)
+        if unbanned == 0:
+            # Every sampled stand is banned or off the reachable set. That does not show the edge cannot be seen:
+            # stands around the middle at the same standoffs, facing it, are offered before the edge retires.
+            ring = self._ring_candidates(middle)
+            best, unbanned = self._best_view(state, ring, pose, search, place_items, failed, best, unbanned)
+        return replace(best, unbanned=unbanned)
+
+    def _best_view(
+        self, state: MapState, candidates: Iterator[tuple[tuple[int, int], float]], pose: MapPose,
+        search: FrontierSearch, place_items: list[tuple[str, MapPose]],
+        failed: tuple[tuple[float, float, float], ...], best: _Viewpoint, unbanned: int,
+    ) -> tuple[_Viewpoint, int]:
+        """The best-scoring anchored view among ``candidates`` that beats ``best``, and the unbanned count so far."""
+        best_score = -1.0
         unanchored: list[tuple[float, _Viewpoint]] = []  # scored positive views with no straight segment from a place
-        for point, facing in self._viewpoint_candidates(middle, cells, pose, search.unknown):
+        for point, facing in candidates:
             reachable = bool(np.isfinite(search.distance[point]))
             same = self._same_view(point, facing, failed)
             if reachable and not same:
@@ -285,7 +303,21 @@ class FrontierTracker:
             # The middle gains nothing (banned or blind) and no positive view has a straight segment from a place.
             # A reachable, unbanned view that gains is still legal: anchor it where its reach path meets a place.
             best = self._descent_view(search, place_items, unanchored) or best
-        return replace(best, unbanned=unbanned)
+        return best, unbanned
+
+    def _ring_candidates(self, middle: tuple[int, int]) -> Iterator[tuple[tuple[int, int], float]]:
+        """Stands evenly around the edge middle at each standoff, each facing the middle."""
+        mx, mz = self.grid.centre(*middle)
+        seen: set[tuple[int, int]] = set()
+        for standoff in STANDOFFS:
+            back = standoff * self.full_speed
+            for k in range(RING_BEARINGS):
+                bearing = wrap(2 * math.pi * k / RING_BEARINGS)
+                point = self.grid.cell(mx - back * math.cos(bearing), mz - back * math.sin(bearing))
+                if point in seen or point == middle:
+                    continue
+                seen.add(point)
+                yield point, bearing
 
     def _straight_anchor(self, standable: np.ndarray, place_items: list[tuple[str, MapPose]],
                          cell: tuple[int, int]) -> str | None:

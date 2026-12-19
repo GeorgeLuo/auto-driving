@@ -240,10 +240,11 @@ class FrontierTrackingTests(unittest.TestCase):
                 fresh = replace_observed(previous, fresh)
             return self.tracker.detect(fresh, maybe, POSE, sight, tick=1)
 
-        # With a place beside the wall's end the reach path meets a clear segment; with no standoff reachable
-        # (only the edge itself) the banned middle leaves nothing legal and the frontier retires.
+        # With a place beside the wall's end the reach path meets a clear segment. With no standoff reachable
+        # (only the strip along the edge) the banned middle leaves no sampled view, but a stand on that strip beside
+        # the middle, facing it, still gains and its reach path meets the place: it stays open there.
         for places, sight, expected in (({"place-0": robot, "place-1": side}, search, ("open", "place-1")),
-                                        ({"place-0": robot}, edge_only, ("unresolved", None))):
+                                        ({"place-0": robot}, edge_only, ("open", "place-0"))):
             with self.subTest(places=sorted(places)):
                 first, (frontier,) = detect(places, sight)
                 name = frontier.frontier_id
@@ -307,6 +308,43 @@ class FrontierTrackingTests(unittest.TestCase):
         self.assertGreater(frontier.expected_gain, 0)
         view = after.views[name]
         self.assertFalse(plateau[GRID.cell(view[0], view[1])])  # the viable lower-ranked view, not a stalled one
+
+    def test_edge_with_every_sampled_stand_banned_or_unreachable_offers_a_stand_around_it_before_retiring(self):
+        # Behind the edge (where the standoffs fall) the floor is not standable; only a two-cell strip along the
+        # edge and the floor to either side are. Once the edge middle is banned, no sampled stand is reachable and
+        # unbanned. A stand beside the middle at a standoff, facing it, still sees past the edge, so the frontier
+        # stays open there. Banning stands keeps going until the stand budget retires it as viewpoints_exhausted.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        x, z = GRID.centres()
+        cut = GRID.cell(0.5, 0)[0]
+        edge_z = GRID.centre(*GRID.cell(0.5, 0))[1] + MIN_FRONTIER_CELLS * GRID.resolution / 2
+        standable = search.standable.copy()
+        standable[(np.arange(GRID.shape[0])[:, None] < cut - 2) & (np.abs(z - edge_z) < 0.1)] = False
+        distance = np.where(standable, np.hypot(x, z), np.inf)
+        search = FrontierSearch(standable, search.unknown, distance)
+        fresh = replace(state, places={"place-0": MapPose(-0.5, -0.5, 0.0)}, current="place-0")
+        first, (frontier,) = self.tracker.detect(fresh, maybe, POSE, search, tick=1)
+        name = frontier.frontier_id
+        middle = GRID.cell(*first.views[name][:2])
+        self.assertTrue(standable[middle])  # with every standoff off the floor, the view is the edge middle
+        self.tracker._strike(first, name, stand=True, tick=1)
+        after, (frontier,) = self.tracker.detect(replace_observed(first, fresh), maybe, POSE, search, tick=1)
+        self.assertEqual(frontier.status, "open")
+        self.assertGreater(frontier.expected_gain, 0)
+        view = after.views[name]
+        stand = GRID.cell(view[0], view[1])
+        self.assertTrue(np.isfinite(distance[stand]))
+        self.assertFalse(self.tracker._same_view(stand, view[2], after.failed_views[name]))
+        self.assertGreaterEqual(abs(view[1] - edge_z), 0.1)  # beside the edge, not behind it
+        strikes = 1
+        while frontier.status == "open":
+            strikes += 1
+            self.assertLessEqual(strikes, MAX_STAND_CELLS)
+            self.tracker._strike(after, name, stand=True, tick=1)
+            after, (frontier,) = self.tracker.detect(replace_observed(after, fresh), maybe, POSE, search, tick=1)
+        self.assertEqual(frontier.status, "unresolved")
+        kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
+        self.assertIn("viewpoints_exhausted", kinds)
 
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)

@@ -214,27 +214,61 @@ def _stop_hits(
     return _local_unique_flat(hi[hit_mask], hj[hit_mask], occluders.shape[1])
 
 
-def _crossed_cells(
-    grid: FloorGrid, i: np.ndarray, j: np.ndarray, inside: np.ndarray, *, x: float, z: float, headings: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """The cells a ray enters between two samples that differ in both indices.
+@dataclass(frozen=True, eq=False)
+class _DiagonalSteps:
+    """The side cells a ray enters between two samples that differ in both indices.
 
     A step shorter than one cell changes each index by at most one, so the segment between two such samples
-    crosses exactly one of the two side cells, or their shared corner. Returns, per step ``k`` (from sample
-    ``k - 1`` to ``k``), whether the step is diagonal and the first and second side cell it may enter; at an exact
-    corner both are entered.
+    enters exactly one of the two side cells, or both at their shared corner. Arrays are per step ``k`` (from
+    sample ``k`` to ``k + 1``): whether it is diagonal, the side cell entered first, the other side cell and
+    whether the segment passes the exact corner (entering both).
     """
-    di, dj = np.diff(i, axis=1), np.diff(j, axis=1)
-    diagonal = (di != 0) & (dj != 0) & inside[:, 1:] & inside[:, :-1]
-    i0, j0, i1, j1 = i[:, :-1], j[:, :-1], i[:, 1:], j[:, 1:]
-    cos, sin = np.cos(headings)[:, None], np.sin(headings)[:, None]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        sx = (-grid.columns / 2 + np.maximum(i0, i1) * grid.resolution - x) / cos
-        sz = (-grid.rows / 2 + np.maximum(j0, j1) * grid.resolution - z) / sin
-    # Crossing the x boundary first enters (i1, j0); crossing z first enters (i0, j1).
-    x_first = sx <= sz
-    z_first = sz <= sx
-    return diagonal, np.where(x_first, i1, i0), np.where(x_first, j0, j1), x_first & z_first
+
+    diagonal: np.ndarray
+    first: tuple[np.ndarray, np.ndarray]
+    other: tuple[np.ndarray, np.ndarray]
+    corner: np.ndarray
+    enters: np.ndarray  # the step enters an occluder at its first side cell
+    enters_other: np.ndarray  # the step passes the corner into an occluder at the other side cell
+
+    @classmethod
+    def of(cls, grid: FloorGrid, occluders: np.ndarray, cells: tuple[np.ndarray, np.ndarray, np.ndarray], *,
+           x: float, z: float, headings: np.ndarray) -> _DiagonalSteps:
+        i, j, inside = cells
+        diagonal = (np.diff(i, axis=1) != 0) & (np.diff(j, axis=1) != 0) & inside[:, 1:] & inside[:, :-1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sx = (-grid.columns / 2 + np.maximum(i[:, :-1], i[:, 1:]) * grid.resolution - x) / np.cos(headings)[:, None]
+            sz = (-grid.rows / 2 + np.maximum(j[:, :-1], j[:, 1:]) * grid.resolution - z) / np.sin(headings)[:, None]
+        # Crossing the x boundary first enters (i[k + 1], j[k]); crossing z first enters (i[k], j[k + 1]).
+        x_first = sx <= sz
+        first = np.where(x_first, i[:, 1:], i[:, :-1]), np.where(x_first, j[:, :-1], j[:, 1:])
+        other = np.where(x_first, i[:, :-1], i[:, 1:]), np.where(x_first, j[:, 1:], j[:, :-1])
+        corner = x_first & (sz <= sx)
+        return cls(diagonal, first, other, corner, diagonal & occluders[first],
+                   diagonal & corner & occluders[other])
+
+    def blocked(self) -> np.ndarray:
+        """Per sample: whether the step into it entered an occluder (never the first sample)."""
+        out = np.zeros((self.diagonal.shape[0], self.diagonal.shape[1] + 1), bool)
+        out[:, 1:] = self.enters | self.enters_other
+        return out
+
+    def after(self, first: np.ndarray, hits: np.ndarray, ncols: int) -> tuple[np.ndarray, np.ndarray]:
+        """The hit occluders including side cells a ray stopped in, and the side cells it passed before stopping."""
+        rows = np.flatnonzero((first >= 1) & (first <= self.diagonal.shape[1]))
+        rows = rows[(self.enters | self.enters_other)[rows, first[rows] - 1]]
+        step = first[rows] - 1
+        entered = self.enters[rows, step]
+        cornered = self.enters_other[rows, step]
+        face_i = np.concatenate((self.first[0][rows, step][entered], self.other[0][rows, step][cornered]))
+        face_j = np.concatenate((self.first[1][rows, step][entered], self.other[1][rows, step][cornered]))
+        if face_i.size:
+            hits = np.union1d(hits, _local_unique_flat(face_i, face_j, ncols))
+        passed = self.diagonal & (np.arange(1, self.diagonal.shape[1] + 1)[None, :] < first[:, None])
+        crossed = _local_unique_flat(np.concatenate((self.first[0][passed], self.other[0][passed & self.corner])),
+                                     np.concatenate((self.first[1][passed], self.other[1][passed & self.corner])),
+                                     ncols)
+        return hits, crossed
 
 
 def visible_floor_trace(
@@ -251,43 +285,23 @@ def visible_floor_trace(
     headings = heading - view.bearings()
     i, j, inside = grid.cells(x + np.cos(headings)[:, None] * samples[None, :],
                               z + np.sin(headings)[:, None] * samples[None, :])
-    ncols = grid.shape[1]
-    sample_blocked = occluders[i, j] | ~inside
-    blocked = sample_blocked
-    if crossing and samples.size > 1:
-        diagonal, ci, cj, corner = _crossed_cells(grid, i, j, inside, x=x, z=z, headings=headings)
-        # The other side cell, entered only at an exact corner.
-        oi = np.where(ci == i[:, 1:], i[:, :-1], i[:, 1:])
-        oj = np.where(cj == j[:, 1:], j[:, :-1], j[:, 1:])
-        enters = diagonal & occluders[ci, cj]
-        enters_other = diagonal & corner & occluders[oi, oj]
-        step_blocked = np.zeros(i.shape, bool)
-        step_blocked[:, 1:] = enters | enters_other
-        blocked = sample_blocked | step_blocked
+    steps = (_DiagonalSteps.of(grid, occluders, (i, j, inside), x=x, z=z, headings=headings)
+             if crossing and samples.size > 1 else None)
+    blocked = occluders[i, j] | ~inside
+    if steps is not None:
+        blocked |= steps.blocked()
     first = np.where(blocked.any(axis=1), blocked.argmax(axis=1), samples.size)
-    before = np.arange(samples.size)[None, :] < first[:, None]
-    rays = _local_unique_flat(i[before & inside & (samples[None, :] >= view.near)],
-                              j[before & inside & (samples[None, :] >= view.near)], ncols)
-    blind_cells = _local_unique_flat(i[before & inside & (samples[None, :] < view.near)],
-                                     j[before & inside & (samples[None, :] < view.near)], ncols)
+    seen = (np.arange(samples.size)[None, :] < first[:, None]) & inside
+    ncols = grid.shape[1]
+    far = samples[None, :] >= view.near
+    rays = _local_unique_flat(i[seen & far], j[seen & far], ncols)
+    blind_cells = _local_unique_flat(i[seen & ~far], j[seen & ~far], ncols)
     hits = _stop_hits(occluders, i, j, inside=inside, first=first, sample_count=samples.size)
     if not crossing:
         return rays, blind_cells, hits
-    if samples.size <= 1:
+    if steps is None:
         return rays, blind_cells, hits, np.empty(0, dtype=np.intp)
-    rows = np.flatnonzero(first < samples.size)
-    stop = first[rows]
-    at_step = (stop >= 1) & step_blocked[rows, np.maximum(stop, 1)]
-    sr, sk = rows[at_step], stop[at_step] - 1
-    face_i = np.concatenate((ci[sr, sk][enters[sr, sk]], oi[sr, sk][enters_other[sr, sk]]))
-    face_j = np.concatenate((cj[sr, sk][enters[sr, sk]], oj[sr, sk][enters_other[sr, sk]]))
-    if face_i.size:
-        hits = np.union1d(hits, _local_unique_flat(face_i, face_j, ncols))
-    # Diagonal steps wholly before the stop: the side cells the segment passed through.
-    passed = diagonal & (np.arange(1, samples.size)[None, :] < first[:, None])
-    crossed = _local_unique_flat(np.concatenate((ci[passed], oi[passed & corner])),
-                                 np.concatenate((cj[passed], oj[passed & corner])), ncols)
-    return rays, blind_cells, hits, crossed
+    return (rays, blind_cells, *steps.after(first, hits, ncols))
 
 
 def visible_floor_indices(

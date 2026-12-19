@@ -10,7 +10,6 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-import cv2
 import numpy as np
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Frontier, FrontierClosure
@@ -115,7 +114,6 @@ class FrontierTracker:
         drop_reason: dict[str, str] = {}
         drop_unbanned: dict[str, int] = {}
         lips: dict[str, tuple[int, ...]] = {}
-        witnesses: dict[str, tuple[int, ...]] = {}
         statuses: dict[str, str] = {}
         unbanned: dict[str, int] = {}
         closures: list[FrontierClosure] = []
@@ -147,7 +145,6 @@ class FrontierTracker:
             )
             frontiers.append(frontier)
             lips[frontier_id] = self._lip_indices(cells, maybe)
-            witnesses[frontier_id] = self._lip_witness(state, lips[frontier_id], search)
             statuses[frontier_id] = frontier.status
             unbanned[frontier_id] = viewpoint.unbanned
             previous_status = state.frontier_status.get(frontier_id)
@@ -166,18 +163,25 @@ class FrontierTracker:
                 drop_unbanned.get(frontier_id, state.frontier_unbanned.get(frontier_id, 0)),
                 state.views.get(frontier_id), state.frontier_lips.get(frontier_id, ()),
             ))
-        state.frontier_lips.clear()
-        state.frontier_lips.update(lips)
-        state.frontier_witness.clear()
-        state.frontier_witness.update(witnesses)
-        state.frontier_status.clear()
-        state.frontier_status.update(statuses)
-        state.frontier_unbanned.clear()
-        state.frontier_unbanned.update(unbanned)
+        self._record_edges(state, search, lips, statuses, unbanned)
         self.frontier_closures = tuple(closures)
         if closures:
             state = replace(state, last_frontier_closures=self.frontier_closures)
         return replace(state, frontiers=found), tuple(frontiers)
+
+    def _record_edges(
+        self, state: MapState, search: FrontierSearch, lips: dict[str, tuple[int, ...]], statuses: dict[str, str],
+        unbanned: dict[str, int],
+    ) -> None:
+        """Replace each published identity's lip, its witness, status and unbanned count."""
+        state.frontier_lips.clear()
+        state.frontier_lips.update(lips)
+        state.frontier_witness.clear()
+        state.frontier_witness.update({key: self._lip_witness(state, lip, search) for key, lip in lips.items()})
+        state.frontier_status.clear()
+        state.frontier_status.update(statuses)
+        state.frontier_unbanned.clear()
+        state.frontier_unbanned.update(unbanned)
 
     def _frontier(
         self, state: MapState, pose: MapPose, frontier_id: str, view: _Viewpoint, *,
@@ -413,20 +417,11 @@ class FrontierTracker:
         """
         if not lip:
             return ()
-        height, width = state.observed.shape
+        cells = np.zeros(state.observed.shape, bool)
+        cells.ravel()[np.asarray(lip, dtype=np.intp)] = True
         radius = 1.5 * self.grid.resolution if search.support_radius is None else search.support_radius
-        kernel = g.disk(radius / self.grid.resolution)
-        pad = kernel.shape[0] // 2
-        flat = np.asarray(lip, dtype=np.intp)
-        li, lj = flat // width, flat % width
-        i0, i1 = max(int(li.min()) - pad, 0), min(int(li.max()) + pad + 1, height)
-        j0, j1 = max(int(lj.min()) - pad, 0), min(int(lj.max()) + pad + 1, width)
-        local = np.zeros((i1 - i0, j1 - j0), np.uint8)
-        local[li - i0, lj - j0] = 1
-        near = cv2.dilate(local, kernel).astype(bool)
-        unseen = search.unknown[i0:i1, j0:j1] & (state.observed[i0:i1, j0:j1] == g.UNKNOWN)
-        wi, wj = np.nonzero(near & unseen)
-        return tuple(int(value) for value in (wi + i0) * width + (wj + j0))
+        near = g.within_radius(cells, radius, self.grid.resolution)
+        return tuple(int(index) for index in np.flatnonzero(near & search.unknown & (state.observed == g.UNKNOWN)))
 
     def _count_unknown_flat(self, state: MapState, indices: tuple[int, ...]) -> int:
         if not indices:

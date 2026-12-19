@@ -5,11 +5,13 @@ from dataclasses import replace
 
 import numpy as np
 
+from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import (
     MAX_STAND_CELLS, MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.state import MapPose, MapState
+from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
 
 GRID = g.FloorGrid(4, 4, 0.025)
 POSE = MapPose(0, 0, 0)
@@ -366,7 +368,11 @@ class FrontierTrackingTests(unittest.TestCase):
         lonely = FrontierSearch(strip, search.unknown, np.where(strip, distance, np.inf))
         before, (frontier,) = self.tracker.detect(replace_observed(first, fresh), maybe, POSE, lonely, tick=1)
         self.assertEqual((frontier.status, GRID.cell(*before.views[name][:2])), ("open", middle))
-        self.tracker._strike(before, name, stand=True, tick=1)
+        # The public path: the mission abandons the target after an approach that never arrived.
+        mission = Mission(frame_index=1, phase="explore", active_plugin=None, target=name, serving=None, eps=0.0,
+                          creep_speed=0.0, abandoned=name, abandon_kind="approach")
+        before = self.tracker.count_failed_approaches(before, UnderstandingInputs(1, 0, None, None, None, mission, None))
+        self.assertEqual(len(before.failed_views[name]), 1)
         after, found = self.tracker.detect(replace_observed(before, fresh), maybe, POSE, lonely, tick=1)
         self.assertTrue(all(item.frontier_id != name or item.status != "open" for item in found))
         kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]

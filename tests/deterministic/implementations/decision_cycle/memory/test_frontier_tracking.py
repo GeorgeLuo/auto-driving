@@ -258,6 +258,33 @@ class FrontierTrackingTests(unittest.TestCase):
                 self.assertEqual(frontier.anchor, expected[1])
                 view = after.views[name]
                 self.assertFalse(self.tracker._same_view(GRID.cell(view[0], view[1]), view[2], after.failed_views[name]))
+                anchor = places[frontier.anchor]
+                self.assertTrue(g.segment_clear(standable, GRID, (anchor.x, anchor.z), view[:2]))  # approachable
+
+    def test_fallback_view_is_approachable_from_its_anchor_on_a_production_wavefront(self):
+        # X+0 r2 (runs/fixloop/R2/r2-e1/eval/seed+0/X/trace.jsonl:538-564): a view anchored where its reach path met a
+        # place, but with no straight segment from that place, was never reached and was abandoned three times. The
+        # approach goes to the anchor and then straight to the view, so the view must be seen from its anchor.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        x, z = GRID.centres()
+        standable = search.standable.copy()
+        standable[(x >= -0.15) & (x <= -0.10) & (z <= 0.4)] = False  # a wall from the far side to a gap at the top
+        robot, corner = MapPose(-0.5, 0.0, 0.0), MapPose(-0.5, 0.7, 0.0)
+        search = FrontierSearch(standable, search.unknown,
+                                g.wavefront(standable, GRID.cell(robot.x, robot.z), GRID.resolution))
+        places = {"place-0": robot, "place-1": corner}
+        fresh = replace(state, places=places, current="place-0")
+        after, (frontier,) = self.tracker.detect(fresh, maybe, POSE, search, tick=1)
+        name = frontier.frontier_id
+        for _ in range(2):  # the directly anchored stand fails, then the edge middle (anchored at the current place)
+            self.tracker._strike(after, name, stand=True, tick=1)
+            after, (frontier,) = self.tracker.detect(replace_observed(after, fresh), maybe, POSE, search, tick=1)
+        self.assertEqual(len(after.failed_views[name]), 2)
+        self.assertEqual(frontier.status, "open")
+        self.assertGreater(frontier.expected_gain, 0)
+        view, anchor = after.views[name], places[frontier.anchor]
+        self.assertTrue(np.isfinite(search.distance[GRID.cell(view[0], view[1])]))
+        self.assertTrue(g.segment_clear(standable, GRID, (anchor.x, anchor.z), view[:2]))
 
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)

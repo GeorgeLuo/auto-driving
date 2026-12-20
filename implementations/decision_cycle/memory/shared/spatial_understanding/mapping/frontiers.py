@@ -131,12 +131,11 @@ class FrontierTracker:
             failed = () if tracked is None else state.failed_views.get(tracked, ())
             viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
                                         failed=failed, tick=tick)
-            if not founding and (viewpoint.gain <= 0 or not np.isfinite(search.distance[cell])):
+            reachable = _viewable(search.distance, cell, viewpoint)
+            if not founding and (viewpoint.gain <= 0 or not reachable):
                 # A shrunken frontier keeps its identity only while it can still be seen into and reached.
                 if tracked is not None:
-                    drop_reason[tracked] = (
-                        "unreachable" if not np.isfinite(search.distance[cell]) else "viewpoints_exhausted"
-                    )
+                    drop_reason[tracked] = "unreachable" if not reachable else "viewpoints_exhausted"
                     drop_unbanned[tracked] = viewpoint.unbanned
                 continue
             state, frontier_id = self._identity(state, unmatched, wx, wz)
@@ -194,7 +193,7 @@ class FrontierTracker:
         # An open frontier must promise something: one no reachable view gains from is set aside, not chased.
         # The attempt counter retires a frontier only on the legacy path. Per-viewpoint retirement
         # waits until every unbanned candidate gains nothing.
-        finite = bool(np.isfinite(distance[cell]))
+        finite = _viewable(distance, cell, view)
         legacy = legacy_retirement(tick)
         if not finite:
             status, kind = "unreachable", "unreachable"
@@ -580,6 +579,15 @@ def _counted(state: MapState, unknown: np.ndarray, rays: np.ndarray) -> np.ndarr
     if state.gain_seen is not None:
         counted = counted & ~state.gain_seen.ravel()[rays]
     return counted
+
+
+def _viewable(distance: np.ndarray, cell: tuple[int, int], view: _Viewpoint) -> bool:
+    """Whether the robot can get where it sees the edge: onto the edge itself, or onto its chosen view stand.
+
+    An edge across a gap the disk cannot pass (a narrow opening, an inflated corner) is still worth seeing into from
+    a stand on this side; only when neither the edge nor its view can be reached is the frontier unreachable.
+    """
+    return bool(np.isfinite(distance[cell]) or np.isfinite(distance[view.cell]))
 
 
 def _edge_middle(cells: np.ndarray, distance: np.ndarray) -> tuple[int, int]:

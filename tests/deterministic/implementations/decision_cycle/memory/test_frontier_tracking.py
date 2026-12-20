@@ -310,6 +310,20 @@ class FrontierTrackingTests(unittest.TestCase):
         view = after.views[name]
         self.assertFalse(plateau[GRID.cell(view[0], view[1])])  # the viable lower-ranked view, not a stalled one
 
+    def test_an_edge_the_disk_cannot_reach_stays_open_while_a_reachable_stand_sees_into_it(self):
+        # S2+1 (runs/fixloop/R2/r18-e8/probe/reach-S2s1): the edge middle sat past a gap the disk could not cross while
+        # its chosen view was reachable with gain; the frontier was published unreachable and the room never seen.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        x, _ = GRID.centres()
+        gap = x >= 0.5 - 4 * GRID.resolution  # the last cells before the unseen floor cannot be reached
+        blocked = replace(search, distance=np.where(gap, np.inf, search.distance))
+        _state, (frontier,) = self.tracker.detect(state, maybe, POSE, blocked)
+        self.assertEqual(frontier.status, "open")
+        self.assertGreater(frontier.expected_gain, 0)
+        self.assertTrue(math.isfinite(frontier.reach_cost))
+        stand = GRID.cell(*_state.views[frontier.frontier_id][:2])
+        self.assertTrue(np.isfinite(blocked.distance[stand]))
+
     def test_edge_with_every_sampled_stand_banned_or_unreachable_offers_a_stand_around_it_before_retiring(self):
         # Behind the edge (where the standoffs fall) the floor is not standable; only a two-cell strip along the
         # edge and the floor to either side are. Once the edge middle is banned, no sampled stand is reachable and

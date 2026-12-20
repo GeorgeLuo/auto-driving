@@ -325,6 +325,7 @@ class KeyframeTests(unittest.TestCase):
         for distance, kind, stop_range, expected in (
             (1.2, PRIOR, GAIN_RANGE, True), (1.2, PRIOR, 0.0, False), (1.2, FLAT, GAIN_RANGE, False),
             (1.6, PRIOR, GAIN_RANGE, False), (1.6, PRIOR, math.inf, True), (1.6, FLAT, math.inf, False),
+            (1.6, VERIFIED, GAIN_RANGE, True), (1.6, VERIFIED, 0.0, False),
         ):
             with self.subTest(distance=distance, kind=kind, stop_range=stop_range):
                 sigma = 4 * grid.resolution  # range deviation: localization weight 1/17, under the prior's odds
@@ -341,18 +342,19 @@ class KeyframeTests(unittest.TestCase):
                 self.assertFalse(observed.ray_stop[grid.cell(*point)])  # the measured range is ambiguous floor
                 self.assertEqual(bool(observed.ray_stop.any()), expected)
 
-    def test_planning_fusion_stops_gain_at_a_supported_face_measured_beyond_gain_range(self):
-        # R2 r7: a face the camera measured from farther than GAIN_RANGE is still a supported face. A later
-        # stand can be near it, so the planning fusion keeps it as a gain stop at its far bound; the measured
-        # range stays ambiguous floor, and the clearance fusion, prior and verified walls are unchanged.
+    def test_planning_fusion_stops_gain_beyond_gain_range_only_at_a_parallax_verified_face(self):
+        # R2 r8: beyond GAIN_RANGE a departure parallax has not resolved (PRIOR) is ambiguous, as a floor texture
+        # edge reads the same, so it stops no gain ray; a parallax-verified face (VERIFIED) is a supported obstacle
+        # wherever it was measured. Within GAIN_RANGE every non-FLAT face stops, as in r5. The stop sits at the far
+        # bound; the measured range stays ambiguous floor; the clearance fusion, prior and walls are unchanged.
         slam = KeyframeTopometricSlam(footprint_radius=0.05)
         grid = slam.grid
-        distance = 1.6
-        self.assertGreater(distance, GAIN_RANGE)
         sigma = 4 * grid.resolution
         inputs = UnderstandingInputs(1, 1, None, None, None, None, None)
-        for kind, expected in ((PRIOR, True), (FLAT, False)):
-            with self.subTest(kind=kind):
+        for distance, kind, expected in ((1.6, PRIOR, False), (1.6, VERIFIED, True), (1.6, FLAT, False),
+                                         (1.2, PRIOR, True), (1.2, FLAT, False)):
+            with self.subTest(distance=distance, kind=kind):
+                self.assertEqual(distance > GAIN_RANGE, distance == 1.6)
                 scan = self._floor_scan(distance, sigma * HEIGHT / (HEIGHT**2 + distance**2), kind=kind)
                 place = Keyframe("place-0", Pose(), (0,) * 9, (scan,))
                 state = replace(_initial_state(inputs), places=(place,), height=HEIGHT, optics=OPTICS)
@@ -364,8 +366,7 @@ class KeyframeTests(unittest.TestCase):
                                         for step in (-grid.resolution / 2, 0.0, grid.resolution / 2)))
                 self.assertFalse(planning.ray_stop[grid.cell(distance, 0.0)])
                 self.assertFalse(navigation.ray_stop.any())
-                self.assertFalse(np.isfinite(planning.prior_sigma).any() or planning.verified.any()
-                                 or planning.wall_moat.any())
+                self.assertFalse(np.isfinite(planning.prior_sigma).any() or planning.wall_moat.any())
 
     def test_ray_stop_closes_wall_only_gain_and_leaves_navigation_unchanged(self):
         # E-R2-1/E-R2-4 (implementation/PLAN.md:90,93): the mask only stops hypothetical gain rays.

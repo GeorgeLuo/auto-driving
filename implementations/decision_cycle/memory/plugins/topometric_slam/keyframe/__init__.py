@@ -12,6 +12,7 @@ from autonomy.runtime.execution import ControlApplication
 from implementations.decision_cycle.memory.shared.spatial_contract.values import ClearanceEnvelope, ContactEvent, EpistemicNeed, OriginFix, PlaceGraph
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import GAIN_RANGE
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.pipeline import (
     PLACE_SPACING, MapHistory, MapPipeline, MapPose, RayMap,
 )
@@ -402,13 +403,14 @@ class KeyframeTopometricSlam:
                                    far=VIEW_RANGE, radius=self.radius, scale=state.prior_scale)
 
     def _fuse_planning(self, state: TopometricState) -> tuple[Observations, FusionCache]:
-        # Every supported wall face a scan measured occludes hypothetical gain rays, however far it was from
-        # the camera that saw it: a later stand can be much nearer, and the face sits at its far bound (range
-        # plus two deviations), so the ambiguous band before it stays gainable. The range only widens that bound.
+        # Wall faces occlude hypothetical gain rays at their far bound (range plus two deviations), so the
+        # ambiguous band before each stays gainable. A parallax-verified face occludes however far it was
+        # measured; one parallax has not resolved occludes only within the frontier gain range (the mapper's
+        # full_speed is 1.0, _build_graph, so GAIN_RANGE action-seconds is GAIN_RANGE map units).
         # Floor imaged at a cell centre is kept for gain counting only (Observations.gain_seen).
         return project_incremental(state.planning_fusion, self.grid, state.places, height=state.height,
                                    optics=state.optics, far=VIEW_RANGE, radius=self.radius, scale=state.prior_scale,
-                                   place_relative=True, stop_range=math.inf, gain_floor=True)
+                                   place_relative=True, stop_range=GAIN_RANGE, gain_floor=True)
 
     def _project(self, state: TopometricState) -> Observations:
         return self._fuse(state)[0]

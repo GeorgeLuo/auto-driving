@@ -385,15 +385,21 @@ class FrontierTracker:
 
     def _trace(self, state: MapState, point: tuple[int, int], facing: float, *, store: bool,
                x: float | None = None, z: float | None = None) -> tuple[np.ndarray, ...]:
-        """The cached gain trace for a stand and facing; a miss traces against the current gain occluders."""
-        step = self.view.facing_step
-        key = point, facing if step is None else round(facing / step) * step
-        entry = state.view_rays.get(key)
+        """The cached gain trace for a stand and facing; a miss traces against the current gain occluders.
+
+        The cache holds traces from a stand cell's centre, keyed by the exact facing traced. A key rounded to
+        ``facing_step`` returned whichever facing in the step filled it first, so a view's rays depended on the
+        order views were scored. A trace from any other origin neither reads nor fills the cache.
+        """
+        centre = self.grid.centre(*point)
+        px, pz = centre if x is None or z is None else (x, z)
+        centred = (px, pz) == centre
+        key = point, float(facing)
+        entry = state.view_rays.get(key) if centred else None
         if entry is None:
-            px, pz = self.grid.centre(*point) if x is None or z is None else (x, z)
             entry = g.visible_floor_trace(self.grid, state.occluders(), self.gain_view, x=px, z=pz,
                                           heading=facing, crossing=True)
-            if store:
+            if store and centred:
                 if len(state.view_rays) >= VIEW_CACHE_SIZE:
                     del state.view_rays[next(iter(state.view_rays))]
                 state.view_rays[key] = entry

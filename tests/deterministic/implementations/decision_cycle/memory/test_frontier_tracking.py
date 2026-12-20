@@ -378,6 +378,41 @@ class FrontierTrackingTests(unittest.TestCase):
         self.assertIn("viewpoints_exhausted", kinds)
 
 
+class ViewTraceCacheTests(unittest.TestCase):
+    """A cached view trace is the trace a fresh call would make at the requested origin and facing."""
+
+    def setUp(self):
+        self.tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0, facing_step=0.05),
+                                       full_speed=1, turn_radius=0.3)
+        self.state, _, _ = _search(MIN_FRONTIER_CELLS, wall=True)
+        self.point = GRID.cell(0, 0)
+
+    def _fresh(self, facing: float, x: float, z: float) -> set[int]:
+        trace = g.visible_floor_trace(GRID, self.state.occluders(), self.tracker.gain_view, x=x, z=z,
+                                      heading=facing, crossing=True)
+        return set(trace[0].tolist())
+
+    def test_two_facings_in_one_facing_step_each_get_their_own_trace_in_either_fill_order(self):
+        x, z = GRID.centre(*self.point)
+        first, second = 0.0, 0.02  # round(facing / 0.05) is 0 for both
+        self.assertNotEqual(self._fresh(first, x, z), self._fresh(second, x, z))
+        for order in ((first, second), (second, first)):
+            state = replace(self.state, view_rays={})
+            for facing in order:
+                traced = self.tracker._trace(state, self.point, facing, store=True)
+                self.assertEqual(set(traced[0].tolist()), self._fresh(facing, x, z), (order, facing))
+
+    def test_an_off_centre_origin_neither_reads_nor_fills_the_cache(self):
+        x, z = GRID.centre(*self.point)
+        off = x + 0.4 * GRID.resolution, z + 0.4 * GRID.resolution
+        self.assertNotEqual(self._fresh(0.0, *off), self._fresh(0.0, x, z))
+        state = replace(self.state, view_rays={})
+        self.tracker._trace(state, self.point, 0.0, store=True)
+        traced = self.tracker._trace(state, self.point, 0.0, store=True, x=off[0], z=off[1])
+        self.assertEqual(set(traced[0].tolist()), self._fresh(0.0, *off))
+        self.assertEqual(len(state.view_rays), 1)
+
+
 def replace_observed(previous: MapState, current: MapState) -> MapState:
     """The next raster, carrying the identities and approach history the previous detection left."""
     return replace(current, frontiers=previous.frontiers, next_frontier=previous.next_frontier, failed=previous.failed,

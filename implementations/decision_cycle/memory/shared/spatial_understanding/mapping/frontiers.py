@@ -651,11 +651,21 @@ def _first_lip(entry: tuple[np.ndarray, ...], opening: _Opening) -> np.ndarray:
     ray_cells, far_from = entry[4], int(entry[5][0])
     valid = ray_cells >= 0
     index = np.where(valid, ray_cells, 0)
-    own = np.logical_or.accumulate(valid & opening.own[index], axis=1)
-    foreign = np.logical_or.accumulate(valid & opening.foreign[index] & ~own, axis=1)
-    credited = valid & (own | ~foreign)
+    samples = ray_cells.shape[1]
+    # Per ray, the first sample in each lip (``samples`` when the ray never enters it). A ray that enters a foreign
+    # lip strictly before its own credits nothing from there on, including the own lip it reaches later; a sample in
+    # both lips at once counts as entering its own.
+    first_own = _first_index(valid & opening.own[index], samples)
+    first_foreign = _first_index(valid & opening.foreign[index], samples)
+    stop = np.where(first_foreign < first_own, first_foreign, samples)
+    credited = valid & (np.arange(samples)[None, :] < stop[:, None])
     credited[:, :far_from] = False
     return np.unique(ray_cells[credited])
+
+
+def _first_index(hits: np.ndarray, samples: int) -> np.ndarray:
+    """Per row, the first True column of ``hits``, or ``samples`` when there is none."""
+    return np.where(hits.any(axis=1), hits.argmax(axis=1), samples)
 
 
 def _viewable(distance: np.ndarray, cell: tuple[int, int], view: _Viewpoint) -> bool:

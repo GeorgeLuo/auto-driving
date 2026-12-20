@@ -156,6 +156,29 @@ class FrontierTrackingTests(unittest.TestCase):
         foreign = row.ravel() & ~own
         self.assertEqual(tracker._view_gain(state, search.unknown, stand, 0.0, opening=_Opening(own, foreign)), strict)
 
+    def test_first_lip_credit_follows_the_first_lip_each_ray_enters(self):
+        # incomplete-r23 item 2: ray [0, 1, 2, 3], far from sample 1, foreign lip at cell 1 and own lip at cell 2.
+        # 1952af53 credited [2, 3]: entering its own lip after a foreign one restored the credit.
+        from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import (
+            _first_lip,
+            _Opening,
+        )
+
+        def credit(rays, own, foreign, far_from=1, size=8):
+            own_mask, foreign_mask = np.zeros(size, bool), np.zeros(size, bool)
+            own_mask[list(own)], foreign_mask[list(foreign)] = True, True
+            entry = (None, None, None, None, np.array(rays, dtype=np.intp), np.array([far_from], dtype=np.intp))
+            return _first_lip(entry, _Opening(own_mask, foreign_mask)).tolist()
+
+        self.assertEqual(credit([[0, 1, 2, 3]], own=[2], foreign=[1]), [])  # foreign first
+        self.assertEqual(credit([[0, 1, 2, 3]], own=[1], foreign=[2]), [1, 2, 3])  # own first: the ray is this edge's
+        self.assertEqual(credit([[0, 1, 2, 3]], own=[2], foreign=[2]), [1, 2, 3])  # one sample in both: own
+        self.assertEqual(credit([[0, 1, 2, 3]], own=[], foreign=[]), [1, 2, 3])  # no lip: unclaimed, kept
+        self.assertEqual(credit([[0, 1, -1, -1]], own=[], foreign=[]), [1])  # stopped samples are never cells
+        self.assertEqual(credit([[0, 1, 2, -1]], own=[], foreign=[0], far_from=1), [])  # a near foreign lip counts
+        # Two rays reach cell 3: one through the foreign lip, one through no lip. Any crediting ray keeps the cell.
+        self.assertEqual(credit([[0, 1, 3, -1], [0, 4, 3, -1]], own=[], foreign=[1]), [3, 4])
+
     def test_identity_through_open_masked_reopened_unreachable_and_observed_closed(self):
         # CONSULT 20261214-203855 item 9: one identity through open, wall-face closure, reopening, unreachable and
         # observed closure. Only an observed lip earns observed_closed; the gain mask never does.

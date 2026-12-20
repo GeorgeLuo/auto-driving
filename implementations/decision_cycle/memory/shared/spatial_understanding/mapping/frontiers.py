@@ -207,13 +207,26 @@ class FrontierTracker:
         target = MapPose(*self.grid.centre(*view.cell), view.facing)
         x, z, facing = target.relative_to(self.origin, self.full_speed)
         path = float(distance[view.cell]) if np.isfinite(distance[view.cell]) else float(distance[cell])
-        approach = pose.heading if path <= self.turn_radius else math.atan2(target.z - pose.z, target.x - pose.x)
-        turn = self.turn_radius * abs(wrap(view.facing - approach))
+        turn = self._arrival_turn(pose, view.cell, view.facing, path)
         return Frontier(
             frontier_id, view.anchor, x, z, facing, "open_sector", view.gain,
             (path + turn) / self.full_speed if status != "unreachable" else math.inf, 0.0, status, failures,
             state.blacklist.get(frontier_id, 0),
         ), kind
+
+    def _arrival_turn(self, pose: MapPose, cell: tuple[int, int], facing: float, path: float) -> float:
+        """Turn left on arriving at ``cell`` to face ``facing``, in action-seconds.
+
+        Within a turn radius the robot turns where it stands; farther away it arrives along the bearing from its
+        pose to the stand. Ranking and the published reach both use this, so a far view is not charged for the
+        robot's current heading, which it leaves behind on the way.
+        """
+        if path <= self.turn_radius:
+            approach = pose.heading
+        else:
+            sx, sz = self.grid.centre(*cell)
+            approach = math.atan2(sz - pose.z, sx - pose.x)
+        return self.turn_radius * abs(wrap(facing - approach))
 
     def _facing(self, unknown: np.ndarray, cell: tuple[int, int], pose: MapPose) -> float:
         """The world heading from ``cell`` toward the unseen cells around it."""
@@ -291,7 +304,7 @@ class FrontierTracker:
                 # A view that gains nothing never displaces a positive one: best_score starts below zero, so
                 # without this a zero-gain stand would replace the positive edge middle and retire the frontier.
                 continue
-            turn = self.turn_radius * abs(wrap(facing - pose.heading))
+            turn = self._arrival_turn(pose, point, facing, float(search.distance[point]))
             score = gain / (self.turn_radius + float(search.distance[point]) + turn)
             if score <= best_score:
                 continue

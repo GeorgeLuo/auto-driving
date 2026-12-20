@@ -458,7 +458,8 @@ class FrontierTrackingTests(unittest.TestCase):
         # Behind the edge (where the standoffs fall) the floor is not standable; only a two-cell strip along the
         # edge and the floor to either side are. Once the edge middle is banned, no sampled stand is reachable and
         # unbanned. A stand beside the middle at a standoff, facing it, still sees past the edge, so the frontier
-        # stays open there. Banning stands keeps going until the stand budget retires it as viewpoints_exhausted.
+        # stays open there. Banning stands keeps going until the stand budget retires it. Stands that would still
+        # gain remain, so the closure is attempt_horizon with a measured unbanned count, not viewpoints_exhausted.
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         x, z = GRID.centres()
         cut = GRID.cell(0.5, 0)[0]
@@ -488,8 +489,9 @@ class FrontierTrackingTests(unittest.TestCase):
             self.tracker._strike(after, name, stand=True, tick=1)
             after, (frontier,) = self.tracker.detect(replace_observed(after, fresh), maybe, POSE, search, tick=1)
         self.assertEqual(frontier.status, "unresolved")
-        kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
-        self.assertIn("viewpoints_exhausted", kinds)
+        closures = [item for item in self.tracker.frontier_closures if item.frontier_id == name]
+        self.assertEqual([item.closure_kind for item in closures], ["attempt_horizon"])
+        self.assertGreater(closures[0].unbanned_candidates, 0)
 
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
@@ -519,8 +521,31 @@ class FrontierTrackingTests(unittest.TestCase):
             self.assertTrue(frontier.status != "open" or frontier.expected_gain > 0)
         self.assertEqual(frontier.status, "unresolved")
         self.assertLessEqual(frontier.expected_gain, 0)
-        kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
-        self.assertIn("viewpoints_exhausted", kinds)
+        # The budget, not the geometry, retired it: positive unbanned candidates are measured and reported.
+        closures = [item for item in self.tracker.frontier_closures if item.frontier_id == name]
+        self.assertEqual([item.closure_kind for item in closures], ["attempt_horizon"])
+        self.assertGreater(closures[0].unbanned_candidates, 0)
+
+    def test_stand_budget_measures_remaining_offers_without_scoring_or_caching(self):
+        # runs/fixloop/R2/r25-e11/probe/base-C2s1: at d1130 frontier-34 retired with unbanned_candidates 0 from the
+        # stand-count shortcut while 7 unbanned positive candidates remained. The shortcut keeps its zero gain and
+        # stand view, counts the offers without filling the ray cache, and says exhausted only when none gains.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, (frontier,) = self.tracker.detect(state, maybe, POSE, search, tick=1)
+        name = frontier.frontier_id
+        cells = np.argwhere(search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution))
+        middle = GRID.cell(*state.views[name][:2])
+        far = tuple((50.0 + k, 50.0, math.nan) for k in range(MAX_STAND_CELLS))  # stand bans nowhere near a stand
+        cached = dict(state.view_rays)
+        capped = self.tracker._viewpoint(state, middle, cells, POSE, search=search, failed=far, tick=1)
+        self.assertEqual((capped.cell, capped.gain), (middle, 0.0))
+        self.assertGreater(capped.remaining, 0)
+        self.assertGreaterEqual(capped.unbanned, capped.remaining)
+        self.assertEqual(state.view_rays.keys(), cached.keys())
+        blind = FrontierSearch(search.standable, np.zeros_like(search.unknown), search.distance)
+        exhausted = self.tracker._viewpoint(state, middle, cells, POSE, search=blind, failed=far, tick=1)
+        self.assertEqual((exhausted.gain, exhausted.remaining), (0.0, 0))
+        self.assertGreater(exhausted.unbanned, 0)
 
 
 class ViewTraceCacheTests(unittest.TestCase):

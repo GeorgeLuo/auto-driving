@@ -83,6 +83,9 @@ class _Viewpoint:
     facing: float
     gain: float
     unbanned: int = 0
+    # Set only when the stand budget returned this view without scoring: the reachable, unbanned candidates that
+    # would still gain, measured without touching the ray cache. Zero means the budget and the geometry agree.
+    remaining: int = 0
 
 
 class FrontierTracker:
@@ -143,7 +146,7 @@ class FrontierTracker:
                 # A shrunken frontier keeps its identity only while it can still be seen into and reached.
                 if tracked is not None:
                     drop_reason[tracked] = (
-                        "viewpoints_exhausted" if _viewable(search.distance, cell, viewpoint) else "unreachable"
+                        _exhausted_kind(viewpoint) if _viewable(search.distance, cell, viewpoint) else "unreachable"
                     )
                     drop_unbanned[tracked] = viewpoint.unbanned
                 continue
@@ -228,7 +231,7 @@ class FrontierTracker:
         if not finite:
             status, kind = "unreachable", "unreachable"
         elif view.gain <= 0:
-            status, kind = "unresolved", "viewpoints_exhausted"
+            status, kind = "unresolved", _exhausted_kind(view)
         elif legacy and failures >= UNRESOLVED_AFTER:
             status, kind = "unresolved", "attempt_horizon"
         else:
@@ -309,7 +312,10 @@ class FrontierTracker:
         """
         facing = self._facing(search.unknown, middle, pose)
         if not legacy_retirement(tick) and self._approach_stands(failed) >= MAX_STAND_CELLS:
-            return _Viewpoint(middle, state.current, facing, 0.0, 0)
+            # The stand budget retires the edge whatever its candidates would gain. Count them anyway, so the
+            # closure says whether the geometry was exhausted or the budget ran out first (attempt_horizon).
+            unbanned, remaining = self._measure_offers(state, middle, cells, pose, search, failed, facing, opening)
+            return _Viewpoint(middle, state.current, facing, 0.0, unbanned, remaining)
         banned = self._same_view(middle, facing, failed)
         best = _Viewpoint(middle, state.current, facing,
                           0.0 if banned else self._view_gain(state, search.unknown, middle, facing, opening=opening))
@@ -364,6 +370,32 @@ class FrontierTracker:
             # A reachable, unbanned view that gains is still legal: anchor it where its reach path meets a place.
             best = self._descent_view(search, place_items, unanchored) or best
         return best, unbanned
+
+    def _measure_offers(
+        self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, search: FrontierSearch,
+        failed: tuple[tuple[float, float, float], ...], facing: float, opening: np.ndarray | _Opening | None,
+    ) -> tuple[int, int]:
+        """Reachable unbanned candidates (middle, sampled and ring), and how many of them gain, without scoring.
+
+        Gains use the same rule as ``_view_gain`` but never fill the ray cache, so a measurement cannot change a
+        later trace.
+        """
+        offers = [(middle, facing), *self._viewpoint_candidates(middle, cells, pose, search.unknown),
+                  *self._ring_candidates(middle)]
+        unbanned = remaining = 0
+        for point, view_facing in offers:
+            if not np.isfinite(search.distance[point]) or self._same_view(point, view_facing, failed):
+                continue
+            unbanned += 1
+            entry = self._trace(state, point, view_facing, store=False)
+            if isinstance(opening, _Opening):
+                rays = _first_lip(entry, opening)
+            elif opening is None:
+                rays = entry[0]
+            else:
+                rays = _through(entry, opening)
+            remaining += bool(_counted(state, search.unknown, rays).any())
+        return unbanned, remaining
 
     def _ring_candidates(self, middle: tuple[int, int]) -> Iterator[tuple[tuple[int, int], float]]:
         """Stands evenly around the edge middle at each standoff, each facing the middle."""
@@ -666,6 +698,11 @@ def _first_lip(entry: tuple[np.ndarray, ...], opening: _Opening) -> np.ndarray:
 def _first_index(hits: np.ndarray, samples: int) -> np.ndarray:
     """Per row, the first True column of ``hits``, or ``samples`` when there is none."""
     return np.where(hits.any(axis=1), hits.argmax(axis=1), samples)
+
+
+def _exhausted_kind(view: _Viewpoint) -> str:
+    """viewpoints_exhausted when no unbanned candidate gains; attempt_horizon when the stand budget cut one off."""
+    return "attempt_horizon" if view.remaining > 0 else "viewpoints_exhausted"
 
 
 def _viewable(distance: np.ndarray, cell: tuple[int, int], view: _Viewpoint) -> bool:

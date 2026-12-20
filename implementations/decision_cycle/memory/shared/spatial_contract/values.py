@@ -40,8 +40,8 @@ FrontierKind = Literal["occlusion_jump", "open_sector"]
 # Repeated failed approaches leave it unresolved, which still counts against coverage.
 FrontierStatus = Literal["open", "closed", "unreachable", "unresolved"]
 # Why a frontier left the open set, or why its identity left the raster.
-# attempt_horizon is c2299918's failure counter firing while a positive-gain
-# view remains. The per-viewpoint rule does not emit it.
+# attempt_horizon is a failure budget firing while a positive-gain view remains: c2299918's
+# counter, or the per-viewpoint stand budget with unbanned candidates that still gain.
 FrontierClosureKind = Literal[
     "viewpoints_exhausted", "unreachable", "observed_closed", "identity_lost", "attempt_horizon",
 ]

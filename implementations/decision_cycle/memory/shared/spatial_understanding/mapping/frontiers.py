@@ -40,7 +40,8 @@ EDGE_SAMPLES = 3
 RING_BEARINGS = 16
 MAX_STAND_CELLS = EDGE_SAMPLES * len(STANDOFFS) + 1
 
-# T1b. A reachable frontier retires only when no unbanned positive-gain candidate remains.
+# T1b. A reachable frontier retires when no unbanned positive-gain candidate remains, or when approach failures fill
+# the stand budget first; that closure is attempt_horizon while an actionable candidate would still gain.
 # False restores the c2299918 attempt counter so telemetry can be checked alone.
 PER_VIEWPOINT_RETIREMENT = True
 # Same-state fork: decisions at or before this index keep the attempt counter and facing bans.
@@ -83,8 +84,9 @@ class _Viewpoint:
     facing: float
     gain: float
     unbanned: int = 0
-    # Set only when the stand budget returned this view without scoring: the reachable, unbanned candidates that
-    # would still gain, measured without touching the ray cache. Zero means the budget and the geometry agree.
+    # Set only when the stand budget returned this view without scoring: the distinct reachable, unbanned candidates
+    # that would still gain and could be issued (anchored), measured without touching the ray cache. Zero means the
+    # budget and the geometry agree.
     remaining: int = 0
 
 
@@ -225,7 +227,7 @@ class FrontierTracker:
         failures = state.failed.get(frontier_id, 0)
         # An open frontier must promise something: one no reachable view gains from is set aside, not chased.
         # The attempt counter retires a frontier only on the legacy path. Per-viewpoint retirement
-        # waits until every unbanned candidate gains nothing.
+        # waits until every unbanned candidate gains nothing, or until the stand budget is spent.
         finite = _viewable(distance, cell, view)
         legacy = legacy_retirement(tick)
         if not finite:
@@ -314,8 +316,9 @@ class FrontierTracker:
         if not legacy_retirement(tick) and self._approach_stands(failed) >= MAX_STAND_CELLS:
             # The stand budget retires the edge whatever its candidates would gain. Count them anyway, so the
             # closure says whether the geometry was exhausted or the budget ran out first (attempt_horizon).
+            place_items = list(state.places.items()) if standable_places is None else standable_places
             unbanned, remaining = self._measure_offers(state, middle, cells, pose, search=search, failed=failed,
-                                                       facing=facing, opening=opening)
+                                                       facing=facing, opening=opening, place_items=place_items)
             return _Viewpoint(middle, state.current, facing, 0.0, unbanned, remaining)
         banned = self._same_view(middle, facing, failed)
         best = _Viewpoint(middle, state.current, facing,
@@ -375,22 +378,36 @@ class FrontierTracker:
     def _measure_offers(
         self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, *, search: FrontierSearch,
         failed: tuple[tuple[float, float, float], ...], facing: float, opening: np.ndarray | _Opening | None,
+        place_items: list[tuple[str, MapPose]],
     ) -> tuple[int, int]:
-        """Reachable unbanned candidates (middle, sampled and ring), and how many of them gain, without scoring.
+        """Distinct reachable unbanned offers (middle, sampled and ring), and how many are actionable, without scoring.
 
-        Gains use the same rule as ``_view_gain`` but never fill the ray cache, so a measurement cannot change a
-        later trace.
+        Actionable means the offer gains and selection could issue it: the middle (anchored where the robot is), or
+        a stand with a straight segment from a place or a reach path that meets one (``_descent_meet``). A finite
+        distance alone is not enough. Gains use the same rule as ``_view_gain`` but never fill the ray cache, so a
+        measurement cannot change a later trace.
         """
-        offers = [(middle, facing), *self._viewpoint_candidates(middle, cells, pose, search.unknown),
-                  *self._ring_candidates(middle)]
+        offers = dict.fromkeys([(middle, float(facing)),
+                                *((point, float(f)) for point, f in self._viewpoint_candidates(
+                                    middle, cells, pose, search.unknown)),
+                                *((point, float(f)) for point, f in self._ring_candidates(middle))])
         unbanned = remaining = 0
         for point, view_facing in offers:
             if not np.isfinite(search.distance[point]) or self._same_view(point, view_facing, failed):
                 continue
             unbanned += 1
             entry = self._trace(state, point, view_facing, store=False)
-            remaining += bool(_credited(state, search.unknown, entry, opening).any())
+            if not _credited(state, search.unknown, entry, opening).any():
+                continue
+            remaining += point == middle or self._actionable(search, place_items, point)
         return unbanned, remaining
+
+    def _actionable(self, search: FrontierSearch, place_items: list[tuple[str, MapPose]], point: tuple[int, int]
+                    ) -> bool:
+        """Whether an approach can be issued to ``point``: a straight anchor, or a reach path that meets one."""
+        if self._straight_anchor(search.standable, place_items, point) is not None:
+            return True
+        return self._descent_meet(point, search, place_items) is not None
 
     def _ring_candidates(self, middle: tuple[int, int]) -> Iterator[tuple[tuple[int, int], float]]:
         """Stands evenly around the edge middle at each standoff, each facing the middle."""

@@ -7,6 +7,7 @@ from dataclasses import replace
 import numpy as np
 
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
+from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import frontiers as frontiers_module
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import (
     MAX_STAND_CELLS, MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker, _Viewpoint,
 )
@@ -546,6 +547,31 @@ class FrontierTrackingTests(unittest.TestCase):
         exhausted = self.tracker._viewpoint(state, middle, cells, POSE, search=blind, failed=far, tick=1)
         self.assertEqual((exhausted.gain, exhausted.remaining), (0.0, 0))
         self.assertGreater(exhausted.unbanned, 0)
+
+    def test_stand_budget_counts_distinct_actionable_offers_not_finite_distance(self):
+        # runs/fixloop/R2/r25-e11/probe/base-C2s1/dump/offers.jsonl:298 counted 7 positive offers by finite distance.
+        # A positive offer with no straight anchor and no reach path meeting one cannot be issued, an inaccessible
+        # middle is not offered, and a stand sampled twice (primary and ring) is one offer.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, (frontier,) = self.tracker.detect(state, maybe, POSE, search, tick=1)
+        cells = np.argwhere(search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution))
+        middle = GRID.cell(*state.views[frontier.frontier_id][:2])
+        far = tuple((50.0 + k, 50.0, math.nan) for k in range(MAX_STAND_CELLS))
+        distance = search.distance.copy()
+        distance[middle] = np.inf
+        closed = FrontierSearch(search.standable, search.unknown, distance)
+        offers = {(point, float(f)) for point, f in (
+            *self.tracker._viewpoint_candidates(middle, cells, POSE, search.unknown),
+            *self.tracker._ring_candidates(middle)) if np.isfinite(distance[point])}
+        anchored = self.tracker._viewpoint(state, middle, cells, POSE, search=closed, failed=far, tick=1)
+        self.assertEqual(anchored.unbanned, len(offers))
+        self.assertGreater(anchored.remaining, 0)
+        stranded = self.tracker._viewpoint(state, middle, cells, POSE, search=closed, standable_places=[],
+                                           failed=far, tick=1)
+        self.assertEqual((stranded.gain, stranded.remaining, stranded.unbanned), (0.0, 0, len(offers)))
+        frontier_view = replace(stranded, remaining=0)
+        self.assertEqual(frontiers_module._exhausted_kind(frontier_view), "viewpoints_exhausted")
+        self.assertEqual(frontiers_module._exhausted_kind(anchored), "attempt_horizon")
 
 
 class ViewTraceCacheTests(unittest.TestCase):

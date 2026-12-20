@@ -502,7 +502,7 @@ class FrontierTracker:
         cells = rays[flat]
         width = state.observed.shape[1]
         distance = np.hypot(cells // width - point[0], cells % width - point[1]) * self.grid.resolution
-        for cell, metres in zip(cells.tolist(), distance.tolist()):
+        for cell, metres in zip(cells.tolist(), distance.tolist(), strict=True):
             if metres < state.missed.get(cell, math.inf):
                 state.missed[cell] = metres
         self._missed_key = None

@@ -273,13 +273,16 @@ class _DiagonalSteps:
 
 def visible_floor_trace(
     grid: FloorGrid, occluders: np.ndarray, view: GridView, *, x: float, z: float, heading: float,
-    crossing: bool = False,
+    crossing: bool = False, per_ray: bool = False,
 ) -> tuple[np.ndarray, ...]:
     """Return unique flat indices of visible floor cells, near-blind cells, and hit occluders.
 
     With ``crossing`` a ray also stops where the segment between two samples enters an occluder the samples
     skip diagonally. The floor kept is still the samples before that stop. A fourth array then lists the
     skipped cells the ray passed through before stopping, so a cache can see an occluder added there.
+    With ``per_ray`` (and ``crossing``) two more arrays follow: each ray's seen sample cells in range order
+    (flat index, -1 once the ray has stopped or left the grid) and, as a one-element array, the first sample
+    index at or beyond the near limit. The first array is exactly the far part of the second's seen cells.
     """
     samples = np.arange(0.0, view.far + 1e-9, grid.resolution * view.range_step_cells)
     headings = heading - view.bearings()
@@ -300,8 +303,14 @@ def visible_floor_trace(
     if not crossing:
         return rays, blind_cells, hits
     if steps is None:
-        return rays, blind_cells, hits, np.empty(0, dtype=np.intp)
-    return (rays, blind_cells, *steps.after(first, hits, ncols))
+        traced: tuple[np.ndarray, ...] = (rays, blind_cells, hits, np.empty(0, dtype=np.intp))
+    else:
+        traced = (rays, blind_cells, *steps.after(first, hits, ncols))
+    if not per_ray:
+        return traced
+    ray_cells = np.where(seen, i * ncols + j, -1).astype(np.intp)
+    far_from = np.array([int(np.argmax(far[0])) if far.any() else samples.size], dtype=np.intp)
+    return (*traced, ray_cells, far_from)
 
 
 def visible_floor_indices(

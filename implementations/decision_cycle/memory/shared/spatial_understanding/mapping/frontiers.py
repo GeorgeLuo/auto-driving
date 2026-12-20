@@ -129,8 +129,9 @@ class FrontierTracker:
             if not founding and tracked is None:
                 continue
             failed = () if tracked is None else state.failed_views.get(tracked, ())
+            lip = self._lip_indices(cells, maybe)
             viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
-                                        failed=failed, tick=tick)
+                                        failed=failed, tick=tick, opening=self._opening(state, lip))
             if not founding and (viewpoint.gain <= 0 or not _viewable(search.distance, cell, viewpoint)):
                 # A shrunken frontier keeps its identity only while it can still be seen into and reached.
                 if tracked is not None:
@@ -147,7 +148,7 @@ class FrontierTracker:
                 state, pose, frontier_id, viewpoint, cell=cell, distance=search.distance, tick=tick,
             )
             frontiers.append(frontier)
-            lips[frontier_id] = self._lip_indices(cells, maybe)
+            lips[frontier_id] = lip
             statuses[frontier_id] = frontier.status
             unbanned[frontier_id] = viewpoint.unbanned
             previous_status = state.frontier_status.get(frontier_id)
@@ -267,39 +268,41 @@ class FrontierTracker:
     def _viewpoint(
         self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, *, search: FrontierSearch,
         standable_places: list[tuple[str, MapPose]] | None = None,
-        failed: tuple[tuple[float, float, float], ...] = (), tick: int = 0,
+        failed: tuple[tuple[float, float, float], ...] = (), tick: int = 0, opening: np.ndarray | None = None,
     ) -> _Viewpoint:
         """Choose a view of the edge that pays for its approach with new information.
 
         A view an approach already failed from is not offered again. Standing on the edge itself is the view of last
         resort, worth what it would see; when no view is left, the frontier gains nothing and is not open.
         Approach failures ban the whole stand cell. Once those stands fill the candidate budget, nothing further
-        is offered, including a stand the edge has drifted onto.
+        is offered, including a stand the edge has drifted onto. With ``opening`` (this edge's lip, flat) every
+        candidate gains only what it would see through this edge; see ``_view_gain``.
         """
         facing = self._facing(search.unknown, middle, pose)
         if not legacy_retirement(tick) and self._approach_stands(failed) >= MAX_STAND_CELLS:
             return _Viewpoint(middle, state.current, facing, 0.0, 0)
         banned = self._same_view(middle, facing, failed)
         best = _Viewpoint(middle, state.current, facing,
-                          0.0 if banned else self._view_gain(state, search.unknown, middle, facing))
+                          0.0 if banned else self._view_gain(state, search.unknown, middle, facing, opening=opening))
         unbanned = 0 if banned or not np.isfinite(search.distance[middle]) else 1
         place_items = list(state.places.items()) if standable_places is None else standable_places
         candidates = self._viewpoint_candidates(middle, cells, pose, search.unknown)
         best, unbanned = self._best_view(state, candidates, pose=pose, search=search, place_items=place_items,
-                                         failed=failed, best=best, unbanned=unbanned)
+                                         failed=failed, best=best, unbanned=unbanned, opening=opening)
         if unbanned == 0 or best.gain <= 0:
             # Every sampled stand is banned, off the reachable set, or sees nothing new from where it is. That does
             # not show the edge cannot be seen: stands around the middle at the same standoffs, facing it, are
             # offered before the edge retires. A reachable stand that gains nothing is available, not useful.
             ring = self._ring_candidates(middle)
             best, unbanned = self._best_view(state, ring, pose=pose, search=search, place_items=place_items,
-                                             failed=failed, best=best, unbanned=unbanned)
+                                             failed=failed, best=best, unbanned=unbanned, opening=opening)
         return replace(best, unbanned=unbanned)
 
     def _best_view(
         self, state: MapState, candidates: Iterator[tuple[tuple[int, int], float]], *, pose: MapPose,
         search: FrontierSearch, place_items: list[tuple[str, MapPose]],
         failed: tuple[tuple[float, float, float], ...], best: _Viewpoint, unbanned: int,
+        opening: np.ndarray | None = None,
     ) -> tuple[_Viewpoint, int]:
         """The best-scoring anchored view among ``candidates`` that beats ``best``, and the unbanned count so far."""
         best_score = -1.0
@@ -311,7 +314,7 @@ class FrontierTracker:
                 unbanned += 1
             if not reachable or same:
                 continue
-            gain = self._view_gain(state, search.unknown, point, facing)
+            gain = self._view_gain(state, search.unknown, point, facing, opening=opening)
             if gain <= 0 < best.gain:
                 # A view that gains nothing never displaces a positive one: best_score starts below zero, so
                 # without this a zero-gain stand would replace the positive edge middle and retire the frontier.
@@ -400,14 +403,29 @@ class FrontierTracker:
                 for facing in (toward, wrap(toward - swing), wrap(toward + swing)):
                     yield point, facing
 
-    def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float) -> float:
+    def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float, *,
+                   opening: np.ndarray | None = None) -> float:
         """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles and wall faces.
 
         A ray also stops at an occluder it would cross between two samples. After tracing, a cell the fused scans
         already imaged as floor at its centre (``MapState.gain_seen``) is not counted; it never stops a ray.
+
+        With ``opening`` (a flat mask of the edge's lip) a view gains for this edge only the cells seen along a ray
+        that has entered the lip at or before them. Unseen cells a stand sees past some other edge, or through a
+        gap beside this one, belong to that edge's views. Without it every counted cell in view gains.
         """
         entry = self._trace(state, point, facing, store=True)
-        return NATS_PER_CELL * int(_counted(state, unknown, entry[0]).sum())
+        if opening is None:
+            return NATS_PER_CELL * int(_counted(state, unknown, entry[0]).sum())
+        return NATS_PER_CELL * int(_counted(state, unknown, _through(entry, opening)).sum())
+
+    def _opening(self, state: MapState, lip: tuple[int, ...]) -> np.ndarray | None:
+        """The lip as a flat mask for ``_view_gain``; None (every cell in view gains) for an empty lip."""
+        if not lip:
+            return None
+        mask = np.zeros(state.observed.size, bool)
+        mask[np.asarray(lip, dtype=np.intp)] = True
+        return mask
 
     def _trace(self, state: MapState, point: tuple[int, int], facing: float, *, store: bool,
                x: float | None = None, z: float | None = None) -> tuple[np.ndarray, ...]:
@@ -422,9 +440,9 @@ class FrontierTracker:
         centred = (px, pz) == centre
         key = point, float(facing)
         entry = state.view_rays.get(key) if centred else None
-        if entry is None:
+        if entry is None or len(entry) < 6:
             entry = g.visible_floor_trace(self.grid, state.occluders(), self.gain_view, x=px, z=pz,
-                                          heading=facing, crossing=True)
+                                          heading=facing, crossing=True, per_ray=True)
             if store and centred:
                 if len(state.view_rays) >= VIEW_CACHE_SIZE:
                     del state.view_rays[next(iter(state.view_rays))]
@@ -581,6 +599,15 @@ def _counted(state: MapState, unknown: np.ndarray, rays: np.ndarray) -> np.ndarr
     if state.gain_seen is not None:
         counted = counted & ~state.gain_seen.ravel()[rays]
     return counted
+
+
+def _through(entry: tuple[np.ndarray, ...], opening: np.ndarray) -> np.ndarray:
+    """The traced far cells some ray reaches after entering ``opening`` (that cell included), unique and flat."""
+    ray_cells, far_from = entry[4], int(entry[5][0])
+    valid = ray_cells >= 0
+    entered = np.logical_or.accumulate(valid & opening[np.where(valid, ray_cells, 0)], axis=1) & valid
+    entered[:, :far_from] = False
+    return np.unique(ray_cells[entered])
 
 
 def _viewable(distance: np.ndarray, cell: tuple[int, int], view: _Viewpoint) -> bool:

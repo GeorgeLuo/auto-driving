@@ -191,7 +191,7 @@ class MappingTests(unittest.TestCase):
         history, _ = self.pipeline.update_rays(MapHistory(), self.origin, inputs, rays, graph_only=True)
         cache = history.view_cache[2]
         self.assertTrue(cache)
-        self.assertTrue(all(len(entry) == 4 for entry in cache.values()))
+        self.assertTrue(all(len(entry) == 6 for entry in cache.values()))
         key, entry, cell = next(
             (key, entry, int(cell)) for key, entry in cache.items()
             for cell in np.setdiff1d(entry[3], np.union1d(entry[0], entry[1]))

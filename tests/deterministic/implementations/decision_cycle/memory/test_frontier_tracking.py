@@ -76,6 +76,55 @@ class FrontierTrackingTests(unittest.TestCase):
                 self.assertEqual(frontier.status, expected)
                 self.assertEqual(frontier.expected_gain > 0, expected == "open")
 
+    def test_a_view_gains_for_an_edge_only_what_it_sees_through_that_edge(self):
+        # V3+0 frontier-14 (102 targeted decisions d1817-2142), P3+1 frontier-61 and X+1 frontier-8/55 stayed open on
+        # unseen cells no ray through their own lip reached (runs/fixloop/R2/r22-e10/probe/open-*/summary.txt). Here
+        # an observed face covers the edge's lip while the unseen floor beside it stays in view. Every ray through
+        # the lip stops at the face, so the edge gains nothing and is not open; a gap in the face over the lip leaves
+        # rays through it, so the edge stays open. Without the lip restriction the covered edge stays open.
+        width = MIN_FRONTIER_CELLS
+        cut = GRID.cell(0.5, 0)[0]
+        centre = GRID.cell(0, 0)[1]
+        columns = np.arange(GRID.shape[1])
+        covered = (columns >= centre - 2) & (columns < centre + width + 2)
+        gap = (columns >= centre + 2) & (columns < centre + 4)
+        for name, face_columns, expected in (("lip covered", covered, "unresolved"),
+                                             ("gap over the lip", covered & ~gap, "open")):
+            with self.subTest(name):
+                state, maybe, search = _search(width)
+                face = np.zeros(GRID.shape, bool)
+                face[cut, face_columns] = True
+                state = replace(state, gain_occluders=(state.observed == g.OCCUPIED) | face)
+                after, (frontier,) = self.tracker.detect(state, maybe, POSE, search)
+                self.assertEqual(frontier.status, expected)
+                self.assertEqual(frontier.expected_gain > 0, expected == "open")
+                x, z, facing = after.views[frontier.frontier_id]
+                stand = GRID.cell(x, z)
+                unrestricted = self.tracker._view_gain(after, search.unknown, stand, facing)
+                self.assertGreater(unrestricted, 0)  # the unseen floor beside the lip is in view either way
+
+    def test_lip_restricted_gain_counts_only_cells_on_rays_that_entered_the_lip(self):
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        stand = GRID.cell(0.0, 0.0)
+        tracker = self.tracker
+        entry = tracker._trace(state, stand, 0.0, store=True)
+        self.assertEqual(len(entry), 6)
+        ray_cells, far_from = entry[4], int(entry[5][0])
+        self.assertTrue(np.array_equal(np.unique(ray_cells[:, far_from:][ray_cells[:, far_from:] >= 0]),
+                                       np.unique(entry[0])))
+        lip = np.flatnonzero(maybe.ravel())
+        opening = tracker._opening(state, tuple(int(v) for v in lip))
+        assert opening is not None
+        through = tracker._view_gain(state, search.unknown, stand, 0.0, opening=opening)
+        whole = tracker._view_gain(state, search.unknown, stand, 0.0)
+        self.assertGreater(through, 0)
+        self.assertLess(through, whole)
+        # A lip the view never reaches (behind the stand) earns it nothing; an empty lip leaves the gain unrestricted.
+        behind = np.zeros(GRID.shape, bool)
+        behind[GRID.cell(-1.0, 0.0)] = True
+        self.assertEqual(tracker._view_gain(state, search.unknown, stand, 0.0, opening=behind.ravel()), 0.0)
+        self.assertIsNone(tracker._opening(state, ()))
+
     def test_identity_through_open_masked_reopened_unreachable_and_observed_closed(self):
         # CONSULT 20261214-203855 item 9: one identity through open, wall-face closure, reopening, unreachable and
         # observed closure. Only an observed lip earns observed_closed; the gain mask never does.
@@ -203,8 +252,8 @@ class FrontierTrackingTests(unittest.TestCase):
         middle_gain = {}
         original = tracker._view_gain
 
-        def gain(state, unknown, point, facing):
-            value = original(state, unknown, point, facing)
+        def gain(state, unknown, point, facing, **opening):
+            value = original(state, unknown, point, facing, **opening)
             if not middle_gain:
                 middle_gain["cell"] = point  # the first call values the edge middle
                 return value
@@ -345,7 +394,7 @@ class FrontierTrackingTests(unittest.TestCase):
         sampled = {point for point, _ in self.tracker._viewpoint_candidates(middle, cells, POSE, search.unknown)}
         ring = {point for point, _ in self.tracker._ring_candidates(middle)} - sampled - {middle}
         self.assertTrue(any(np.isfinite(search.distance[point]) for point in sampled))
-        self.tracker._view_gain = lambda _state, _unknown, point, _facing: 10.0 if point in ring else 0.0
+        self.tracker._view_gain = lambda _state, _unknown, point, _facing, **_opening: 10.0 if point in ring else 0.0
         self.tracker._straight_anchor = lambda *_args: "place-0"
         view = self.tracker._viewpoint(state, middle, cells, POSE, search=search)
         self.assertGreater(view.gain, 0)
@@ -466,7 +515,7 @@ class ViewRankingTests(unittest.TestCase):
             distance[cell] = 1.0  # equally far by path, all beyond one turn radius
         search = FrontierSearch(np.ones(GRID.shape, bool), np.zeros(GRID.shape, bool), distance)
         # Equal gain and anchoring isolate the turn term. The robot faces +x (heading 0).
-        tracker._view_gain = lambda *_args: 10.0
+        tracker._view_gain = lambda *_args, **_opening: 10.0
         tracker._straight_anchor = lambda *_args: "place-0"
         best, _ = tracker._best_view(state, iter(candidates), pose=POSE, search=search, place_items=[("place-0", POSE)],
                                      failed=(), best=_Viewpoint(GRID.cell(0, 0), "", 0.0, 0.0), unbanned=0)

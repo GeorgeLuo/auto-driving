@@ -324,6 +324,21 @@ class FrontierTrackingTests(unittest.TestCase):
         stand = GRID.cell(*_state.views[frontier.frontier_id][:2])
         self.assertTrue(np.isfinite(blocked.distance[stand]))
 
+    def test_edge_whose_reachable_sampled_stands_all_gain_nothing_offers_a_stand_around_it_before_retiring(self):
+        # S2+1 (runs/fixloop/R2/r19-e8/probe/view-S2s1): three reachable, unbanned sampled stands gained nothing, so the
+        # ring was never offered and the edge retired with 1276 unseen cells while ring stands would have gained.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        cells = np.argwhere(search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution))
+        middle = tuple(int(v) for v in cells[len(cells) // 2])
+        sampled = {point for point, _ in self.tracker._viewpoint_candidates(middle, cells, POSE, search.unknown)}
+        ring = {point for point, _ in self.tracker._ring_candidates(middle)} - sampled - {middle}
+        self.assertTrue(any(np.isfinite(search.distance[point]) for point in sampled))
+        self.tracker._view_gain = lambda _state, _unknown, point, _facing: 10.0 if point in ring else 0.0
+        self.tracker._straight_anchor = lambda *_args: "place-0"
+        view = self.tracker._viewpoint(state, middle, cells, POSE, search=search)
+        self.assertGreater(view.gain, 0)
+        self.assertIn(view.cell, ring)
+
     def test_edge_with_every_sampled_stand_banned_or_unreachable_offers_a_stand_around_it_before_retiring(self):
         # Behind the edge (where the standoffs fall) the floor is not standable; only a two-cell strip along the
         # edge and the floor to either side are. Once the edge middle is banned, no sampled stand is reachable and

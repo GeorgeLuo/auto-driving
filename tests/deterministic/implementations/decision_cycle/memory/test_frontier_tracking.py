@@ -324,6 +324,29 @@ class FrontierTrackingTests(unittest.TestCase):
         stand = GRID.cell(*_state.views[frontier.frontier_id][:2])
         self.assertTrue(np.isfinite(blocked.distance[stand]))
 
+    def test_cells_a_reached_view_did_not_image_are_not_credited_again_from_as_far_or_farther(self):
+        # P3+1 (runs/fixloop/R2/r20-e9/probe/fate-P3s1): frontier-61 kept offering views that credited the same unseen
+        # cells after each arrival; 1403 of 1559 credited cells were never imaged and the edge was pursued for 748
+        # decisions. Arrival at a view that leaves the edge open records what that view credited.
+        state, _, search = _search(MIN_FRONTIER_CELLS)
+        stand, closer = GRID.cell(0.0, 0.0), GRID.cell(0.3, 0.0)
+        gain = self.tracker._view_gain
+        before = gain(state, search.unknown, stand, 0.0), gain(state, search.unknown, stand, 0.1)
+        self.assertGreater(before[0], 0)
+        state.views["frontier-1"] = (*GRID.centre(*stand), 0.0)
+        self.tracker._strike(state, "frontier-1", stand=False)
+        self.assertEqual(gain(state, search.unknown, stand, 0.0), 0)  # the reached view itself
+        self.assertLess(gain(state, search.unknown, stand, 0.1), before[1])  # a turned view keeps only its new cells
+        self.assertGreater(gain(state, search.unknown, closer, 0.0), 0)  # a closer stand may still see them
+
+    def test_an_approach_that_never_arrived_records_no_missed_cells(self):
+        state, _, search = _search(MIN_FRONTIER_CELLS)
+        stand = GRID.cell(0.0, 0.0)
+        state.views["frontier-1"] = (*GRID.centre(*stand), 0.0)
+        self.tracker._strike(state, "frontier-1", stand=True)
+        self.assertEqual(state.missed, {})
+        self.assertGreater(self.tracker._view_gain(state, search.unknown, stand, 0.1), 0)
+
     def test_edge_whose_reachable_sampled_stands_all_gain_nothing_offers_a_stand_around_it_before_retiring(self):
         # S2+1 (runs/fixloop/R2/r19-e8/probe/view-S2s1): three reachable, unbanned sampled stands gained nothing, so the
         # ring was never offered and the edge retired with 1276 unseen cells while ring stands would have gained.

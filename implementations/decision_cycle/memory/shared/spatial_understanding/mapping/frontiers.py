@@ -131,11 +131,12 @@ class FrontierTracker:
             failed = () if tracked is None else state.failed_views.get(tracked, ())
             viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
                                         failed=failed, tick=tick)
-            reachable = _viewable(search.distance, cell, viewpoint)
-            if not founding and (viewpoint.gain <= 0 or not reachable):
+            if not founding and (viewpoint.gain <= 0 or not _viewable(search.distance, cell, viewpoint)):
                 # A shrunken frontier keeps its identity only while it can still be seen into and reached.
                 if tracked is not None:
-                    drop_reason[tracked] = "unreachable" if not reachable else "viewpoints_exhausted"
+                    drop_reason[tracked] = (
+                        "viewpoints_exhausted" if _viewable(search.distance, cell, viewpoint) else "unreachable"
+                    )
                     drop_unbanned[tracked] = viewpoint.unbanned
                 continue
             state, frontier_id = self._identity(state, unmatched, wx, wz)

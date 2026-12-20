@@ -22,7 +22,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     wrap,
 )
 
-MIN_FRONTIER_CELLS = 6  # cells to found or keep a frontier
+MIN_FRONTIER_CELLS = 6  # cells to found a frontier; a tracked edge below this keeps its identity while a view gains
 FRONTIER_MATCH = 0.18  # action-seconds
 FACING_RADIUS = 0.225  # action-seconds
 UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
@@ -109,7 +109,6 @@ class FrontierTracker:
         frontiers = []
         previous = list(state.frontiers)
         unmatched = list(state.frontiers)
-        minimum = MIN_FRONTIER_CELLS if search.traversed_centres is None else 1
         standable_places = [
             (name, place) for name, place in state.places.items()
             if search.standable[self.grid.cell(place.x, place.z)]
@@ -120,11 +119,18 @@ class FrontierTracker:
         statuses: dict[str, str] = {}
         unbanned: dict[str, int] = {}
         closures: list[FrontierClosure] = []
-        for cells in g.clusters(edge, min_cells=minimum):
+        # Every edge cluster is visited, not only founding-sized ones: a tracked edge that shrinks below
+        # MIN_FRONTIER_CELLS must reach the shrunken-frontier test below, which keeps its identity while a reachable,
+        # unbanned view still gains (T1b). Founding clusters go first so a fragment never takes the identity of the
+        # edge it was split from.
+        clusters = [
+            (cells, len(cells) >= MIN_FRONTIER_CELLS or (
+                search.traversed_centres is not None and bool(search.traversed_centres[tuple(cells.T)].any())))
+            for cells in g.clusters(edge, min_cells=1)
+        ]
+        for cells, founding in sorted(clusters, key=lambda item: not item[1]):
             cell = _edge_middle(cells, search.distance)
             wx, wz = self.grid.centre(*cell)
-            founding = len(cells) >= MIN_FRONTIER_CELLS or (
-                search.traversed_centres is not None and search.traversed_centres[tuple(cells.T)].any())
             tracked = self._match(unmatched, wx, wz)
             if not founding and tracked is None:
                 continue

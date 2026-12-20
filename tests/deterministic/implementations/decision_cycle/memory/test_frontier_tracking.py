@@ -39,15 +39,42 @@ class FrontierTrackingTests(unittest.TestCase):
     def setUp(self):
         self.tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)
 
-    def test_frontier_ends_below_the_founding_size(self):
-        # Keeping shrunken frontiers kept wall slivers alive: with it, every room was at least 80% seen in 30 of 48
-        # runs; without it, in 36 (runtime/consult/node2-gate-n2-keep6.txt).
+    def test_shrunken_edge_keeps_its_identity_while_a_view_gains_and_retires_when_none_does(self):
+        # T1b: an edge that drops below the founding size is still a reachable frontier while a view of it gains. It
+        # retires as viewpoints_exhausted once nothing does, never as a lost identity (c2299918 dropped it at once).
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         state, founded = self.tracker.detect(state, maybe, POSE, search)
         self.assertEqual(len(founded), 1)
-        shrunk, maybe, search = _search(1)  # two cells
-        _, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
-        self.assertEqual(kept, ())
+        name = founded[0].frontier_id
+        shrunk, maybe, search = _search(1)  # two cells of unseen floor
+        state, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
+        self.assertEqual([(f.frontier_id, f.status) for f in kept], [(name, "open")])
+        self.assertGreater(kept[0].expected_gain, 0)
+        walled, maybe, search = _search(1, wall=True)
+        _, gone = self.tracker.detect(replace_observed(state, walled), maybe, POSE, search)
+        self.assertEqual(gone, ())
+        self.assertEqual([(c.frontier_id, c.closure_kind) for c in self.tracker.frontier_closures],
+                         [(name, "viewpoints_exhausted")])
+
+    def test_edge_below_the_founding_size_founds_nothing_and_never_takes_a_founding_edges_identity(self):
+        state, maybe, search = _search(1)
+        _, founded = self.tracker.detect(state, maybe, POSE, search)
+        self.assertEqual(founded, ())
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, founded = self.tracker.detect(state, maybe, POSE, search)
+        (name,) = [f.frontier_id for f in founded]
+        # The edge slides four cells while a separate one-column fragment opens nearer its old middle: the founding
+        # edge keeps the identity even though the fragment is scanned first, and the fragment founds nothing.
+        fresh, _, search = _search(MIN_FRONTIER_CELLS)
+        cut, centre = GRID.cell(0.5, 0)[0], GRID.cell(0, 0)[1]
+        maybe = np.zeros(GRID.shape, bool)
+        maybe[cut:cut + 2, centre + 4:centre + 4 + MIN_FRONTIER_CELLS] = True
+        maybe[cut:cut + 2, centre] = True
+        edge = search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution)
+        self.assertEqual([len(cells) for cells in g.clusters(edge, min_cells=1)], [3, 8])
+        fresh.observed[maybe] = g.UNKNOWN
+        _, kept = self.tracker.detect(replace_observed(state, fresh), maybe, POSE, search)
+        self.assertEqual([f.frontier_id for f in kept], [name])
 
     def test_open_frontier_never_promises_nothing(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS, wall=True)

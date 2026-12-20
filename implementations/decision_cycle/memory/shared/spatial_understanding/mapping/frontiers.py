@@ -129,9 +129,9 @@ class FrontierTracker:
             if not founding and tracked is None:
                 continue
             failed = () if tracked is None else state.failed_views.get(tracked, ())
-            lip = self._lip_indices(cells, maybe)
             viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
-                                        failed=failed, tick=tick, opening=self._opening(state, lip))
+                                        failed=failed, tick=tick,
+                                        opening=self._opening(state, self._lip_indices(cells, maybe)))
             if not founding and (viewpoint.gain <= 0 or not _viewable(search.distance, cell, viewpoint)):
                 # A shrunken frontier keeps its identity only while it can still be seen into and reached.
                 if tracked is not None:
@@ -148,7 +148,7 @@ class FrontierTracker:
                 state, pose, frontier_id, viewpoint, cell=cell, distance=search.distance, tick=tick,
             )
             frontiers.append(frontier)
-            lips[frontier_id] = lip
+            lips[frontier_id] = self._lip_indices(cells, maybe)
             statuses[frontier_id] = frontier.status
             unbanned[frontier_id] = viewpoint.unbanned
             previous_status = state.frontier_status.get(frontier_id)

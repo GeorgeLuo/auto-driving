@@ -302,15 +302,16 @@ def visible_floor_trace(
     hits = _stop_hits(occluders, i, j, inside=inside, first=first, sample_count=samples.size)
     if not crossing:
         return rays, blind_cells, hits
-    if steps is None:
-        traced: tuple[np.ndarray, ...] = (rays, blind_cells, hits, np.empty(0, dtype=np.intp))
-    else:
-        traced = (rays, blind_cells, *steps.after(first, hits, ncols))
-    if not per_ray:
-        return traced
-    ray_cells = np.where(seen, i * ncols + j, -1).astype(np.intp)
-    far_from = np.array([int(np.argmax(far[0])) if far.any() else samples.size], dtype=np.intp)
-    return (*traced, ray_cells, far_from)
+    traced = (rays, blind_cells, *(steps.after(first, hits, ncols) if steps is not None
+                                   else (hits, np.empty(0, dtype=np.intp))))
+    return (*traced, *_ray_cells(i, j, seen, far[0], ncols)) if per_ray else traced
+
+
+def _ray_cells(i: np.ndarray, j: np.ndarray, seen: np.ndarray, far: np.ndarray, ncols: int
+               ) -> tuple[np.ndarray, np.ndarray]:
+    """Each ray's seen sample cells in range order (flat, -1 where unseen) and the first far sample index."""
+    return (np.where(seen, i * ncols + j, -1).astype(np.intp),
+            np.array([int(np.argmax(far)) if far.any() else far.size], dtype=np.intp))
 
 
 def visible_floor_indices(

@@ -128,7 +128,12 @@ class FrontierTracker:
                 search.traversed_centres is not None and bool(search.traversed_centres[tuple(cells.T)].any())))
             for cells in g.clusters(edge, min_cells=1)
         ]
-        for cells, founding in sorted(clusters, key=lambda item: not item[1]):
+        # Among fragments, one whose view counts a cell behind its own lip continues a predecessor before one whose
+        # view only reaches a cell the scans already imaged, so the weaker evidence never takes the identity first.
+        evidence = [0 if founding else self._fragment_evidence(state, cells, maybe, pose, search, standable_places, tick)
+                    for cells, founding in clusters]
+        order = sorted(range(len(clusters)), key=lambda k: (not clusters[k][1], evidence[k]))
+        for cells, founding in (clusters[k] for k in order):
             cell = _edge_middle(cells, search.distance)
             wx, wz = self.grid.centre(*cell)
             tracked = self._match(unmatched, wx, wz)
@@ -507,6 +512,30 @@ class FrontierTracker:
         radius = 1.5 * self.grid.resolution if search.support_radius is None else search.support_radius
         near = g.within_radius(cells, radius, self.grid.resolution)
         return tuple(int(index) for index in np.flatnonzero(near & search.unknown & (state.observed == g.UNKNOWN)))
+
+    def _fragment_evidence(
+        self, state: MapState, cells: np.ndarray, maybe: np.ndarray, pose: MapPose, search: FrontierSearch,
+        standable_places: list[tuple[str, MapPose]], tick: int,
+    ) -> int:
+        """0 when the fragment's view counts a witness cell, 1 when its rays only reach one, 2 otherwise.
+
+        The view is the one the identity loop would offer for the nearest tracked predecessor, with its bans. A
+        fragment no predecessor is near ranks last; the loop skips it.
+        """
+        cell = _edge_middle(cells, search.distance)
+        tracked = self._match(list(state.frontiers), *self.grid.centre(*cell))
+        if tracked is None or not np.isfinite(search.distance[cell]):
+            return 2
+        view = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
+                               failed=state.failed_views.get(tracked, ()), tick=tick)
+        witness = self._lip_witness(state, self._lip_indices(cells, maybe), search)
+        if view.gain <= 0 or not witness:
+            return 2
+        rays = self._trace(state, view.cell, view.facing, store=True)[0]
+        behind = np.asarray(witness, dtype=np.intp)
+        if np.isin(rays[_counted(state, search.unknown, rays)], behind).any():
+            return 0
+        return 1 if np.isin(rays, behind).any() else 2
 
     def _sees_opening(self, state: MapState, view: _Viewpoint, cells: np.ndarray, maybe: np.ndarray,
                       search: FrontierSearch) -> bool:

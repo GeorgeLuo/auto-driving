@@ -93,6 +93,27 @@ class FrontierTrackingTests(unittest.TestCase):
         self.assertEqual([(f.frontier_id, f.status) for f in kept], [(name, "open")])
         self.assertGreater(kept[0].expected_gain, 0)  # gain comes from unseen floor beyond the imaged patch
 
+    def test_fragment_whose_view_counts_its_witness_continues_before_one_that_only_reaches_imaged_floor(self):
+        # V1+1 d52 under r12: frontier-14 went to a nearer fragment whose one witness cell was already imaged while a
+        # second fragment, whose view counted its witness, was left without an identity.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, founded = self.tracker.detect(state, maybe, POSE, search)
+        name = founded[0].frontier_id
+        fresh, _, search = _search(MIN_FRONTIER_CELLS)
+        cut, centre = GRID.cell(0.5, 0)[0], GRID.cell(0, 0)[1]
+        maybe = np.zeros(GRID.shape, bool)
+        maybe[cut:cut + 2, centre + 2] = True  # nearer fragment, at the old middle
+        maybe[cut:cut + 2, centre + 6] = True  # farther fragment, still within the match radius
+        imaged = np.zeros(GRID.shape, bool)
+        imaged[cut - 2:cut + 4, centre:centre + 4] = True  # everything behind the nearer lip was imaged at its centre
+        fresh = replace(fresh, gain_seen=imaged & (fresh.observed == g.UNKNOWN))
+        edge = search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution)
+        self.assertEqual(len(g.clusters(edge, min_cells=1)), 2)
+        state, kept = self.tracker.detect(replace_observed(state, fresh), maybe, POSE, search)
+        self.assertEqual([f.frontier_id for f in kept], [name])
+        ((_, _, wz),) = state.frontiers
+        self.assertGreater(wz, GRID.centre(cut, centre + 4)[1])  # the identity sits on the farther fragment
+
     def test_edge_below_the_founding_size_founds_nothing_and_never_takes_a_founding_edges_identity(self):
         state, maybe, search = _search(1)
         _, founded = self.tracker.detect(state, maybe, POSE, search)

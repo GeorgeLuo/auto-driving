@@ -78,6 +78,21 @@ class FrontierTrackingTests(unittest.TestCase):
         self.assertEqual([(c.frontier_id, c.closure_kind) for c in self.tracker.frontier_closures],
                          [(name, "identity_lost")])
 
+    def test_shrunken_edge_whose_witness_is_already_imaged_floor_is_kept_while_its_view_reaches_it(self):
+        # V2+2 d164, S3+0 d123, P3+0 d137 under r11: a one-cell witness imaged at its centre (gain_seen) adds no gain and
+        # never stops a ray, so no view could "count" it and the identity was dropped. Reaching it is enough.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, founded = self.tracker.detect(state, maybe, POSE, search)
+        name = founded[0].frontier_id
+        shrunk, maybe, search = _search(1)
+        cut, centre = GRID.cell(0.5, 0)[0], GRID.cell(0, 0)[1]
+        imaged = np.zeros(GRID.shape, bool)
+        imaged[cut - 2:cut + 5, centre - 3:centre + 5] = shrunk.observed[cut - 2:cut + 5, centre - 3:centre + 5] == g.UNKNOWN
+        shrunk = replace(shrunk, gain_seen=imaged)
+        _, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
+        self.assertEqual([(f.frontier_id, f.status) for f in kept], [(name, "open")])
+        self.assertGreater(kept[0].expected_gain, 0)  # gain comes from unseen floor beyond the imaged patch
+
     def test_edge_below_the_founding_size_founds_nothing_and_never_takes_a_founding_edges_identity(self):
         state, maybe, search = _search(1)
         _, founded = self.tracker.detect(state, maybe, POSE, search)

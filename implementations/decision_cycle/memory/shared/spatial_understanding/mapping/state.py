@@ -78,9 +78,6 @@ class MapHistory:
     frontier_status: dict[str, str] = field(default_factory=dict)
     frontier_unbanned: dict[str, int] = field(default_factory=dict)
     last_frontier_closures: tuple[FrontierClosure, ...] = ()
-    # Unknown cells (flat indices) a view credited when the robot stood there and the edge stayed open, with the
-    # stand's distance to each in metres: from as far or farther that view's sensor did not image them.
-    missed: dict[int, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, eq=False)
@@ -113,5 +110,5 @@ class MapState(MapHistory):
             handled_episodes=self.handled_episodes.copy(), view_rays=self.view_rays.copy(),
             frontier_lips=self.frontier_lips.copy(), frontier_witness=self.frontier_witness.copy(),
             frontier_status=self.frontier_status.copy(),
-            frontier_unbanned=self.frontier_unbanned.copy(), missed=self.missed.copy(),
+            frontier_unbanned=self.frontier_unbanned.copy(),
         )

@@ -94,8 +94,6 @@ class FrontierTracker:
         self.facing_radius = FACING_RADIUS * full_speed if facing_radius is None else facing_radius
         self.gain_view = replace(view, far=min(view.far, GAIN_RANGE * full_speed))
         self.frontier_closures: tuple[FrontierClosure, ...] = ()
-        self._missed_key: tuple[int, int] | None = None
-        self._missed_range = np.zeros(0)
 
     def detect(
         self, state: MapState, maybe: np.ndarray, pose: MapPose, search: FrontierSearch, *, tick: int = 0,
@@ -409,22 +407,7 @@ class FrontierTracker:
         already imaged as floor at its centre (``MapState.gain_seen``) is not counted; it never stops a ray.
         """
         entry = self._trace(state, point, facing, store=True)
-        counted = _counted(state, unknown, entry[0])
-        if state.missed:
-            counted &= ~self._missed_from(state, point, entry[0])
-        return NATS_PER_CELL * int(counted.sum())
-
-    def _missed_from(self, state: MapState, point: tuple[int, int], rays: np.ndarray) -> np.ndarray:
-        """Which traced cells a reached view already failed to image from as far as ``point`` or farther."""
-        key = id(state.missed), len(state.missed)
-        if self._missed_key != key:
-            self._missed_range = np.full(state.observed.size, np.inf)
-            cells = np.fromiter(state.missed.keys(), np.intp, len(state.missed))
-            self._missed_range[cells] = np.fromiter(state.missed.values(), float, len(state.missed))
-            self._missed_key = key
-        width = state.observed.shape[1]
-        distance = np.hypot(rays // width - point[0], rays % width - point[1]) * self.grid.resolution
-        return distance >= self._missed_range[rays]
+        return NATS_PER_CELL * int(_counted(state, unknown, entry[0]).sum())
 
     def _trace(self, state: MapState, point: tuple[int, int], facing: float, *, store: bool,
                x: float | None = None, z: float | None = None) -> tuple[np.ndarray, ...]:
@@ -484,28 +467,6 @@ class FrontierTracker:
         x, z, facing = state.views[frontier_id]
         banned_facing = math.nan if stand and not legacy_retirement(tick) else facing
         state.failed_views[frontier_id] = (*state.failed_views.get(frontier_id, ()), (x, z, banned_facing))
-        if not stand:
-            self._record_missed(state, x, z, facing)
-
-    def _record_missed(self, state: MapState, x: float, z: float, facing: float) -> None:
-        """Keep the cells a reached view credited that are still unseen, with the stand's distance to each.
-
-        The robot stood at the view, facing it, and the edge stayed open: its sensor did not image those cells from
-        there. They are not credited again to a view as far from them or farther, whatever its edge; a closer stand
-        may still see them. Only arrival records this: an approach that never arrived looked from nowhere.
-        """
-        point = self.grid.cell(x, z)
-        rays = np.asarray(self._trace(state, point, facing, store=False)[0])
-        flat = state.observed.ravel()[rays] == g.UNKNOWN
-        if state.gain_seen is not None:
-            flat &= ~state.gain_seen.ravel()[rays]
-        cells = rays[flat]
-        width = state.observed.shape[1]
-        distance = np.hypot(cells // width - point[0], cells % width - point[1]) * self.grid.resolution
-        for cell, metres in zip(cells.tolist(), distance.tolist(), strict=True):
-            if metres < state.missed.get(cell, math.inf):
-                state.missed[cell] = metres
-        self._missed_key = None
 
     def count_failed_approaches(self, state: MapState, inputs: UnderstandingInputs) -> MapState:
         """Count each mission abandonment and recovery escalation once against its frontier."""

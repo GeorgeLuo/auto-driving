@@ -324,28 +324,17 @@ class FrontierTrackingTests(unittest.TestCase):
         stand = GRID.cell(*_state.views[frontier.frontier_id][:2])
         self.assertTrue(np.isfinite(blocked.distance[stand]))
 
-    def test_cells_a_reached_view_did_not_image_are_not_credited_again_from_as_far_or_farther(self):
-        # P3+1 (runs/fixloop/R2/r20-e9/probe/fate-P3s1): frontier-61 kept offering views that credited the same unseen
-        # cells after each arrival; 1403 of 1559 credited cells were never imaged and the edge was pursued for 748
-        # decisions. Arrival at a view that leaves the edge open records what that view credited.
+    def test_an_arrival_strike_bans_its_facing_without_lowering_any_other_view(self):
+        # d84ae2e9 cut every view's credit by range after an arrival; recorded cells were later imaged from as far or
+        # farther (runs/fixloop/R2/r21-e9/probe/fov-summary.txt) and P2+0 d45 lost 478.27 -> 390.94 on frontier-14.
         state, _, search = _search(MIN_FRONTIER_CELLS)
-        stand, closer = GRID.cell(0.0, 0.0), GRID.cell(0.3, 0.0)
+        stand, other = GRID.cell(0.0, 0.0), GRID.cell(0.0, 0.1)
         gain = self.tracker._view_gain
-        before = gain(state, search.unknown, stand, 0.0), gain(state, search.unknown, stand, 0.1)
-        self.assertGreater(before[0], 0)
+        before = gain(state, search.unknown, stand, 0.1), gain(state, search.unknown, other, 0.0)
         state.views["frontier-1"] = (*GRID.centre(*stand), 0.0)
         self.tracker._strike(state, "frontier-1", stand=False)
-        self.assertEqual(gain(state, search.unknown, stand, 0.0), 0)  # the reached view itself
-        self.assertLess(gain(state, search.unknown, stand, 0.1), before[1])  # a turned view keeps only its new cells
-        self.assertGreater(gain(state, search.unknown, closer, 0.0), 0)  # a closer stand may still see them
-
-    def test_an_approach_that_never_arrived_records_no_missed_cells(self):
-        state, _, search = _search(MIN_FRONTIER_CELLS)
-        stand = GRID.cell(0.0, 0.0)
-        state.views["frontier-1"] = (*GRID.centre(*stand), 0.0)
-        self.tracker._strike(state, "frontier-1", stand=True)
-        self.assertEqual(state.missed, {})
-        self.assertGreater(self.tracker._view_gain(state, search.unknown, stand, 0.1), 0)
+        self.assertTrue(self.tracker._same_view(stand, 0.0, state.failed_views["frontier-1"]))
+        self.assertEqual((gain(state, search.unknown, stand, 0.1), gain(state, search.unknown, other, 0.0)), before)
 
     def test_edge_whose_reachable_sampled_stands_all_gain_nothing_offers_a_stand_around_it_before_retiring(self):
         # S2+1 (runs/fixloop/R2/r19-e8/probe/view-S2s1): three reachable, unbanned sampled stands gained nothing, so the

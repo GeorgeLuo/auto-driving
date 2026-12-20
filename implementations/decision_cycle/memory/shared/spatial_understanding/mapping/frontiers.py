@@ -128,12 +128,8 @@ class FrontierTracker:
                 search.traversed_centres is not None and bool(search.traversed_centres[tuple(cells.T)].any())))
             for cells in g.clusters(edge, min_cells=1)
         ]
-        # Among fragments, one whose view counts a cell behind its own lip continues a predecessor before one whose
-        # view only reaches a cell the scans already imaged, so the weaker evidence never takes the identity first.
-        evidence = [0 if founding else self._fragment_evidence(state, cells, maybe, pose, search, standable_places, tick)
-                    for cells, founding in clusters]
-        order = sorted(range(len(clusters)), key=lambda k: (not clusters[k][1], evidence[k]))
-        for cells, founding in (clusters[k] for k in order):
+        for cells, founding in self._identity_order(state, clusters, maybe=maybe, pose=pose, search=search,
+                                                    standable_places=standable_places, tick=tick):
             cell = _edge_middle(cells, search.distance)
             wx, wz = self.grid.centre(*cell)
             tracked = self._match(unmatched, wx, wz)
@@ -513,8 +509,21 @@ class FrontierTracker:
         near = g.within_radius(cells, radius, self.grid.resolution)
         return tuple(int(index) for index in np.flatnonzero(near & search.unknown & (state.observed == g.UNKNOWN)))
 
+    def _identity_order(
+        self, state: MapState, clusters: list[tuple[np.ndarray, bool]], *, maybe: np.ndarray, pose: MapPose,
+        search: FrontierSearch, standable_places: list[tuple[str, MapPose]], tick: int,
+    ) -> list[tuple[np.ndarray, bool]]:
+        """Founding edges first. Among fragments, one whose view counts a cell behind its own lip continues a
+        predecessor before one whose view only reaches a cell the scans already imaged, so the weaker evidence never
+        takes the identity first. Ties keep enumeration order."""
+        evidence = [0 if founding else self._fragment_evidence(
+            state, cells, maybe=maybe, pose=pose, search=search, standable_places=standable_places, tick=tick)
+            for cells, founding in clusters]
+        order = sorted(range(len(clusters)), key=lambda k: (not clusters[k][1], evidence[k]))
+        return [clusters[k] for k in order]
+
     def _fragment_evidence(
-        self, state: MapState, cells: np.ndarray, maybe: np.ndarray, pose: MapPose, search: FrontierSearch,
+        self, state: MapState, cells: np.ndarray, *, maybe: np.ndarray, pose: MapPose, search: FrontierSearch,
         standable_places: list[tuple[str, MapPose]], tick: int,
     ) -> int:
         """0 when the fragment's view counts a witness cell, 1 when its rays only reach one, 2 otherwise.

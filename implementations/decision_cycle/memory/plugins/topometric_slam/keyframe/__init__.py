@@ -403,10 +403,8 @@ class KeyframeTopometricSlam:
                                    far=VIEW_RANGE, radius=self.radius, scale=state.prior_scale)
 
     def _fuse_planning(self, state: TopometricState) -> tuple[Observations, FusionCache]:
-        # Wall faces occlude hypothetical gain rays at their far bound (range plus two deviations), so the
-        # ambiguous band before each stays gainable. A parallax-verified face occludes however far it was
-        # measured; one parallax has not resolved occludes only within the frontier gain range (the mapper's
-        # full_speed is 1.0, _build_graph, so GAIN_RANGE action-seconds is GAIN_RANGE map units).
+        # Faces seen within the frontier gain range occlude hypothetical gain rays. The mapper's
+        # full_speed is 1.0 (_build_graph), so GAIN_RANGE action-seconds is GAIN_RANGE map units.
         # Floor imaged at a cell centre is kept for gain counting only (Observations.gain_seen).
         return project_incremental(state.planning_fusion, self.grid, state.places, height=state.height,
                                    optics=state.optics, far=VIEW_RANGE, radius=self.radius, scale=state.prior_scale,

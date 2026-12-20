@@ -11,7 +11,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
 from implementations.decision_cycle.perception.shared.spatial_understanding.values import BoundaryPrior, Optics
 
 from .motion import Pose, TrackBearings, relevel, rotation
-from .parallax import A, B, FLAT, VERIFIED, W_min, Samples
+from .parallax import A, B, FLAT, W_min, Samples
 from .registration import Contour
 
 SCALE = 8000
@@ -883,24 +883,20 @@ def _far_bound(ends: Endpoints, scale: float) -> np.ndarray:
 
 
 def _stop_cells(grid: FloorGrid, ends: Endpoints, raw: np.ndarray, xy: np.ndarray, *, stop_range: float) -> np.ndarray:
-    """Cells where this scan saw the floor end at a wall face: parallax-verified at any range, else no farther than
-    ``stop_range``.
+    """Cells where this scan saw the floor end at a wall face no farther than ``stop_range``.
 
     ``xy`` places each face (``_far_bound``); the range test reads the measured departure in ``ends``.
 
     A departure is a wall face when its column carries enough boundary evidence to bound the
     imaged floor (``ScanProjection.floor_limit``) and parallax has not shown it moving with the
-    floor (``FLAT``, as in ``contour``). Parallax that has shown it standing up (``VERIFIED``) makes it a
-    supported obstacle wherever it was measured. A departure parallax has not resolved (``PRIOR``) is ambiguous
-    beyond ``stop_range`` (a floor texture edge reads the same), so it stops no gain ray there. The localization
-    weight that keeps a distant face out of the prior does not apply. ``stop_range`` 0 (the clearance fusion's
-    default) records no face at all. Two faces join
+    floor (``FLAT``, as in ``contour``). Only the range and those two existing tests select it; the
+    localization weight that keeps a distant face out of the prior does not apply. Two faces join
     only where ``endpoints`` joins them (adjacent columns, depth continuous within ``MAX_JUMP``);
     every cell the measured segment between them passes through is a face cell, so a
     hypothetical ray cannot pass between the samples. Unsupported columns and jambs are never bridged.
     """
     face = ((raw["prior"] >= MIN_PRIOR_ODDS * EVIDENCE_SCALE) & (raw["kind"] != FLAT)
-            & ((np.hypot(*ends.points.T) <= stop_range) | ((raw["kind"] == VERIFIED) & (stop_range > 0))))
+            & (np.hypot(*ends.points.T) <= stop_range))
     joined = np.flatnonzero(ends.joins & face[:-1] & face[1:])
     i, j, inside = grid.cells(*xy[face].T)
     cells = [np.ravel_multi_index((i[inside], j[inside]), grid.shape)]

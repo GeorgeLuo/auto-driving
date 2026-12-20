@@ -22,7 +22,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     wrap,
 )
 
-MIN_FRONTIER_CELLS = 6  # cells to found a frontier; a tracked edge below this keeps its identity while a view gains into it
+MIN_FRONTIER_CELLS = 6  # cells to found or keep a frontier
 FRONTIER_MATCH = 0.18  # action-seconds
 FACING_RADIUS = 0.225  # action-seconds
 UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
@@ -109,6 +109,7 @@ class FrontierTracker:
         frontiers = []
         previous = list(state.frontiers)
         unmatched = list(state.frontiers)
+        minimum = MIN_FRONTIER_CELLS if search.traversed_centres is None else 1
         standable_places = [
             (name, place) for name, place in state.places.items()
             if search.standable[self.grid.cell(place.x, place.z)]
@@ -119,19 +120,11 @@ class FrontierTracker:
         statuses: dict[str, str] = {}
         unbanned: dict[str, int] = {}
         closures: list[FrontierClosure] = []
-        # Every edge cluster is visited, not only founding-sized ones: a tracked edge that shrinks below
-        # MIN_FRONTIER_CELLS must reach the shrunken-frontier test below, which keeps its identity while a reachable,
-        # unbanned view still gains (T1b). Founding clusters go first so a fragment never takes the identity of the
-        # edge it was split from.
-        clusters = [
-            (cells, len(cells) >= MIN_FRONTIER_CELLS or (
-                search.traversed_centres is not None and bool(search.traversed_centres[tuple(cells.T)].any())))
-            for cells in g.clusters(edge, min_cells=1)
-        ]
-        for cells, founding in self._identity_order(state, clusters, maybe=maybe, pose=pose, search=search,
-                                                    standable_places=standable_places, tick=tick):
+        for cells in g.clusters(edge, min_cells=minimum):
             cell = _edge_middle(cells, search.distance)
             wx, wz = self.grid.centre(*cell)
+            founding = len(cells) >= MIN_FRONTIER_CELLS or (
+                search.traversed_centres is not None and search.traversed_centres[tuple(cells.T)].any())
             tracked = self._match(unmatched, wx, wz)
             if not founding and tracked is None:
                 continue
@@ -145,11 +138,6 @@ class FrontierTracker:
                         "unreachable" if not np.isfinite(search.distance[cell]) else "viewpoints_exhausted"
                     )
                     drop_unbanned[tracked] = viewpoint.unbanned
-                continue
-            if not founding and not self._sees_opening(state, viewpoint, cells, maybe, search):
-                # A shrunken fragment keeps its identity on gain through its own opening, not on unrelated floor the
-                # same view reaches elsewhere: when the view counts none of the unknown cells behind this fragment's
-                # lip, nothing shows the opening persists. The identity is not claimed observed or exhausted here.
                 continue
             state, frontier_id = self._identity(state, unmatched, wx, wz)
             found.append((frontier_id, wx, wz))
@@ -275,10 +263,9 @@ class FrontierTracker:
         candidates = self._viewpoint_candidates(middle, cells, pose, search.unknown)
         best, unbanned = self._best_view(state, candidates, pose=pose, search=search, place_items=place_items,
                                          failed=failed, best=best, unbanned=unbanned)
-        if unbanned == 0 or best.gain <= 0:
-            # Every sampled stand is banned, off the reachable set or gains nothing. That does not show the edge
-            # cannot be seen: stands around the middle at the same standoffs, facing it, are offered before the
-            # edge retires (T1b: retire only when no unbanned positive-gain candidate remains).
+        if unbanned == 0:
+            # Every sampled stand is banned or off the reachable set. That does not show the edge cannot be seen:
+            # stands around the middle at the same standoffs, facing it, are offered before the edge retires.
             ring = self._ring_candidates(middle)
             best, unbanned = self._best_view(state, ring, pose=pose, search=search, place_items=place_items,
                                              failed=failed, best=best, unbanned=unbanned)
@@ -508,60 +495,6 @@ class FrontierTracker:
         radius = 1.5 * self.grid.resolution if search.support_radius is None else search.support_radius
         near = g.within_radius(cells, radius, self.grid.resolution)
         return tuple(int(index) for index in np.flatnonzero(near & search.unknown & (state.observed == g.UNKNOWN)))
-
-    def _identity_order(
-        self, state: MapState, clusters: list[tuple[np.ndarray, bool]], *, maybe: np.ndarray, pose: MapPose,
-        search: FrontierSearch, standable_places: list[tuple[str, MapPose]], tick: int,
-    ) -> list[tuple[np.ndarray, bool]]:
-        """Founding edges first. Among fragments, one whose view counts a cell behind its own lip continues a
-        predecessor before one whose view only reaches a cell the scans already imaged, so the weaker evidence never
-        takes the identity first. Ties keep enumeration order."""
-        evidence = [0 if founding else self._fragment_evidence(
-            state, cells, maybe=maybe, pose=pose, search=search, standable_places=standable_places, tick=tick)
-            for cells, founding in clusters]
-        order = sorted(range(len(clusters)), key=lambda k: (not clusters[k][1], evidence[k]))
-        return [clusters[k] for k in order]
-
-    def _fragment_evidence(
-        self, state: MapState, cells: np.ndarray, *, maybe: np.ndarray, pose: MapPose, search: FrontierSearch,
-        standable_places: list[tuple[str, MapPose]], tick: int,
-    ) -> int:
-        """0 when the fragment's view counts a witness cell, 1 when its rays only reach one, 2 otherwise.
-
-        The view is the one the identity loop would offer for the nearest tracked predecessor, with its bans. A
-        fragment no predecessor is near ranks last; the loop skips it.
-        """
-        cell = _edge_middle(cells, search.distance)
-        tracked = self._match(list(state.frontiers), *self.grid.centre(*cell))
-        if tracked is None or not np.isfinite(search.distance[cell]):
-            return 2
-        # A private copy of the trace cache: ranking must not change which facing fills a rounded cache key first,
-        # or the identity loop below would read different traces than it would have without the ranking.
-        probe = replace(state, view_rays=dict(state.view_rays))
-        view = self._viewpoint(probe, cell, cells, pose, search=search, standable_places=standable_places,
-                               failed=state.failed_views.get(tracked, ()), tick=tick)
-        witness = self._lip_witness(state, self._lip_indices(cells, maybe), search)
-        if view.gain <= 0 or not witness:
-            return 2
-        rays = self._trace(probe, view.cell, view.facing, store=True)[0]
-        behind = np.asarray(witness, dtype=np.intp)
-        if np.isin(rays[_counted(state, search.unknown, rays)], behind).any():
-            return 0
-        return 1 if np.isin(rays, behind).any() else 2
-
-    def _sees_opening(self, state: MapState, view: _Viewpoint, cells: np.ndarray, maybe: np.ndarray,
-                      search: FrontierSearch) -> bool:
-        """Whether ``view``'s rays reach at least one witness cell of this edge (an unknown cell behind its lip).
-
-        The test reads the traced cells, not the counted ones. A witness cell whose centre the fused scans already
-        imaged (``MapState.gain_seen``) adds no gain but is still unknown in ``observed`` and never stops a ray, so a
-        view reaching it still looks into this opening. Occluders stop rays, so a wall-face witness is never reached.
-        """
-        witness = self._lip_witness(state, self._lip_indices(cells, maybe), search)
-        if not witness:
-            return False
-        rays = self._trace(state, view.cell, view.facing, store=True)[0]
-        return bool(np.isin(rays, np.asarray(witness, dtype=np.intp)).any())
 
     def _count_unknown_flat(self, state: MapState, indices: tuple[int, ...]) -> int:
         if not indices:

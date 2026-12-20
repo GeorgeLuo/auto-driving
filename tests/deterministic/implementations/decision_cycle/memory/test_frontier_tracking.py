@@ -2,17 +2,14 @@
 
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
 
 import numpy as np
 
-from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import (
-    MAX_STAND_CELLS, MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker, _edge_middle,
+    MAX_STAND_CELLS, MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.state import MapPose, MapState
-from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
 
 GRID = g.FloorGrid(4, 4, 0.025)
 POSE = MapPose(0, 0, 0)
@@ -39,100 +36,15 @@ class FrontierTrackingTests(unittest.TestCase):
     def setUp(self):
         self.tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)
 
-    def test_shrunken_edge_keeps_its_identity_while_a_view_gains_and_retires_when_none_does(self):
-        # T1b: an edge that drops below the founding size is still a reachable frontier while a view of it gains. It
-        # retires as viewpoints_exhausted once nothing does, never as a lost identity (c2299918 dropped it at once).
+    def test_frontier_ends_below_the_founding_size(self):
+        # Keeping shrunken frontiers kept wall slivers alive: with it, every room was at least 80% seen in 30 of 48
+        # runs; without it, in 36 (runtime/consult/node2-gate-n2-keep6.txt).
         state, maybe, search = _search(MIN_FRONTIER_CELLS)
         state, founded = self.tracker.detect(state, maybe, POSE, search)
         self.assertEqual(len(founded), 1)
-        name = founded[0].frontier_id
-        shrunk, maybe, search = _search(1)  # two cells of unseen floor
-        state, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
-        self.assertEqual([(f.frontier_id, f.status) for f in kept], [(name, "open")])
-        self.assertGreater(kept[0].expected_gain, 0)
-        walled, maybe, search = _search(1, wall=True)
-        _, gone = self.tracker.detect(replace_observed(state, walled), maybe, POSE, search)
-        self.assertEqual(gone, ())
-        self.assertEqual([(c.frontier_id, c.closure_kind) for c in self.tracker.frontier_closures],
-                         [(name, "viewpoints_exhausted")])
-
-    def test_shrunken_edge_is_not_kept_by_gain_its_view_finds_elsewhere(self):
-        # P2+1 r10 d7-d10: a 4-cell fragment with one witness cell stayed open at 622-730 nats from floor elsewhere in
-        # its view. A fragment keeps its identity only when the view counts a cell behind its own lip.
-        state, maybe, search = _search(MIN_FRONTIER_CELLS)
-        state, founded = self.tracker.detect(state, maybe, POSE, search)
-        name = founded[0].frontier_id
-        shrunk, maybe, search = _search(1)
-        cut, centre = GRID.cell(0.5, 0)[0], GRID.cell(0, 0)[1]
-        # Everything within the support radius of the fragment's lip is seen floor; unseen floor lies beyond it.
-        shrunk.observed[cut - 2:cut + 5, centre - 3:centre + 5] = g.FREE
-        search = replace(search, unknown=shrunk.observed == g.UNKNOWN)
-        tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)
-        view = tracker._viewpoint(shrunk, _edge_middle(np.argwhere(search.standable & g.within_radius(
-            maybe, 1.5 * GRID.resolution, GRID.resolution)), search.distance),
-            np.argwhere(search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution)), POSE,
-            search=search)
-        self.assertGreater(view.gain, 0)  # the view still gains on unrelated floor
+        shrunk, maybe, search = _search(1)  # two cells
         _, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
         self.assertEqual(kept, ())
-        self.assertEqual([(c.frontier_id, c.closure_kind) for c in self.tracker.frontier_closures],
-                         [(name, "identity_lost")])
-
-    def test_shrunken_edge_whose_witness_is_already_imaged_floor_is_kept_while_its_view_reaches_it(self):
-        # V2+2 d164, S3+0 d123, P3+0 d137 under r11: a one-cell witness imaged at its centre (gain_seen) adds no gain and
-        # never stops a ray, so no view could "count" it and the identity was dropped. Reaching it is enough.
-        state, maybe, search = _search(MIN_FRONTIER_CELLS)
-        state, founded = self.tracker.detect(state, maybe, POSE, search)
-        name = founded[0].frontier_id
-        shrunk, maybe, search = _search(1)
-        cut, centre = GRID.cell(0.5, 0)[0], GRID.cell(0, 0)[1]
-        imaged = np.zeros(GRID.shape, bool)
-        imaged[cut - 2:cut + 5, centre - 3:centre + 5] = shrunk.observed[cut - 2:cut + 5, centre - 3:centre + 5] == g.UNKNOWN
-        shrunk = replace(shrunk, gain_seen=imaged)
-        _, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
-        self.assertEqual([(f.frontier_id, f.status) for f in kept], [(name, "open")])
-        self.assertGreater(kept[0].expected_gain, 0)  # gain comes from unseen floor beyond the imaged patch
-
-    def test_fragment_whose_view_counts_its_witness_continues_before_one_that_only_reaches_imaged_floor(self):
-        # V1+1 d52 under r12: frontier-14 went to a nearer fragment whose one witness cell was already imaged while a
-        # second fragment, whose view counted its witness, was left without an identity.
-        state, maybe, search = _search(MIN_FRONTIER_CELLS)
-        state, founded = self.tracker.detect(state, maybe, POSE, search)
-        name = founded[0].frontier_id
-        fresh, _, search = _search(MIN_FRONTIER_CELLS)
-        cut, centre = GRID.cell(0.5, 0)[0], GRID.cell(0, 0)[1]
-        maybe = np.zeros(GRID.shape, bool)
-        maybe[cut:cut + 2, centre + 2] = True  # nearer fragment, at the old middle
-        maybe[cut:cut + 2, centre + 6] = True  # farther fragment, still within the match radius
-        imaged = np.zeros(GRID.shape, bool)
-        imaged[cut - 2:cut + 4, centre:centre + 4] = True  # everything behind the nearer lip was imaged at its centre
-        fresh = replace(fresh, gain_seen=imaged & (fresh.observed == g.UNKNOWN))
-        edge = search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution)
-        self.assertEqual(len(g.clusters(edge, min_cells=1)), 2)
-        state, kept = self.tracker.detect(replace_observed(state, fresh), maybe, POSE, search)
-        self.assertEqual([f.frontier_id for f in kept], [name])
-        ((_, _, wz),) = state.frontiers
-        self.assertGreater(wz, GRID.centre(cut, centre + 4)[1])  # the identity sits on the farther fragment
-
-    def test_edge_below_the_founding_size_founds_nothing_and_never_takes_a_founding_edges_identity(self):
-        state, maybe, search = _search(1)
-        _, founded = self.tracker.detect(state, maybe, POSE, search)
-        self.assertEqual(founded, ())
-        state, maybe, search = _search(MIN_FRONTIER_CELLS)
-        state, founded = self.tracker.detect(state, maybe, POSE, search)
-        (name,) = [f.frontier_id for f in founded]
-        # The edge slides four cells while a separate one-column fragment opens nearer its old middle: the founding
-        # edge keeps the identity even though the fragment is scanned first, and the fragment founds nothing.
-        fresh, _, search = _search(MIN_FRONTIER_CELLS)
-        cut, centre = GRID.cell(0.5, 0)[0], GRID.cell(0, 0)[1]
-        maybe = np.zeros(GRID.shape, bool)
-        maybe[cut:cut + 2, centre + 4:centre + 4 + MIN_FRONTIER_CELLS] = True
-        maybe[cut:cut + 2, centre] = True
-        edge = search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution)
-        self.assertEqual([len(cells) for cells in g.clusters(edge, min_cells=1)], [3, 8])
-        fresh.observed[maybe] = g.UNKNOWN
-        _, kept = self.tracker.detect(replace_observed(state, fresh), maybe, POSE, search)
-        self.assertEqual([f.frontier_id for f in kept], [name])
 
     def test_open_frontier_never_promises_nothing(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS, wall=True)
@@ -433,72 +345,6 @@ class FrontierTrackingTests(unittest.TestCase):
         self.assertEqual(frontier.status, "unresolved")
         kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
         self.assertIn("viewpoints_exhausted", kinds)
-
-    def test_edge_whose_sampled_stands_all_gain_nothing_is_offered_a_ring_stand_that_gains_before_retiring(self):
-        # R2 r9 (T1b): every sampled stand is reachable and unbanned but gains nothing. A ring stand that is not
-        # also a sampled stand still gains, so the edge stays open there; with the ring blind too it retires.
-        state, maybe, search = _search(MIN_FRONTIER_CELLS)
-        fresh = replace(state, places={"place-0": MapPose(-0.5, -0.5, 0.0)}, current="place-0")
-        first, (frontier,) = self.tracker.detect(fresh, maybe, POSE, search, tick=1)
-        name = frontier.frontier_id
-        edge = g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution) & search.standable
-        (cells,) = g.clusters(edge, min_cells=MIN_FRONTIER_CELLS)
-        middle = _edge_middle(cells, search.distance)
-        sampled = {point for point, _ in self.tracker._viewpoint_candidates(middle, cells, POSE, search.unknown)}
-        ring_only = [point for point, _ in self.tracker._ring_candidates(middle)
-                     if point not in sampled and np.isfinite(search.distance[point])]
-        self.assertTrue(ring_only)
-        seeing = {ring_only[0]}
-
-        def gain(_state, _unknown, point, _facing):
-            return 1.0 if point in seeing else 0.0
-
-        with patch.object(self.tracker, "_view_gain", side_effect=gain):
-            after, (frontier,) = self.tracker.detect(replace_observed(first, fresh), maybe, POSE, search, tick=1)
-        self.assertEqual((frontier.status, frontier.expected_gain), ("open", 1.0))
-        self.assertEqual(GRID.cell(*after.views[name][:2]), ring_only[0])
-        seeing.clear()
-        with patch.object(self.tracker, "_view_gain", side_effect=gain):
-            _, (frontier,) = self.tracker.detect(replace_observed(after, fresh), maybe, POSE, search, tick=1)
-        self.assertEqual(frontier.status, "unresolved")
-        kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
-        self.assertIn("viewpoints_exhausted", kinds)
-
-    def test_edge_whose_only_standable_cell_is_its_banned_middle_retires_at_once(self):
-        # Control for the ring: the same edge, but only its middle cell stays standable, so no sampled or ring
-        # stand exists. One approach failure there leaves no alternative, and the edge retires at that strike.
-        state, maybe, search = _search(MIN_FRONTIER_CELLS)
-        x, z = GRID.centres()
-        cut = GRID.cell(0.5, 0)[0]
-        edge_z = GRID.centre(*GRID.cell(0.5, 0))[1] + MIN_FRONTIER_CELLS * GRID.resolution / 2
-        standable = search.standable.copy()
-        standable[(np.arange(GRID.shape[0])[:, None] < cut - 2) & (np.abs(z - edge_z) < 0.1)] = False
-        distance = np.where(standable, np.hypot(x, z), np.inf)
-        fresh = replace(state, places={"place-0": MapPose(-0.5, -0.5, 0.0)}, current="place-0")
-        first, (frontier,) = self.tracker.detect(fresh, maybe, POSE, FrontierSearch(standable, search.unknown, distance),
-                                                 tick=1)
-        name = frontier.frontier_id
-        middle = GRID.cell(*first.views[name][:2])
-        # Keep only the edge strip itself (it is shorter than the first standoff), so the middle is the only stand.
-        strip = standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution) & self._near(middle, 0.1)
-        lonely = FrontierSearch(strip, search.unknown, np.where(strip, distance, np.inf))
-        before, (frontier,) = self.tracker.detect(replace_observed(first, fresh), maybe, POSE, lonely, tick=1)
-        self.assertEqual((frontier.status, GRID.cell(*before.views[name][:2])), ("open", middle))
-        # The public path: the mission abandons the target after an approach that never arrived.
-        mission = Mission(frame_index=1, phase="explore", active_plugin=None, target=name, serving=None, eps=0.0,
-                          creep_speed=0.0, abandoned=name, abandon_kind="approach")
-        before = self.tracker.count_failed_approaches(before, UnderstandingInputs(1, 0, None, None, None, mission, None))
-        self.assertEqual(len(before.failed_views[name]), 1)
-        after, found = self.tracker.detect(replace_observed(before, fresh), maybe, POSE, lonely, tick=1)
-        self.assertTrue(all(item.frontier_id != name or item.status != "open" for item in found))
-        kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
-        self.assertIn("viewpoints_exhausted", kinds)
-
-    @staticmethod
-    def _near(cell, radius):
-        x, z = GRID.centres()
-        cx, cz = GRID.centre(*cell)
-        return np.hypot(x - cx, z - cz) < radius
 
     def test_failed_views_are_never_offered_again_and_exhaustion_is_not_open(self):
         state, maybe, search = _search(MIN_FRONTIER_CELLS)

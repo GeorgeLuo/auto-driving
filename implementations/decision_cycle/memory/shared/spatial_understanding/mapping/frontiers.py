@@ -526,12 +526,15 @@ class FrontierTracker:
         tracked = self._match(list(state.frontiers), *self.grid.centre(*cell))
         if tracked is None or not np.isfinite(search.distance[cell]):
             return 2
-        view = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
+        # A private copy of the trace cache: ranking must not change which facing fills a rounded cache key first,
+        # or the identity loop below would read different traces than it would have without the ranking.
+        probe = replace(state, view_rays=dict(state.view_rays))
+        view = self._viewpoint(probe, cell, cells, pose, search=search, standable_places=standable_places,
                                failed=state.failed_views.get(tracked, ()), tick=tick)
         witness = self._lip_witness(state, self._lip_indices(cells, maybe), search)
         if view.gain <= 0 or not witness:
             return 2
-        rays = self._trace(state, view.cell, view.facing, store=True)[0]
+        rays = self._trace(probe, view.cell, view.facing, store=True)[0]
         behind = np.asarray(witness, dtype=np.intp)
         if np.isin(rays[_counted(state, search.unknown, rays)], behind).any():
             return 0

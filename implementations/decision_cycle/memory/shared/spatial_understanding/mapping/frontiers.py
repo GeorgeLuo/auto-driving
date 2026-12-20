@@ -215,18 +215,29 @@ class FrontierTracker:
         ), kind
 
     def _arrival_turn(self, pose: MapPose, cell: tuple[int, int], facing: float, path: float) -> float:
-        """Turning needed to stand at ``cell`` facing ``facing``, in action-seconds.
+        """Turn left on arriving at ``cell`` to face ``facing``, in action-seconds.
 
-        Within a turn radius the robot turns where it stands. Farther away it first turns from its heading onto
-        the bearing to the stand, travels along it, and turns to ``facing`` on arrival; both turns are charged, so a
-        view behind the robot is not ranked as if the robot already faced the way there. Ranking and the published
-        reach both use this.
+        Within a turn radius the robot turns where it stands; farther away it arrives along the bearing from its
+        pose to the stand. Ranking and the published reach both use this, so a far view is not charged for the
+        robot's current heading, which it leaves behind on the way.
         """
         if path <= self.turn_radius:
-            return self.turn_radius * abs(wrap(facing - pose.heading))
+            approach = pose.heading
+        else:
+            sx, sz = self.grid.centre(*cell)
+            approach = math.atan2(sz - pose.z, sx - pose.x)
+        return self.turn_radius * abs(wrap(facing - approach))
+
+    def _departure_turn(self, pose: MapPose, cell: tuple[int, int], path: float) -> float:
+        """Turn from the current heading onto the bearing to a far ``cell``, in action-seconds; none within a radius.
+
+        Ranking adds this to the arrival turn, so a view behind the robot is not ranked as if the robot already faced
+        the way there. The published reach is left as it was.
+        """
+        if path <= self.turn_radius:
+            return 0.0
         sx, sz = self.grid.centre(*cell)
-        approach = math.atan2(sz - pose.z, sx - pose.x)
-        return self.turn_radius * (abs(wrap(approach - pose.heading)) + abs(wrap(facing - approach)))
+        return self.turn_radius * abs(wrap(math.atan2(sz - pose.z, sx - pose.x) - pose.heading))
 
     def _facing(self, unknown: np.ndarray, cell: tuple[int, int], pose: MapPose) -> float:
         """The world heading from ``cell`` toward the unseen cells around it."""
@@ -304,7 +315,8 @@ class FrontierTracker:
                 # A view that gains nothing never displaces a positive one: best_score starts below zero, so
                 # without this a zero-gain stand would replace the positive edge middle and retire the frontier.
                 continue
-            turn = self._arrival_turn(pose, point, facing, float(search.distance[point]))
+            path = float(search.distance[point])
+            turn = self._arrival_turn(pose, point, facing, path) + self._departure_turn(pose, point, path)
             score = gain / (self.turn_radius + float(search.distance[point]) + turn)
             if score <= best_score:
                 continue

@@ -415,7 +415,7 @@ class ViewTraceCacheTests(unittest.TestCase):
 
 
 class ViewRankingTests(unittest.TestCase):
-    """Candidate views are charged the turns on the way to them, the same turns the published reach charges."""
+    """Candidate views are charged the turn onto the way there and the turn left on arrival."""
 
     def _best(self, candidates):
         tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)
@@ -437,8 +437,10 @@ class ViewRankingTests(unittest.TestCase):
         tracker, best = self._best([(behind, math.pi), (ahead, 0.5)])
         self.assertEqual(best.cell, ahead)
         # Cell centres sit up to half a cell off the axis, so the bearing is exact only to grid precision.
-        self.assertAlmostEqual(tracker._arrival_turn(POSE, behind, math.pi, 1.0), 0.3 * math.pi, delta=0.6 * GRID.resolution)
+        self.assertAlmostEqual(tracker._arrival_turn(POSE, behind, math.pi, 1.0), 0.0, delta=0.6 * GRID.resolution)
+        self.assertAlmostEqual(tracker._departure_turn(POSE, behind, 1.0), 0.3 * math.pi, delta=0.6 * GRID.resolution)
         self.assertAlmostEqual(tracker._arrival_turn(POSE, ahead, 0.5, 1.0), 0.15, delta=0.6 * GRID.resolution)
+        self.assertAlmostEqual(tracker._departure_turn(POSE, ahead, 1.0), 0.0, delta=0.6 * GRID.resolution)
 
     def test_a_far_view_is_charged_the_turn_on_arrival_not_only_the_current_heading(self):
         # Aside, facing the current heading: no net change of heading, yet a quarter turn out and a quarter turn back.

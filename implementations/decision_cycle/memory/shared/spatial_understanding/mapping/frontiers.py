@@ -263,9 +263,10 @@ class FrontierTracker:
         candidates = self._viewpoint_candidates(middle, cells, pose, search.unknown)
         best, unbanned = self._best_view(state, candidates, pose=pose, search=search, place_items=place_items,
                                          failed=failed, best=best, unbanned=unbanned)
-        if unbanned == 0:
-            # Every sampled stand is banned or off the reachable set. That does not show the edge cannot be seen:
-            # stands around the middle at the same standoffs, facing it, are offered before the edge retires.
+        if unbanned == 0 or best.gain <= 0:
+            # Every sampled stand is banned, off the reachable set or gains nothing. That does not show the edge
+            # cannot be seen: stands around the middle at the same standoffs, facing it, are offered before the
+            # edge retires (T1b: retire only when no unbanned positive-gain candidate remains).
             ring = self._ring_candidates(middle)
             best, unbanned = self._best_view(state, ring, pose=pose, search=search, place_items=place_items,
                                              failed=failed, best=best, unbanned=unbanned)

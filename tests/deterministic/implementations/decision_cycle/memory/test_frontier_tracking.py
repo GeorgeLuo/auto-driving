@@ -2,13 +2,14 @@
 
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 
 from implementations.decision_cycle.memory.shared.spatial_understanding.inputs import UnderstandingInputs
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import (
-    MAX_STAND_CELLS, MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker,
+    MAX_STAND_CELLS, MIN_FRONTIER_CELLS, FrontierSearch, FrontierTracker, _edge_middle,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.state import MapPose, MapState
 from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission
@@ -344,6 +345,36 @@ class FrontierTrackingTests(unittest.TestCase):
             self.assertLessEqual(strikes, MAX_STAND_CELLS)
             self.tracker._strike(after, name, stand=True, tick=1)
             after, (frontier,) = self.tracker.detect(replace_observed(after, fresh), maybe, POSE, search, tick=1)
+        self.assertEqual(frontier.status, "unresolved")
+        kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
+        self.assertIn("viewpoints_exhausted", kinds)
+
+    def test_edge_whose_sampled_stands_all_gain_nothing_is_offered_a_ring_stand_that_gains_before_retiring(self):
+        # R2 r9 (T1b): every sampled stand is reachable and unbanned but gains nothing. A ring stand that is not
+        # also a sampled stand still gains, so the edge stays open there; with the ring blind too it retires.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        fresh = replace(state, places={"place-0": MapPose(-0.5, -0.5, 0.0)}, current="place-0")
+        first, (frontier,) = self.tracker.detect(fresh, maybe, POSE, search, tick=1)
+        name = frontier.frontier_id
+        edge = g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution) & search.standable
+        (cells,) = g.clusters(edge, min_cells=MIN_FRONTIER_CELLS)
+        middle = _edge_middle(cells, search.distance)
+        sampled = {point for point, _ in self.tracker._viewpoint_candidates(middle, cells, POSE, search.unknown)}
+        ring_only = [point for point, _ in self.tracker._ring_candidates(middle)
+                     if point not in sampled and np.isfinite(search.distance[point])]
+        self.assertTrue(ring_only)
+        seeing = {ring_only[0]}
+
+        def gain(_state, _unknown, point, _facing):
+            return 1.0 if point in seeing else 0.0
+
+        with patch.object(self.tracker, "_view_gain", side_effect=gain):
+            after, (frontier,) = self.tracker.detect(replace_observed(first, fresh), maybe, POSE, search, tick=1)
+        self.assertEqual((frontier.status, frontier.expected_gain), ("open", 1.0))
+        self.assertEqual(GRID.cell(*after.views[name][:2]), ring_only[0])
+        seeing.clear()
+        with patch.object(self.tracker, "_view_gain", side_effect=gain):
+            _, (frontier,) = self.tracker.detect(replace_observed(after, fresh), maybe, POSE, search, tick=1)
         self.assertEqual(frontier.status, "unresolved")
         kinds = [item.closure_kind for item in self.tracker.frontier_closures if item.frontier_id == name]
         self.assertIn("viewpoints_exhausted", kinds)

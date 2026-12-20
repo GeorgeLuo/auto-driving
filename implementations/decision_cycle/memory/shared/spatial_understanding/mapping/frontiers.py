@@ -66,6 +66,14 @@ class FrontierSearch:
     support_radius: float | None = None
 
 
+@dataclass(frozen=True, eq=False)
+class _Opening:
+    """An edge's lip and the other edges' lips, as flat masks over the grid."""
+
+    own: np.ndarray
+    foreign: np.ndarray
+
+
 @dataclass(frozen=True)
 class _Viewpoint:
     """Keep a candidate's viewing direction and gain with its stand cell and graph anchor."""
@@ -120,7 +128,7 @@ class FrontierTracker:
         statuses: dict[str, str] = {}
         unbanned: dict[str, int] = {}
         closures: list[FrontierClosure] = []
-        for cells in g.clusters(edge, min_cells=minimum):
+        for cells, opening in self._edges(state, edge, maybe, search, minimum):
             cell = _edge_middle(cells, search.distance)
             wx, wz = self.grid.centre(*cell)
             founding = len(cells) >= MIN_FRONTIER_CELLS or (
@@ -130,8 +138,7 @@ class FrontierTracker:
                 continue
             failed = () if tracked is None else state.failed_views.get(tracked, ())
             viewpoint = self._viewpoint(state, cell, cells, pose, search=search, standable_places=standable_places,
-                                        failed=failed, tick=tick,
-                                        opening=self._opening(state, self._lip_indices(cells, maybe)))
+                                        failed=failed, tick=tick, opening=opening)
             if not founding and (viewpoint.gain <= 0 or not _viewable(search.distance, cell, viewpoint)):
                 # A shrunken frontier keeps its identity only while it can still be seen into and reached.
                 if tracked is not None:
@@ -172,6 +179,27 @@ class FrontierTracker:
         if closures:
             state = replace(state, last_frontier_closures=self.frontier_closures)
         return replace(state, frontiers=found), tuple(frontiers)
+
+    def _edges(self, state: MapState, edge: np.ndarray, maybe: np.ndarray, search: FrontierSearch, minimum: int,
+               ) -> Iterator[tuple[np.ndarray, _Opening | None]]:
+        """Each edge cluster with its opening: its own lip, and the lips of the other edges a frontier can hold.
+
+        A cluster can hold a frontier if it is big enough to found one, or lies within the match distance of a
+        frontier from the previous raster. A view of an edge is not credited with cells its rays first reach
+        through another such edge's lip; see ``_view_gain``.
+        """
+        clusters = g.clusters(edge, min_cells=minimum)
+        lips = [self._lip_indices(cells, maybe) for cells in clusters]
+        held = [len(cells) >= MIN_FRONTIER_CELLS
+                or self._match(list(state.frontiers), *self.grid.centre(*_edge_middle(cells, search.distance)))
+                is not None for cells in clusters]
+        claims = np.zeros(state.observed.size, np.int32)
+        for lip, holds in zip(lips, held, strict=True):
+            if holds and lip:
+                claims[np.unique(np.asarray(lip, dtype=np.intp))] += 1
+        for cells, lip, holds in zip(clusters, lips, held, strict=True):
+            own = self._opening(state, lip)
+            yield cells, None if own is None else _Opening(own, (claims - (own if holds else 0)) > 0)
 
     def _record_edges(
         self, state: MapState, search: FrontierSearch, lips: dict[str, tuple[int, ...]], statuses: dict[str, str],
@@ -268,7 +296,8 @@ class FrontierTracker:
     def _viewpoint(
         self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, *, search: FrontierSearch,
         standable_places: list[tuple[str, MapPose]] | None = None,
-        failed: tuple[tuple[float, float, float], ...] = (), tick: int = 0, opening: np.ndarray | None = None,
+        failed: tuple[tuple[float, float, float], ...] = (), tick: int = 0,
+        opening: np.ndarray | _Opening | None = None,
     ) -> _Viewpoint:
         """Choose a view of the edge that pays for its approach with new information.
 
@@ -302,7 +331,7 @@ class FrontierTracker:
         self, state: MapState, candidates: Iterator[tuple[tuple[int, int], float]], *, pose: MapPose,
         search: FrontierSearch, place_items: list[tuple[str, MapPose]],
         failed: tuple[tuple[float, float, float], ...], best: _Viewpoint, unbanned: int,
-        opening: np.ndarray | None = None,
+        opening: np.ndarray | _Opening | None = None,
     ) -> tuple[_Viewpoint, int]:
         """The best-scoring anchored view among ``candidates`` that beats ``best``, and the unbanned count so far."""
         best_score = -1.0
@@ -404,7 +433,7 @@ class FrontierTracker:
                     yield point, facing
 
     def _view_gain(self, state: MapState, unknown: np.ndarray, point: tuple[int, int], facing: float, *,
-                   opening: np.ndarray | None = None) -> float:
+                   opening: np.ndarray | _Opening | None = None) -> float:
         """Estimate unseen cells in view, stopping hypothetical rays at observed obstacles and wall faces.
 
         A ray also stops at an occluder it would cross between two samples. After tracing, a cell the fused scans
@@ -413,10 +442,17 @@ class FrontierTracker:
         With ``opening`` (a flat mask of the edge's lip) a view gains for this edge only the cells seen along a ray
         that has entered the lip at or before them. Unseen cells a stand sees past some other edge, or through a
         gap beside this one, belong to that edge's views. Without it every counted cell in view gains.
+
+        With an ``_Opening`` (what detect passes) the rule is first lip entered: a cell is not counted only when every
+        ray reaching it entered another edge's lip before this edge's. A cell reached through no lip at all is still
+        counted: no other edge can claim it. The bare lip mask (r22's rule, kept for comparison) dropped such cells
+        too, and with them the V3+0 room behind frontier-14 (runs/fixloop/R2/r23-e10/probe/attr-ctl-V3s0).
         """
         entry = self._trace(state, point, facing, store=True)
         if opening is None:
             return NATS_PER_CELL * int(_counted(state, unknown, entry[0]).sum())
+        if isinstance(opening, _Opening):
+            return NATS_PER_CELL * int(_counted(state, unknown, _first_lip(entry, opening)).sum())
         return NATS_PER_CELL * int(_counted(state, unknown, _through(entry, opening)).sum())
 
     def _opening(self, state: MapState, lip: tuple[int, ...]) -> np.ndarray | None:
@@ -608,6 +644,18 @@ def _through(entry: tuple[np.ndarray, ...], opening: np.ndarray) -> np.ndarray:
     entered = np.logical_or.accumulate(valid & opening[np.where(valid, ray_cells, 0)], axis=1) & valid
     entered[:, :far_from] = False
     return np.unique(ray_cells[entered])
+
+
+def _first_lip(entry: tuple[np.ndarray, ...], opening: _Opening) -> np.ndarray:
+    """The traced far cells some ray reaches without entering a foreign lip before the edge's own, unique and flat."""
+    ray_cells, far_from = entry[4], int(entry[5][0])
+    valid = ray_cells >= 0
+    index = np.where(valid, ray_cells, 0)
+    own = np.logical_or.accumulate(valid & opening.own[index], axis=1)
+    foreign = np.logical_or.accumulate(valid & opening.foreign[index] & ~own, axis=1)
+    credited = valid & (own | ~foreign)
+    credited[:, :far_from] = False
+    return np.unique(ray_cells[credited])
 
 
 def _viewable(distance: np.ndarray, cell: tuple[int, int], view: _Viewpoint) -> bool:

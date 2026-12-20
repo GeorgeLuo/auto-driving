@@ -76,31 +76,43 @@ class FrontierTrackingTests(unittest.TestCase):
                 self.assertEqual(frontier.status, expected)
                 self.assertEqual(frontier.expected_gain > 0, expected == "open")
 
-    def test_a_view_gains_for_an_edge_only_what_it_sees_through_that_edge(self):
-        # V3+0 frontier-14 (102 targeted decisions d1817-2142), P3+1 frontier-61 and X+1 frontier-8/55 stayed open on
-        # unseen cells no ray through their own lip reached (runs/fixloop/R2/r22-e10/probe/open-*/summary.txt). Here
-        # an observed face covers the edge's lip while the unseen floor beside it stays in view. Every ray through
-        # the lip stops at the face, so the edge gains nothing and is not open; a gap in the face over the lip leaves
-        # rays through it, so the edge stays open. Without the lip restriction the covered edge stays open.
+    def test_a_view_gains_for_an_edge_only_what_it_does_not_first_see_through_another_edge(self):
+        # V3+0 frontier-14 (102 targeted decisions d1817-2142) and X+1 frontier-8 stayed open on unseen cells every ray
+        # reached through another edge's lip first (runs/fixloop/R2/r23-e10/probe/attr-ctl-*/summary.txt). r22 dropped
+        # every cell not reached through the edge's own lip; at V3+0 d71 that also dropped the cells frontier-14 saw
+        # through no lip at all (`"none": 58`), and the robot went home past a room (r22-e10 V3+0 d684).
+        # Here an observed face covers the edge's lip. With the floor beside it behind another edge's lip the covered
+        # edge gains nothing and is not open, while the other edge stays open. With the floor beside it behind no
+        # lip, the covered edge keeps those cells and stays open. A gap in the face over the lip keeps it open.
         width = MIN_FRONTIER_CELLS
         cut = GRID.cell(0.5, 0)[0]
         centre = GRID.cell(0, 0)[1]
         columns = np.arange(GRID.shape[1])
         covered = (columns >= centre - 2) & (columns < centre + width + 2)
+        wide = (columns >= centre - 4) & (columns < centre + width + 4)
         gap = (columns >= centre + 2) & (columns < centre + 4)
-        for name, face_columns, expected in (("lip covered", covered, "unresolved"),
-                                             ("gap over the lip", covered & ~gap, "open")):
+        for name, face_columns, other, expected in (
+            ("lip covered, beside it another edge", wide, ~wide, "unresolved"),
+            ("lip covered, beside it no edge", covered, None, "open"),
+            ("gap over the lip", covered & ~gap, None, "open"),
+        ):
             with self.subTest(name):
                 state, maybe, search = _search(width)
+                if other is not None:
+                    maybe[cut:cut + 2, other] = True
                 face = np.zeros(GRID.shape, bool)
                 face[cut, face_columns] = True
                 state = replace(state, gain_occluders=(state.observed == g.OCCUPIED) | face)
-                after, (frontier,) = self.tracker.detect(state, maybe, POSE, search)
+                after, frontiers = self.tracker.detect(state, maybe, POSE, search)
+                mine = cut * GRID.shape[1] + centre
+                (frontier,) = [f for f in frontiers if mine in after.frontier_lips[f.frontier_id]]
                 self.assertEqual(frontier.status, expected)
                 self.assertEqual(frontier.expected_gain > 0, expected == "open")
+                others = [f for f in frontiers if f is not frontier]
+                self.assertEqual(len(others), 0 if other is None else 2)  # one edge either side of the face
+                self.assertTrue(all(f.status == "open" and f.expected_gain > 0 for f in others))
                 x, z, facing = after.views[frontier.frontier_id]
-                stand = GRID.cell(x, z)
-                unrestricted = self.tracker._view_gain(after, search.unknown, stand, facing)
+                unrestricted = self.tracker._view_gain(after, search.unknown, GRID.cell(x, z), facing)
                 self.assertGreater(unrestricted, 0)  # the unseen floor beside the lip is in view either way
 
     def test_lip_restricted_gain_counts_only_cells_on_rays_that_entered_the_lip(self):
@@ -124,6 +136,25 @@ class FrontierTrackingTests(unittest.TestCase):
         behind[GRID.cell(-1.0, 0.0)] = True
         self.assertEqual(tracker._view_gain(state, search.unknown, stand, 0.0, opening=behind.ravel()), 0.0)
         self.assertIsNone(tracker._opening(state, ()))
+
+    def test_first_lip_rule_drops_only_cells_first_reached_through_another_lip(self):
+        from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.frontiers import _Opening
+
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        stand, tracker = GRID.cell(0.0, 0.0), self.tracker
+        cut = GRID.cell(0.5, 0)[0]
+        own = maybe.ravel().copy()
+        whole = tracker._view_gain(state, search.unknown, stand, 0.0)
+        strict = tracker._view_gain(state, search.unknown, stand, 0.0, opening=own)
+        # No other lip: nothing is claimed elsewhere, so the view keeps every cell (r22's mask kept only `strict`).
+        alone = tracker._view_gain(state, search.unknown, stand, 0.0, opening=_Opening(own, np.zeros_like(own)))
+        self.assertEqual(alone, whole)
+        self.assertLess(strict, whole)
+        # Every other cell on the cut is another edge's lip: a ray reaches unseen floor through it or through this lip.
+        row = np.zeros(GRID.shape, bool)
+        row[cut:cut + 2, :] = True
+        foreign = row.ravel() & ~own
+        self.assertEqual(tracker._view_gain(state, search.unknown, stand, 0.0, opening=_Opening(own, foreign)), strict)
 
     def test_identity_through_open_masked_reopened_unreachable_and_observed_closed(self):
         # CONSULT 20261214-203855 item 9: one identity through open, wall-face closure, reopening, unreachable and

@@ -78,10 +78,6 @@ class MapHistory:
     frontier_status: dict[str, str] = field(default_factory=dict)
     frontier_unbanned: dict[str, int] = field(default_factory=dict)
     last_frontier_closures: tuple[FrontierClosure, ...] = ()
-    # Gain-only. Per cell, how many fused scans traced it within gain range, unoccluded, and left it unknown
-    # with no floor, wall or moat evidence. Frontier view gain skips cells at EMPTY_LOOK_LIMIT; nothing else reads it.
-    empty_looks: np.ndarray | None = None
-    last_look: int = -1  # newest scan tick already counted into empty_looks
 
 
 @dataclass(frozen=True, eq=False)

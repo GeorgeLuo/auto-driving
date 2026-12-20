@@ -65,8 +65,6 @@ class RayMap:
     verified_sigma: np.ndarray | None = None  # grid-unit uncertainty of verified walls
     ray_stop: np.ndarray | None = None  # observed wall faces; they stop hypothetical gain rays only
     gain_seen: np.ndarray | None = None  # floor imaged at the cell centre; gain counting skips it, nothing else reads it
-    # Retained scans that carried rays: (scan tick, acquisition pose in this grid frame). Gain-only (empty_looks).
-    looks: tuple[tuple[int, MapPose], ...] = ()
 
 
 class MapPipeline:
@@ -161,7 +159,6 @@ class MapPipeline:
                          gain_occluders=occluders, gain_seen=rays.gain_seen).working_copy()
         if rays.places is not None:
             state = replace(state, places=rays.places, portals=rays.portals, current=rays.current)
-        state = self._record_looks(state, rays)
         state, estimate = self._derive(state, pose, inputs, rays=rays, unverified_floor=unverified_floor, graph_only=graph_only)
         if rays.places is None:
             return state, estimate
@@ -179,30 +176,6 @@ class MapPipeline:
             frontier_unbanned={key: value for key, value in state.frontier_unbanned.items() if key in active},
             view_cache=(self.view, occluders, state.view_rays),
         ), estimate
-
-    def _record_looks(self, state: MapState, rays: RayMap) -> MapState:
-        """Count, once per newly fused scan, the gain cells its own pose traced that it left without any evidence.
-
-        The trace is the gain trace (``FrontierTracker.gain_view``, current gain occluders) from the scan's
-        acquisition pose, after that scan is fused. A cell counts only while it is unknown, outside the certified
-        footprint, not centre-imaged floor and not in a wall moat. Only frontier view gain reads the counts.
-        """
-        new = [(tick, pose) for tick, pose in rays.looks if tick > state.last_look]
-        if not new:
-            return state
-        counts = np.zeros(self.grid.shape, np.uint8) if state.empty_looks is None else state.empty_looks.copy()
-        empty = (state.observed == g.UNKNOWN) & ~state.footprint_clear
-        if state.gain_seen is not None:
-            empty &= ~state.gain_seen
-        if rays.wall_moat is not None:
-            empty &= ~rays.wall_moat
-        flat, blank, occluders = counts.ravel(), empty.ravel(), state.occluders()
-        for _tick, pose in new:
-            cells = g.visible_floor_trace(self.grid, occluders, self.frontiers.gain_view, x=pose.x, z=pose.z,
-                                          heading=pose.heading, crossing=True)[0]
-            cells = cells[blank[cells]]
-            flat[cells] = np.minimum(flat[cells].astype(np.int16) + 1, 255).astype(np.uint8)
-        return replace(state, empty_looks=counts, last_look=max(tick for tick, _ in new))
 
     def _derive(
         self, state: MapState, pose: MapPose, inputs: UnderstandingInputs, *, rays: RayMap | None = None,

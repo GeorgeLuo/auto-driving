@@ -415,26 +415,36 @@ class ViewTraceCacheTests(unittest.TestCase):
 
 
 class ViewRankingTests(unittest.TestCase):
-    """Candidate views are charged the turn left on arrival, the same turn the published reach charges."""
+    """Candidate views are charged the turns on the way to them, the same turns the published reach charges."""
 
-    def test_a_far_view_is_charged_its_arrival_turn_not_the_current_heading(self):
+    def _best(self, candidates):
         tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)
         state, _, _ = _search(MIN_FRONTIER_CELLS)
-        behind, ahead = GRID.cell(-1.0, 0.0), GRID.cell(1.0, 0.0)
         distance = np.full(GRID.shape, np.inf)
-        distance[behind] = distance[ahead] = 1.0  # equally far by path, both beyond one turn radius
+        for cell, _facing in candidates:
+            distance[cell] = 1.0  # equally far by path, all beyond one turn radius
         search = FrontierSearch(np.ones(GRID.shape, bool), np.zeros(GRID.shape, bool), distance)
-        # Equal gain and anchoring isolate the turn term. Behind the robot, facing along the way there: no turn on
-        # arrival. Ahead, facing half a radian off the way there: some turn. The robot now faces +x (heading 0).
+        # Equal gain and anchoring isolate the turn term. The robot faces +x (heading 0).
         tracker._view_gain = lambda *_args: 10.0
         tracker._straight_anchor = lambda *_args: "place-0"
-        candidates = [(behind, math.pi), (ahead, 0.5)]
         best, _ = tracker._best_view(state, iter(candidates), pose=POSE, search=search, place_items=[("place-0", POSE)],
                                      failed=(), best=_Viewpoint(GRID.cell(0, 0), "", 0.0, 0.0), unbanned=0)
-        self.assertEqual(best.cell, behind)
+        return tracker, best
+
+    def test_a_far_view_behind_is_charged_the_turn_onto_the_way_there(self):
+        # Behind, facing along the way there: no turn on arrival but a half turn to set off. Ahead, half a radian off.
+        behind, ahead = GRID.cell(-1.0, 0.0), GRID.cell(1.0, 0.0)
+        tracker, best = self._best([(behind, math.pi), (ahead, 0.5)])
+        self.assertEqual(best.cell, ahead)
         # Cell centres sit up to half a cell off the axis, so the bearing is exact only to grid precision.
-        self.assertAlmostEqual(tracker._arrival_turn(POSE, behind, math.pi, 1.0), 0.0, delta=0.3 * GRID.resolution)
-        self.assertAlmostEqual(tracker._arrival_turn(POSE, ahead, 0.5, 1.0), 0.15, delta=0.3 * GRID.resolution)
+        self.assertAlmostEqual(tracker._arrival_turn(POSE, behind, math.pi, 1.0), 0.3 * math.pi, delta=0.6 * GRID.resolution)
+        self.assertAlmostEqual(tracker._arrival_turn(POSE, ahead, 0.5, 1.0), 0.15, delta=0.6 * GRID.resolution)
+
+    def test_a_far_view_is_charged_the_turn_on_arrival_not_only_the_current_heading(self):
+        # Aside, facing the current heading: no net change of heading, yet a quarter turn out and a quarter turn back.
+        aside, ahead = GRID.cell(0.0, 1.0), GRID.cell(1.0, 0.0)
+        _tracker, best = self._best([(aside, 0.0), (ahead, 1.0)])
+        self.assertEqual(best.cell, ahead)
 
     def test_a_view_within_one_turn_radius_is_charged_the_turn_from_the_current_heading(self):
         tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)

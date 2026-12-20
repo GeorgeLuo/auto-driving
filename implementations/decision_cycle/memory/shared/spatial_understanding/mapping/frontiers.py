@@ -314,7 +314,8 @@ class FrontierTracker:
         if not legacy_retirement(tick) and self._approach_stands(failed) >= MAX_STAND_CELLS:
             # The stand budget retires the edge whatever its candidates would gain. Count them anyway, so the
             # closure says whether the geometry was exhausted or the budget ran out first (attempt_horizon).
-            unbanned, remaining = self._measure_offers(state, middle, cells, pose, search, failed, facing, opening)
+            unbanned, remaining = self._measure_offers(state, middle, cells, pose, search=search, failed=failed,
+                                                       facing=facing, opening=opening)
             return _Viewpoint(middle, state.current, facing, 0.0, unbanned, remaining)
         banned = self._same_view(middle, facing, failed)
         best = _Viewpoint(middle, state.current, facing,
@@ -372,7 +373,7 @@ class FrontierTracker:
         return best, unbanned
 
     def _measure_offers(
-        self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, search: FrontierSearch,
+        self, state: MapState, middle: tuple[int, int], cells: np.ndarray, pose: MapPose, *, search: FrontierSearch,
         failed: tuple[tuple[float, float, float], ...], facing: float, opening: np.ndarray | _Opening | None,
     ) -> tuple[int, int]:
         """Reachable unbanned candidates (middle, sampled and ring), and how many of them gain, without scoring.
@@ -388,13 +389,7 @@ class FrontierTracker:
                 continue
             unbanned += 1
             entry = self._trace(state, point, view_facing, store=False)
-            if isinstance(opening, _Opening):
-                rays = _first_lip(entry, opening)
-            elif opening is None:
-                rays = entry[0]
-            else:
-                rays = _through(entry, opening)
-            remaining += bool(_counted(state, search.unknown, rays).any())
+            remaining += bool(_credited(state, search.unknown, entry, opening).any())
         return unbanned, remaining
 
     def _ring_candidates(self, middle: tuple[int, int]) -> Iterator[tuple[tuple[int, int], float]]:
@@ -481,11 +476,7 @@ class FrontierTracker:
         too, and with them the V3+0 room behind frontier-14 (runs/fixloop/R2/r23-e10/probe/attr-ctl-V3s0).
         """
         entry = self._trace(state, point, facing, store=True)
-        if opening is None:
-            return NATS_PER_CELL * int(_counted(state, unknown, entry[0]).sum())
-        if isinstance(opening, _Opening):
-            return NATS_PER_CELL * int(_counted(state, unknown, _first_lip(entry, opening)).sum())
-        return NATS_PER_CELL * int(_counted(state, unknown, _through(entry, opening)).sum())
+        return NATS_PER_CELL * int(_credited(state, unknown, entry, opening).sum())
 
     def _opening(self, state: MapState, lip: tuple[int, ...]) -> np.ndarray | None:
         """The lip as a flat mask for ``_view_gain``; None (every cell in view gains) for an empty lip."""
@@ -667,6 +658,16 @@ def _counted(state: MapState, unknown: np.ndarray, rays: np.ndarray) -> np.ndarr
     if state.gain_seen is not None:
         counted = counted & ~state.gain_seen.ravel()[rays]
     return counted
+
+
+def _credited(state: MapState, unknown: np.ndarray, entry: tuple[np.ndarray, ...],
+              opening: np.ndarray | _Opening | None) -> np.ndarray:
+    """Per traced cell a view is credited with for its edge: every counted cell, or by the opening's lip rule."""
+    if opening is None:
+        return _counted(state, unknown, entry[0])
+    if isinstance(opening, _Opening):
+        return _counted(state, unknown, _first_lip(entry, opening))
+    return _counted(state, unknown, _through(entry, opening))
 
 
 def _through(entry: tuple[np.ndarray, ...], opening: np.ndarray) -> np.ndarray:

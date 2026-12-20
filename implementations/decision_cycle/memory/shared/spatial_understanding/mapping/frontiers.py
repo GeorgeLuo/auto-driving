@@ -510,13 +510,17 @@ class FrontierTracker:
 
     def _sees_opening(self, state: MapState, view: _Viewpoint, cells: np.ndarray, maybe: np.ndarray,
                       search: FrontierSearch) -> bool:
-        """Whether ``view`` counts at least one witness cell of this edge (an unknown cell behind its lip)."""
+        """Whether ``view``'s rays reach at least one witness cell of this edge (an unknown cell behind its lip).
+
+        The test reads the traced cells, not the counted ones. A witness cell whose centre the fused scans already
+        imaged (``MapState.gain_seen``) adds no gain but is still unknown in ``observed`` and never stops a ray, so a
+        view reaching it still looks into this opening. Occluders stop rays, so a wall-face witness is never reached.
+        """
         witness = self._lip_witness(state, self._lip_indices(cells, maybe), search)
         if not witness:
             return False
         rays = self._trace(state, view.cell, view.facing, store=True)[0]
-        counted = rays[_counted(state, search.unknown, rays)]
-        return bool(np.isin(counted, np.asarray(witness, dtype=np.intp)).any())
+        return bool(np.isin(rays, np.asarray(witness, dtype=np.intp)).any())
 
     def _count_unknown_flat(self, state: MapState, indices: tuple[int, ...]) -> int:
         if not indices:

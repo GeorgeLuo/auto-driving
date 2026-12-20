@@ -22,7 +22,7 @@ from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.
     wrap,
 )
 
-MIN_FRONTIER_CELLS = 6  # cells to found a frontier; a tracked edge below this keeps its identity while a view gains
+MIN_FRONTIER_CELLS = 6  # cells to found a frontier; a tracked edge below this keeps its identity while a view gains into it
 FRONTIER_MATCH = 0.18  # action-seconds
 FACING_RADIUS = 0.225  # action-seconds
 UNRESOLVED_AFTER = 3  # failed approaches before a frontier is unresolved
@@ -144,6 +144,11 @@ class FrontierTracker:
                         "unreachable" if not np.isfinite(search.distance[cell]) else "viewpoints_exhausted"
                     )
                     drop_unbanned[tracked] = viewpoint.unbanned
+                continue
+            if not founding and not self._sees_opening(state, viewpoint, cells, maybe, search):
+                # A shrunken fragment keeps its identity on gain through its own opening, not on unrelated floor the
+                # same view reaches elsewhere: when the view counts none of the unknown cells behind this fragment's
+                # lip, nothing shows the opening persists. The identity is not claimed observed or exhausted here.
                 continue
             state, frontier_id = self._identity(state, unmatched, wx, wz)
             found.append((frontier_id, wx, wz))
@@ -502,6 +507,16 @@ class FrontierTracker:
         radius = 1.5 * self.grid.resolution if search.support_radius is None else search.support_radius
         near = g.within_radius(cells, radius, self.grid.resolution)
         return tuple(int(index) for index in np.flatnonzero(near & search.unknown & (state.observed == g.UNKNOWN)))
+
+    def _sees_opening(self, state: MapState, view: _Viewpoint, cells: np.ndarray, maybe: np.ndarray,
+                      search: FrontierSearch) -> bool:
+        """Whether ``view`` counts at least one witness cell of this edge (an unknown cell behind its lip)."""
+        witness = self._lip_witness(state, self._lip_indices(cells, maybe), search)
+        if not witness:
+            return False
+        rays = self._trace(state, view.cell, view.facing, store=True)[0]
+        counted = rays[_counted(state, search.unknown, rays)]
+        return bool(np.isin(counted, np.asarray(witness, dtype=np.intp)).any())
 
     def _count_unknown_flat(self, state: MapState, indices: tuple[int, ...]) -> int:
         if not indices:

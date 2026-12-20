@@ -56,6 +56,28 @@ class FrontierTrackingTests(unittest.TestCase):
         self.assertEqual([(c.frontier_id, c.closure_kind) for c in self.tracker.frontier_closures],
                          [(name, "viewpoints_exhausted")])
 
+    def test_shrunken_edge_is_not_kept_by_gain_its_view_finds_elsewhere(self):
+        # P2+1 r10 d7-d10: a 4-cell fragment with one witness cell stayed open at 622-730 nats from floor elsewhere in
+        # its view. A fragment keeps its identity only when the view counts a cell behind its own lip.
+        state, maybe, search = _search(MIN_FRONTIER_CELLS)
+        state, founded = self.tracker.detect(state, maybe, POSE, search)
+        name = founded[0].frontier_id
+        shrunk, maybe, search = _search(1)
+        cut, centre = GRID.cell(0.5, 0)[0], GRID.cell(0, 0)[1]
+        # Everything within the support radius of the fragment's lip is seen floor; unseen floor lies beyond it.
+        shrunk.observed[cut - 2:cut + 5, centre - 3:centre + 5] = g.FREE
+        search = replace(search, unknown=shrunk.observed == g.UNKNOWN)
+        tracker = FrontierTracker(GRID, POSE, g.GridView(1.6, 0.12, 3.0), full_speed=1, turn_radius=0.3)
+        view = tracker._viewpoint(shrunk, _edge_middle(np.argwhere(search.standable & g.within_radius(
+            maybe, 1.5 * GRID.resolution, GRID.resolution)), search.distance),
+            np.argwhere(search.standable & g.within_radius(maybe, 1.5 * GRID.resolution, GRID.resolution)), POSE,
+            search=search)
+        self.assertGreater(view.gain, 0)  # the view still gains on unrelated floor
+        _, kept = self.tracker.detect(replace_observed(state, shrunk), maybe, POSE, search)
+        self.assertEqual(kept, ())
+        self.assertEqual([(c.frontier_id, c.closure_kind) for c in self.tracker.frontier_closures],
+                         [(name, "identity_lost")])
+
     def test_edge_below_the_founding_size_founds_nothing_and_never_takes_a_founding_edges_identity(self):
         state, maybe, search = _search(1)
         _, founded = self.tracker.detect(state, maybe, POSE, search)

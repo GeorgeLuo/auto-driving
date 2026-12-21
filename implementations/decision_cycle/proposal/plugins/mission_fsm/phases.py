@@ -82,6 +82,7 @@ class PhaseState:
     prev_stamp_ms: int = 0
     guard: GraphAnchor | None = None  # ray anchor for a graph-pose stop, this dock visit
     guard_view: GuardView | None = None  # last graph tick the stop guard considered
+    surveyed: tuple[tuple[object, ...], ...] = ()  # the evidence each survey of this approach was entered on
 
     def risk_eps(self, config: MissionConfig) -> float:
         """Keep the same clearance quantile through recovery, safe hold and resumption."""
@@ -142,11 +143,16 @@ def _moving(state: PhaseState, contract: SpatialContract, status: FilterStatus,
     stalled = (contract.progress is not None and contract.progress.stuck_suspected
                and tick - state.since >= config.stall_after)
     need = survey_need(state, contract)
+    if state.phase in ("explore", "loop_close") and need is not None and _served(state, contract, need):
+        # A survey already ran on this evidence for this approach. Entering it again would
+        # restart the stall and idle windows, so the stall or recovery path must run instead.
+        need = None
     if stalled:
         if need is not None:
             # A budgeted survey can open an arc before an escape is needed.
-            phase = "epistemic_probe" if state.phase in EXPLORING else "safe_hold"
-            return _enter(state, phase, tick, resume=state.phase)
+            if state.phase in EXPLORING:
+                return _enter_survey(state, contract, need, tick, resume=state.phase)
+            return _enter(state, "safe_hold", tick, resume=state.phase)
         if state.phase in EXPLORING:
             # The allowed window without progress has expired. Attribute the
             # failure after recovery, whose escalation has its own signal.
@@ -248,15 +254,19 @@ def _reset_anchor(state: PhaseState, contract: SpatialContract) -> PhaseState:
 def _explore(state: PhaseState, contract: SpatialContract, config: MissionConfig, tick: int) -> PhaseState:
     if state.phase == "epistemic_probe" and (survey_need(state, contract) is None or tick - state.since >= 6):
         state = _enter(state, "explore", tick)
-    elif state.phase == "explore" and state.idle and survey_need(state, contract) is not None:
-        return _enter(state, "epistemic_probe", tick)
+    # Arrival and the approach budget are checked before any survey, so an expired or
+    # reached target is set aside on this tick rather than surveyed for.
     state = _note_arrival(state, contract, config, tick)
+    if state.phase == "explore" and state.idle and state.abandoned is None:
+        need = survey_need(state, contract)
+        if need is not None and not _served(state, contract, need):
+            return _enter_survey(state, contract, need, tick)
     resting, given_up = _waiting(state, config, tick)
     target = choose_target(contract, state.target, config, tick, resting=resting, given_up=given_up)
     if target is not None and target != state.target:
         chosen = next(item for item in contract.graph.frontiers if item.frontier_id == target)
         budget = tick + config.approach_ticks + round(config.approach_per_reach * chosen.reach_cost)
-        return replace(state, target=target, target_budget=budget, empty=0)
+        return replace(state, target=target, target_budget=budget, empty=0, surveyed=())
     if target is not None:
         return replace(state, empty=0)
     state = replace(state, target=None, empty=state.empty + 1)
@@ -283,12 +293,36 @@ def _note_arrival(state: PhaseState, contract: SpatialContract, config: MissionC
                    abandon_kind="arrival" if reached else "approach")
 
 
+def _survey_evidence(state: PhaseState, contract: SpatialContract, need: EpistemicNeed) -> tuple[object, ...]:
+    """What a survey request rests on: the target's published view, the requested bearing and the open set.
+
+    Memory republishes these when observations change them, so an equal tuple means
+    the survey would be asked again on unchanged evidence.
+    """
+    frontier = next((item for item in contract.graph.frontiers if item.frontier_id == state.target), None)
+    view = None if frontier is None else (frontier.frontier_id, frontier.x, frontier.z, frontier.facing,
+                                          frontier.expected_gain, frontier.anchor)
+    opened = tuple(sorted(item.frontier_id for item in contract.graph.frontiers if item.status == "open"))
+    return (view, need.axis, need.excitation, need.bearing, opened)
+
+
+def _served(state: PhaseState, contract: SpatialContract, need: EpistemicNeed) -> bool:
+    return state.target is not None and _survey_evidence(state, contract, need) in state.surveyed
+
+
+def _enter_survey(state: PhaseState, contract: SpatialContract, need: EpistemicNeed, tick: int, *,
+                  resume: Phase | None = None) -> PhaseState:
+    evidence = _survey_evidence(state, contract, need)
+    surveyed = replace(state, surveyed=(*state.surveyed, evidence) if state.target is not None else ())
+    return _enter(surveyed, "epistemic_probe", tick, resume=resume)
+
+
 def _defer_target(state: PhaseState, config: MissionConfig, tick: int) -> PhaseState:
     assert state.target is not None
     prior = next((count for frontier_id, count, _ in state.reached if frontier_id == state.target), 0)
     times = min(config.max_arrivals, prior + 1)
     others = tuple(entry for entry in state.reached if entry[0] != state.target)
-    return replace(state, target=None, reached=(*others, (state.target, times,
+    return replace(state, target=None, surveyed=(), reached=(*others, (state.target, times,
                                                           tick + config.revisit_ticks * 2 ** (times - 1))))
 
 

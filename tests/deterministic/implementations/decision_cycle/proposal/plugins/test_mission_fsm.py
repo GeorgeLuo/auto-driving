@@ -1,4 +1,5 @@
 from dataclasses import replace
+import math
 import unittest
 
 from implementations.decision_cycle.memory.shared.spatial_contract.values import ContactEvent, EpistemicNeed, Progress, RiskBudget
@@ -204,6 +205,51 @@ class MissionTests(unittest.TestCase):
                         progress=Progress(25, 0.7, 0.01, True))
         decision = self.decide(2, seam)
         self.assertEqual((decision.phase, decision.serving), ("epistemic_probe", need))
+
+    def _idle_probe_seam(self, *, gain=1.0):
+        need = EpistemicNeed("parallax_at", "rotational_sweep", math.pi, 1, "moderate_speed", 10 ** 6, 0.15)
+        seam = contract(needs=(need,), risk=RiskBudget(0, 0, 0, 0.02, 0.02, 0.25))
+        return replace(seam, graph=replace(seam.graph, frontiers=(frontier(gain=gain),)))
+
+    def _idle(self, tick, seam):
+        FILTER.write(self.shared, FilterOutcome(tick - 1, "no_candidate", None, None, "no plan"))
+        self.plugin.propose(context(self.shared, tick, replace(seam, frame_index=tick)))
+        return MISSION.read(self.shared)
+
+    def test_an_unchanged_survey_is_served_once_per_approach_then_recovery_runs(self):
+        self.plugin = MissionFsm(approach_ticks=1000, stall_after=1000)
+        seam = self._idle_probe_seam()
+        self.shared[STATE_KEY] = PhaseState(phase="explore", target="edge", target_budget=1000, since=1)
+        phases = [self._idle(2, seam).phase]
+        for tick in range(3, 6):
+            phases.append(self.decide(tick, replace(seam, frame_index=tick)).phase)
+        # The survey ends after its six ticks; then idle explore decisions follow.
+        phases += [self._idle(tick, seam).phase for tick in range(6, 15)]
+        # One survey, then idle runs to idle_ticks on the same evidence and recovery takes over.
+        self.assertEqual(phases[0], "epistemic_probe")
+        self.assertEqual(phases.count("epistemic_probe"), phases.index("explore"))
+        self.assertNotIn("epistemic_probe", phases[phases.index("explore"):])
+        self.assertEqual(phases[-1], "recover")
+        self.assertEqual(self.shared[STATE_KEY].target, "edge")
+
+    def test_new_evidence_for_the_approach_permits_a_fresh_survey(self):
+        self.plugin = MissionFsm(approach_ticks=1000, stall_after=1000)
+        seam = self._idle_probe_seam()
+        self.shared[STATE_KEY] = PhaseState(phase="explore", target="edge", target_budget=1000, since=1)
+        self.assertEqual(self._idle(2, seam).phase, "epistemic_probe")
+        self.shared[STATE_KEY] = replace(self.shared[STATE_KEY], phase="explore", since=3, idle=1)
+        self.assertEqual(self._idle(4, seam).phase, "explore")
+        changed = self._idle_probe_seam(gain=0.5)
+        self.assertEqual(self._idle(5, changed).phase, "epistemic_probe")
+
+    def test_an_expired_approach_is_set_aside_on_a_survey_tick_not_surveyed_for(self):
+        self.plugin = MissionFsm(approach_ticks=1000, stall_after=1000)
+        seam = self._idle_probe_seam()
+        self.shared[STATE_KEY] = PhaseState(phase="explore", target="edge", target_budget=2, since=1, idle=1)
+        decision = self._idle(3, seam)
+        self.assertEqual((decision.abandoned, decision.abandon_kind), ("edge", "approach"))
+        self.assertNotEqual(decision.phase, "epistemic_probe")
+        self.assertEqual(self.shared[STATE_KEY].surveyed, ())
 
     def test_fresh_contact_goes_to_recovery(self):
         seam = contract()

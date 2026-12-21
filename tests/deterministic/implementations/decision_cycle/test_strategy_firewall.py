@@ -28,7 +28,7 @@ from implementations.decision_cycle.plan.plugins.risk_filter.plugin import RiskF
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
 from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import (
-    APPROACH_KEY, COMMIT_KEY, SUBGOAL_KEY, FrontierExplorer,
+    APPROACH_KEY, COMMIT_KEY, PROGRESS_KEY, SUBGOAL_KEY, FrontierExplorer,
 )
 from implementations.decision_cycle.proposal.plugins.homing.plugin import (
     DOCK_KEY, HOME_KEY, PENDING_KEY, REACQUIRE_KEY, Homing,
@@ -47,6 +47,7 @@ READABLE = frozenset({
 PRIVATE_READS = frozenset({
     ("proposal/frontier_explorer", APPROACH_KEY),
     ("proposal/frontier_explorer", COMMIT_KEY),
+    ("proposal/frontier_explorer", PROGRESS_KEY),
     ("proposal/frontier_explorer", SUBGOAL_KEY),
     ("proposal/homing", DOCK_KEY),
     ("proposal/homing", HOME_KEY),

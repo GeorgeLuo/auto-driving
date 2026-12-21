@@ -3,8 +3,8 @@ from math import pi
 import unittest
 
 from implementations.decision_cycle.proposal.plugins.frontier_explorer.plugin import (
-    COMMIT_KEY, SUBGOAL_KEY, ExploreCommit, FrontierExplorer, SubgoalState, _goal_with_hysteresis, _held_waypoint,
-    goal_for,
+    COMMIT_KEY, PROGRESS_KEY, SUBGOAL_KEY, ExploreCommit, FrontierExplorer, RouteProgress, SubgoalState,
+    _exploration_goal, _goal_with_hysteresis, _held_waypoint, goal_for,
 )
 from tests.deterministic.implementations.decision_cycle.spatial_fixtures import (
     context, contract, envelope, fix, frontier, mission, place, portal,
@@ -51,6 +51,28 @@ class FrontierExplorerTests(unittest.TestCase):
                 goal, _ = _goal_with_hysteresis(released, edge, 0.02, held)
                 self.assertNotEqual(goal[2], "waypoint")
         self.assertIsNone(_held_waypoint(replace(seam, envelope=envelope(0.2)), edge, held, 2.0))
+
+    def test_a_reached_route_place_continues_forward_not_back_to_the_place_before(self):
+        # The body stands at "b", the held place; "a" precedes it on the route just outside the reach radius.
+        graph = replace(contract().graph, current_place="start",
+                        places=(place("start", -0.4), place("a", -0.2), place("b", 0.05), place("c", 0.6),
+                                place("anchor", 1.2)),
+                        portals=(portal("start", "a"), portal("a", "b"), portal("b", "c"), portal("c", "anchor")))
+        seam = contract(graph=graph, envelope=envelope(0.1))
+        edge = replace(frontier(x=1.5), anchor="anchor")
+        shared = {SUBGOAL_KEY: SubgoalState("edge", "place", place_id="b")}
+        (goal, _, via), held = _exploration_goal(shared, seam, edge, 0.02)
+        self.assertEqual((goal, via, held.place_id), ((0.6, 0.0), "c", "c"))
+        self.assertEqual(shared[PROGRESS_KEY], RouteProgress("edge", 0, ("b",)))
+        # Without the reached place on record the first upcoming place is offered, as before.
+        (_, _, via), _ = _exploration_goal({SUBGOAL_KEY: SubgoalState("edge", "place", place_id="c")}, seam, edge, 0.02)
+        self.assertEqual(via, "a")
+        # A failed approach starts the record afresh.
+        retry = replace(edge, failed_attempts=1)
+        shared[SUBGOAL_KEY] = held
+        _exploration_goal(shared, seam, retry, 0.02)
+        self.assertEqual(shared[PROGRESS_KEY].failed_attempts, 1)
+        self.assertEqual(shared[PROGRESS_KEY].passed, ())
 
     def test_gap_holds_until_reached_occluded_or_directly_clear(self):
         seam = contract(envelope=envelope(0.6, provenance="abstain"))

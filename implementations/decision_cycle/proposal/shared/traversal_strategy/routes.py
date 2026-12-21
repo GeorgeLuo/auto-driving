@@ -167,14 +167,8 @@ def route_waypoint(
         return None
     places = {place.place_id: place for place in graph.places}
     path = route(graph, graph.current_place, goal) or []
-    # Places up to the furthest one the body already stands at are behind it. Offering them
-    # again turns a reached waypoint back into the one before it, and the body shuttles between
-    # two neighbours instead of continuing along the route.
-    passed = max((index for index, place_id in enumerate(path) if index > 0
-                  and math.hypot(*body_point(fix, places[place_id].x, places[place_id].z)) <= WAYPOINT_REACHED),
-                 default=0)
     upcoming = []
-    for place_id in path[passed + 1:]:
+    for place_id in path[1:]:
         if place_id in exclude:
             continue
         place = places[place_id]

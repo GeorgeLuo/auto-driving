@@ -47,6 +47,7 @@ RETRY_ALIGN_WITHIN = 0.25  # close in farther before repeating an unsuccessful a
 APPROACH_KEY = "proposal.frontier_explorer.opening"
 SUBGOAL_KEY = "proposal.frontier_explorer.subgoal"
 COMMIT_KEY = "proposal.frontier_explorer.commit"
+PROGRESS_KEY = "proposal.frontier_explorer.route_progress"
 
 Goal = tuple[tuple[float, float], float | None, str]
 
@@ -58,6 +59,15 @@ class SubgoalState:
     place_id: str | None = None
     point: tuple[float, float] | None = None
     heading: float | None = None
+
+
+@dataclass(frozen=True)
+class RouteProgress:
+    """Route places commanded and reached during one approach to one frontier."""
+
+    frontier_id: str
+    failed_attempts: int  # the approach this belongs to: memory counts each failed one
+    passed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -161,6 +171,7 @@ def _subgoal_for(shared: SharedMemory, target: str | None) -> SubgoalState | Non
 def _exploration_goal(shared: SharedMemory, contract: SpatialContract, frontier: Frontier,
                       eps: float) -> tuple[Goal, SubgoalState | None]:
     held = _subgoal_for(shared, frontier.frontier_id)
+    progress = _route_progress(shared, contract, frontier, held)
     if frontier.failed_attempts > 0:
         opening = shared.get(APPROACH_KEY)
         approach = opening if isinstance(opening, OpeningApproach) else None
@@ -168,7 +179,37 @@ def _exploration_goal(shared: SharedMemory, contract: SpatialContract, frontier:
         shared[APPROACH_KEY] = approach
         if staged is not None:
             return staged, None
-    return _goal_with_hysteresis(contract, frontier, eps, held)
+    return _goal_with_hysteresis(contract, frontier, eps, held, behind=_behind(contract, frontier, progress))
+
+
+def _route_progress(shared: SharedMemory, contract: SpatialContract, frontier: Frontier,
+                    held: SubgoalState | None) -> RouteProgress:
+    """Record a held route place once the body reaches it. A new frontier or a new approach starts afresh."""
+    kept = shared.get(PROGRESS_KEY)
+    progress = kept if isinstance(kept, RouteProgress) else None
+    if progress is None or (progress.frontier_id, progress.failed_attempts) != (frontier.frontier_id,
+                                                                                frontier.failed_attempts):
+        progress = RouteProgress(frontier.frontier_id, frontier.failed_attempts)
+    fix = contract.origin_fix
+    place = None if held is None or held.kind != "place" else next(
+        (node for node in contract.graph.places if node.place_id == held.place_id), None)
+    if (fix is not None and place is not None and place.place_id not in progress.passed
+            and math.hypot(*body_point(fix, place.x, place.z)) <= WAYPOINT_REACHED):
+        progress = replace(progress, passed=(*progress.passed, place.place_id))
+    shared[PROGRESS_KEY] = progress
+    return progress
+
+
+def _behind(contract: SpatialContract, frontier: Frontier, progress: RouteProgress) -> frozenset[str]:
+    """Route places up to the furthest one this approach commanded and reached.
+
+    Offering one of them again sends the body back along the route it has already driven,
+    and two neighbouring places can then take turns as the waypoint without progress.
+    """
+    graph = contract.graph
+    path = (route(graph, graph.current_place, frontier.anchor) or []) if graph.current_place else []
+    reached = [index for index, place_id in enumerate(path) if place_id in progress.passed]
+    return frozenset(path[:max(reached) + 1]) if reached else frozenset()
 
 
 def stage_opening(contract: SpatialContract, frontier: Frontier, approach: OpeningApproach | None, eps: float
@@ -215,7 +256,7 @@ def goal_for(contract: SpatialContract, frontier: Frontier, eps: float) -> Goal:
 
 
 def _goal_with_hysteresis(contract: SpatialContract, frontier: Frontier, eps: float,
-                          held: SubgoalState | None) -> tuple[Goal, SubgoalState | None]:
+                          held: SubgoalState | None, *, behind: frozenset[str] = frozenset()) -> tuple[Goal, SubgoalState | None]:
     fix, graph = contract.origin_fix, contract.graph
     frontier_id = frontier.frontier_id
     view = (frontier.x, frontier.z), frontier.facing, "view"
@@ -233,7 +274,7 @@ def _goal_with_hysteresis(contract: SpatialContract, frontier: Frontier, eps: fl
         if waypoint is not None:
             return waypoint, held
     if hidden:
-        return _occluded_goal(contract, frontier, ahead, z_score)
+        return _occluded_goal(contract, frontier, ahead, z_score, behind=behind)
     aim = bearing + fix.heading
     align_within = RETRY_ALIGN_WITHIN if frontier.failed_attempts else ALIGN_WITHIN
     if held is not None and held.kind == "view" and contract.kinematics is not None:
@@ -244,14 +285,14 @@ def _goal_with_hysteresis(contract: SpatialContract, frontier: Frontier, eps: fl
 
 
 def _occluded_goal(contract: SpatialContract, frontier: Frontier, ahead: tuple[float, float],
-                   z_score: float) -> tuple[Goal, SubgoalState]:
+                   z_score: float, *, behind: frozenset[str] = frozenset()) -> tuple[Goal, SubgoalState]:
     distance, bearing = math.hypot(*ahead), math.atan2(ahead[1], ahead[0])
     frontier_id = frontier.frontier_id
     # A short clear ray can end on the near side of a wall. Look for a
     # bearing that carries the body past it before committing to a detour.
     gap = open_bearing(contract.envelope, ahead, z_score, depth=max(GAP_DEPTH, distance), inset=2)
     if gap is None or abs(math.remainder(gap[0] - bearing, math.tau)) >= 0.7:
-        waypoint = route_waypoint(contract, frontier.anchor, z_score)
+        waypoint = route_waypoint(contract, frontier.anchor, z_score, exclude=behind)
         if waypoint is not None:
             return (waypoint[0], None, waypoint[1]), SubgoalState(frontier_id, "place", place_id=waypoint[1])
         gap = open_bearing(contract.envelope, ahead, z_score, depth=min(GAP_DEPTH, distance), inset=1)

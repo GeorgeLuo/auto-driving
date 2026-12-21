@@ -82,7 +82,7 @@ class PhaseState:
     prev_stamp_ms: int = 0
     guard: GraphAnchor | None = None  # ray anchor for a graph-pose stop, this dock visit
     guard_view: GuardView | None = None  # last graph tick the stop guard considered
-    surveyed: tuple[SurveyRecord, ...] = ()  # the evidence each survey of this approach was entered on
+    surveyed: tuple[tuple[object, ...], ...] = ()  # the evidence each survey of this approach was entered on
 
     def risk_eps(self, config: MissionConfig) -> float:
         """Keep the same clearance quantile through recovery, safe hold and resumption."""
@@ -292,47 +292,17 @@ def _note_arrival(state: PhaseState, contract: SpatialContract, config: MissionC
                    abandon_kind="arrival" if reached else "approach")
 
 
-@dataclass(frozen=True)
-class SurveyRecord:
-    """The evidence one survey of the current approach was entered on."""
+def _survey_evidence(state: PhaseState, contract: SpatialContract, need: EpistemicNeed) -> tuple[object, ...]:
+    """What a survey request rests on: the target's published view, the requested bearing and the open set.
 
-    key: tuple[object, ...]  # the target's published view, the request and the open set
-    clearance: tuple[float, float] | None  # (tau, sigma) of the envelope at the requested bearing
-
-
-def _survey_evidence(state: PhaseState, contract: SpatialContract, need: EpistemicNeed) -> SurveyRecord:
-    """What a survey request rests on: the target's published view, the request, the open set and the
-    clearance the survey would look into.
-
-    Memory republishes the view and the open set when observations change them. Clearance at the
-    requested bearing changes when the body moves or the map in that direction changes, without any
-    republished view, so it is kept beside them.
+    Memory republishes these when observations change them, so an equal tuple means
+    the survey would be asked again on unchanged evidence.
     """
     frontier = next((item for item in contract.graph.frontiers if item.frontier_id == state.target), None)
     view = None if frontier is None else (frontier.frontier_id, frontier.x, frontier.z, frontier.facing,
                                           frontier.expected_gain, frontier.anchor)
     opened = tuple(sorted(item.frontier_id for item in contract.graph.frontiers if item.status == "open"))
-    return SurveyRecord((view, need.axis, need.excitation, need.bearing, opened),
-                        _clearance_at(contract, need.bearing))
-
-
-def _clearance_at(contract: SpatialContract, bearing: float) -> tuple[float, float] | None:
-    envelope = contract.envelope
-    if not envelope.bearings:
-        return None
-    index = min(range(len(envelope.bearings)),
-                key=lambda k: abs(math.remainder(envelope.bearings[k] - bearing, math.tau)))
-    return envelope.tau[index], envelope.sigma[index]
-
-
-def _same_evidence(seen: SurveyRecord, now: SurveyRecord) -> bool:
-    """Equal request and view, and clearance within the larger of the two calibrated sigmas."""
-    if seen.key != now.key:
-        return False
-    if seen.clearance is None or now.clearance is None:
-        return seen.clearance == now.clearance
-    (tau_seen, sigma_seen), (tau_now, sigma_now) = seen.clearance, now.clearance
-    return abs(tau_now - tau_seen) <= max(sigma_seen, sigma_now)
+    return (view, need.axis, need.excitation, need.bearing, opened)
 
 
 def _repeats_a_survey(state: PhaseState, contract: SpatialContract, need: EpistemicNeed | None) -> bool:
@@ -355,10 +325,7 @@ def _idle_survey(state: PhaseState, contract: SpatialContract) -> EpistemicNeed 
 
 
 def _served(state: PhaseState, contract: SpatialContract, need: EpistemicNeed) -> bool:
-    if state.target is None:
-        return False
-    now = _survey_evidence(state, contract, need)
-    return any(_same_evidence(seen, now) for seen in state.surveyed)
+    return state.target is not None and _survey_evidence(state, contract, need) in state.surveyed
 
 
 def _enter_survey(state: PhaseState, contract: SpatialContract, need: EpistemicNeed, tick: int, *,

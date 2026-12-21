@@ -63,11 +63,15 @@ class SubgoalState:
 
 @dataclass(frozen=True)
 class RouteProgress:
-    """Route places commanded and reached during one approach to one frontier."""
+    """The route step one approach to one frontier is driving: the held place it reached and the next one.
+
+    It describes the step only while the current route still takes it. A reroute, a new
+    approach or another plugin taking charge ends it.
+    """
 
     frontier_id: str
     failed_attempts: int  # the approach this belongs to: memory counts each failed one
-    passed: tuple[str, ...] = ()
+    step: tuple[str, str] | None = None  # (reached place, the place after it on the route when reached)
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,7 @@ class FrontierExplorer:
         if contract is None or mission is None or mission.active_plugin != self.plugin_id:
             shared.pop(SUBGOAL_KEY, None)
             shared.pop(COMMIT_KEY, None)
+            shared.pop(PROGRESS_KEY, None)
             return inactive(self.plugin_id, context, "not in charge")
         frontier = next((item for item in contract.graph.frontiers if item.frontier_id == mission.target), None)
         if frontier is None:
@@ -191,11 +196,29 @@ def _route_progress(shared: SharedMemory, contract: SpatialContract, frontier: F
     if progress is None or (progress.frontier_id, progress.failed_attempts) != (approach.frontier_id,
                                                                                 approach.failed_attempts):
         progress = approach
+    path = _route_to(contract, frontier)
+    if progress.step is not None and not _takes_step(path, progress.step):
+        progress = replace(progress, step=None)
     reached = _reached_place(contract, held)
-    if reached is not None and reached not in progress.passed:
-        progress = replace(progress, passed=(*progress.passed, reached))
+    if reached is not None and reached in path[:-1]:
+        progress = replace(progress, step=(reached, path[path.index(reached) + 1]))
     shared[PROGRESS_KEY] = progress
     return progress
+
+
+def _route_to(contract: SpatialContract, frontier: Frontier) -> list[str]:
+    graph = contract.graph
+    if graph.current_place is None:
+        return []
+    return route(graph, graph.current_place, frontier.anchor) or []
+
+
+def _takes_step(path: list[str], step: tuple[str, str]) -> bool:
+    """Whether the route still goes from the reached place straight to the same next place."""
+    reached, following = step
+    if reached not in path[:-1]:
+        return False
+    return path[path.index(reached) + 1] == following
 
 
 def _reached_place(contract: SpatialContract, held: SubgoalState | None) -> str | None:
@@ -210,15 +233,15 @@ def _reached_place(contract: SpatialContract, held: SubgoalState | None) -> str 
 
 
 def _behind(contract: SpatialContract, frontier: Frontier, progress: RouteProgress) -> frozenset[str]:
-    """Route places up to the furthest one this approach commanded and reached.
+    """Route places up to the reached place of the step being driven, while the route still takes it.
 
-    Offering one of them again sends the body back along the route it has already driven,
-    and two neighbouring places can then take turns as the waypoint without progress.
+    Offering one of them again sends the body back along the step it has just driven, and two
+    neighbouring places can then take turns as the waypoint without progress.
     """
-    graph = contract.graph
-    path = (route(graph, graph.current_place, frontier.anchor) or []) if graph.current_place else []
-    reached = [index for index, place_id in enumerate(path) if place_id in progress.passed]
-    return frozenset(path[:max(reached) + 1]) if reached else frozenset()
+    path = _route_to(contract, frontier)
+    if progress.step is None or not _takes_step(path, progress.step):
+        return frozenset()
+    return frozenset(path[:path.index(progress.step[0]) + 1])
 
 
 def stage_opening(contract: SpatialContract, frontier: Frontier, approach: OpeningApproach | None, eps: float

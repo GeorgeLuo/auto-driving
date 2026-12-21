@@ -63,7 +63,7 @@ class FrontierExplorerTests(unittest.TestCase):
         shared = {SUBGOAL_KEY: SubgoalState("edge", "place", place_id="b")}
         (goal, _, via), held = _exploration_goal(shared, seam, edge, 0.02)
         self.assertEqual((goal, via, held.place_id), ((0.6, 0.0), "c", "c"))
-        self.assertEqual(shared[PROGRESS_KEY], RouteProgress("edge", 0, ("b",)))
+        self.assertEqual(shared[PROGRESS_KEY], RouteProgress("edge", 0, ("b", "c")))
         # Without the reached place on record the first upcoming place is offered, as before.
         (_, _, via), _ = _exploration_goal({SUBGOAL_KEY: SubgoalState("edge", "place", place_id="c")}, seam, edge, 0.02)
         self.assertEqual(via, "a")
@@ -72,7 +72,19 @@ class FrontierExplorerTests(unittest.TestCase):
         shared[SUBGOAL_KEY] = held
         _exploration_goal(shared, seam, retry, 0.02)
         self.assertEqual(shared[PROGRESS_KEY].failed_attempts, 1)
-        self.assertEqual(shared[PROGRESS_KEY].passed, ())
+        self.assertIsNone(shared[PROGRESS_KEY].step)
+
+    def test_a_route_that_no_longer_takes_the_reached_step_offers_its_own_places_again(self):
+        # "b" was reached on the way to "c", but the current route now leads from "b" back through "a".
+        graph = replace(contract().graph, current_place="start",
+                        places=(place("start", -0.4), place("a", -0.2), place("b", 0.05), place("anchor", -1.2)),
+                        portals=(portal("start", "a"), portal("a", "b"), portal("start", "anchor")))
+        seam = contract(graph=graph, envelope=envelope(0.1))
+        edge = replace(frontier(x=-1.5), anchor="anchor")
+        shared = {PROGRESS_KEY: RouteProgress("edge", 0, ("b", "c"))}
+        (_, _, via), _ = _exploration_goal(shared, seam, edge, 0.02)
+        self.assertEqual(via, "anchor")
+        self.assertIsNone(shared[PROGRESS_KEY].step)
 
     def test_gap_holds_until_reached_occluded_or_directly_clear(self):
         seam = contract(envelope=envelope(0.6, provenance="abstain"))

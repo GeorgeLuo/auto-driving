@@ -143,8 +143,7 @@ def _moving(state: PhaseState, contract: SpatialContract, status: FilterStatus,
     stalled = (contract.progress is not None and contract.progress.stuck_suspected
                and tick - state.since >= config.stall_after)
     need = survey_need(state, contract)
-    repeat = state.phase in ("explore", "loop_close") and need is not None and _served(state, contract, need)
-    if repeat:
+    if _repeats_a_survey(state, contract, need):
         # A survey already ran on this evidence for this approach. Entering it again would
         # restart the stall and idle windows, so the stall or recovery path must run instead.
         need = None
@@ -258,9 +257,8 @@ def _explore(state: PhaseState, contract: SpatialContract, config: MissionConfig
     # Arrival and the approach budget are checked before any survey, so an expired or
     # reached target is set aside on this tick rather than surveyed for.
     state = _note_arrival(state, contract, config, tick)
-    idle_on_target = state.phase == "explore" and state.idle > 0 and state.abandoned is None
-    need = survey_need(state, contract) if idle_on_target else None
-    if need is not None and not _served(state, contract, need):
+    need = _idle_survey(state, contract)
+    if need is not None:
         return _enter_survey(state, contract, need, tick)
     resting, given_up = _waiting(state, config, tick)
     target = choose_target(contract, state.target, config, tick, resting=resting, given_up=given_up)
@@ -335,6 +333,25 @@ def _same_evidence(seen: SurveyRecord, now: SurveyRecord) -> bool:
         return seen.clearance == now.clearance
     (tau_seen, sigma_seen), (tau_now, sigma_now) = seen.clearance, now.clearance
     return abs(tau_now - tau_seen) <= max(sigma_seen, sigma_now)
+
+
+def _repeats_a_survey(state: PhaseState, contract: SpatialContract, need: EpistemicNeed | None) -> bool:
+    """A moving explore or loop-close step whose survey request was already served on this evidence."""
+    if need is None:
+        return False
+    if state.phase not in ("explore", "loop_close"):
+        return False
+    return _served(state, contract, need)
+
+
+def _idle_survey(state: PhaseState, contract: SpatialContract) -> EpistemicNeed | None:
+    """The survey an idle explore on a kept target should enter, unless it was served on this evidence."""
+    if state.phase != "explore" or state.idle == 0 or state.abandoned is not None:
+        return None
+    need = survey_need(state, contract)
+    if need is None or _served(state, contract, need):
+        return None
+    return need
 
 
 def _served(state: PhaseState, contract: SpatialContract, need: EpistemicNeed) -> bool:

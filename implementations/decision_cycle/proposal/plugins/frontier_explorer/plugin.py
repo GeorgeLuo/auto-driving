@@ -187,17 +187,26 @@ def _route_progress(shared: SharedMemory, contract: SpatialContract, frontier: F
     """Record a held route place once the body reaches it. A new frontier or a new approach starts afresh."""
     kept = shared.get(PROGRESS_KEY)
     progress = kept if isinstance(kept, RouteProgress) else None
-    if progress is None or (progress.frontier_id, progress.failed_attempts) != (frontier.frontier_id,
-                                                                                frontier.failed_attempts):
-        progress = RouteProgress(frontier.frontier_id, frontier.failed_attempts)
-    fix = contract.origin_fix
-    place = None if held is None or held.kind != "place" else next(
-        (node for node in contract.graph.places if node.place_id == held.place_id), None)
-    if (fix is not None and place is not None and place.place_id not in progress.passed
-            and math.hypot(*body_point(fix, place.x, place.z)) <= WAYPOINT_REACHED):
-        progress = replace(progress, passed=(*progress.passed, place.place_id))
+    approach = RouteProgress(frontier.frontier_id, frontier.failed_attempts)
+    if progress is None or (progress.frontier_id, progress.failed_attempts) != (approach.frontier_id,
+                                                                                approach.failed_attempts):
+        progress = approach
+    reached = _reached_place(contract, held)
+    if reached is not None and reached not in progress.passed:
+        progress = replace(progress, passed=(*progress.passed, reached))
     shared[PROGRESS_KEY] = progress
     return progress
+
+
+def _reached_place(contract: SpatialContract, held: SubgoalState | None) -> str | None:
+    """The held route place, if the body now stands within the reach radius of it."""
+    fix = contract.origin_fix
+    if fix is None or held is None or held.kind != "place":
+        return None
+    place = next((node for node in contract.graph.places if node.place_id == held.place_id), None)
+    if place is None or math.hypot(*body_point(fix, place.x, place.z)) > WAYPOINT_REACHED:
+        return None
+    return place.place_id
 
 
 def _behind(contract: SpatialContract, frontier: Frontier, progress: RouteProgress) -> frozenset[str]:

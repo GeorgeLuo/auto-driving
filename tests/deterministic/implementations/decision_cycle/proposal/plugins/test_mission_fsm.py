@@ -242,6 +242,16 @@ class MissionTests(unittest.TestCase):
         changed = self._idle_probe_seam(gain=0.5)
         self.assertEqual(self._idle(5, changed).phase, "epistemic_probe")
 
+    def test_clearance_changed_beyond_sigma_at_the_requested_bearing_permits_a_fresh_survey(self):
+        self.plugin = MissionFsm(approach_ticks=1000, stall_after=1000)
+        seam = replace(self._idle_probe_seam(), envelope=envelope(3.0, sigma=0.05))
+        self.shared[STATE_KEY] = PhaseState(phase="explore", target="edge", target_budget=1000, since=1)
+        self.assertEqual(self._idle(2, seam).phase, "epistemic_probe")
+        self.shared[STATE_KEY] = replace(self.shared[STATE_KEY], phase="explore", since=3, idle=1)
+        # Within the calibrated sigma the evidence is the same, so the survey is not repeated.
+        self.assertEqual(self._idle(4, replace(seam, envelope=envelope(2.97, sigma=0.05))).phase, "explore")
+        self.assertEqual(self._idle(5, replace(seam, envelope=envelope(2.0, sigma=0.05))).phase, "epistemic_probe")
+
     def test_an_expired_approach_is_set_aside_on_a_survey_tick_not_surveyed_for(self):
         self.plugin = MissionFsm(approach_ticks=1000, stall_after=1000)
         seam = self._idle_probe_seam()

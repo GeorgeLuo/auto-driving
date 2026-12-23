@@ -9,18 +9,18 @@ import numpy as np
 
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import (
+from implementations.decision_cycle.memory.providers.keyframe import (
     DOCK_BOX, ORIGIN_FIX_CARRY, ORIGIN_MIN_INFORMATION, SLACK_RETURN, KeyframeTopometricSlam, _first_reference,
     _initial_state, _reference,
 )
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import (
+from implementations.decision_cycle.memory.providers.keyframe.motion import (
     Odometry, Pose, TrackBearings, bearings_from_tracks, integrate, rotation,
 )
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import A, B, W_min, FLAT, PRIOR, VERIFIED, Samples, arbitrate
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
+from implementations.decision_cycle.memory.providers.keyframe.parallax import A, B, W_min, FLAT, PRIOR, VERIFIED, Samples, arbitrate
+from implementations.decision_cycle.memory.providers.keyframe.raster import (
     CAPPED, RAY, Fusion, Keyframe, Scan, encode_columns, encode_floor, endpoints, floor_columns, project, project_incremental,
 )
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import (
+from implementations.decision_cycle.memory.providers.keyframe.registration import (
     MIN_INFORMATION, Contour, Registration, register,
 )
 from implementations.decision_cycle.memory.shared.spatial_contract.values import Kinematics, Progress, RiskBudget
@@ -694,7 +694,7 @@ class KeyframeTests(unittest.TestCase):
         self.assertGreater(evidence.weight[0], W_min)
 
     def test_project_incremental_matches_fresh_project_and_algebraic_moat(self):
-        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import project_incremental
+        from implementations.decision_cycle.memory.providers.keyframe.raster import project_incremental
         grid = FloorGrid(4, 4, 0.025)
         scan1 = self._floor_scan(0.8, 0.008, prior=8, odds=2 * A)
         scan2 = replace(self._floor_scan(1.1, 0.008, prior=8, odds=0), pose=Pose(0.2, 0.0, 0.0), tick=2)
@@ -719,7 +719,7 @@ class KeyframeTests(unittest.TestCase):
         self.assertFalse(obs_blurry.wall_moat.any())
 
     def test_project_incremental_fuses_a_revisit_scan_without_replaying_the_rest(self):
-        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import raster
+        from implementations.decision_cycle.memory.providers.keyframe import raster
         grid = FloorGrid(4, 4, 0.025)
         scan1 = self._floor_scan(0.8, 0.008, prior=8, odds=2 * A)
         scan2 = replace(self._floor_scan(1.1, 0.008, prior=8, odds=0), pose=Pose(0.2, 0.0, 0.0), tick=2)
@@ -755,7 +755,7 @@ class KeyframeTests(unittest.TestCase):
         self.assertEqual(revisited.current, "place-0")
 
     def test_record_deduplicates_turns_and_revisits_and_bounded_keeps_sole_room_scans(self):
-        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import _new_acquisition
+        from implementations.decision_cycle.memory.providers.keyframe import _new_acquisition
         slam = KeyframeTopometricSlam(footprint_radius=0.0207, max_map_bytes=72 * 1024)
         base = _initial_state(UnderstandingInputs(1, 0, None, None, None, None, None))
         turned = slam._record(base, Pose(0.0, 0.0, 0.6), np.eye(3) * 0.01, Scan(Pose(), 2, rays=b"r"), overlap=0.0)

@@ -9,6 +9,7 @@ observable was commanded.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from autonomy.decision_cycle.action.publication import control_applications_over
 from autonomy.decision_cycle.context import DecisionFrameContext
@@ -22,9 +23,10 @@ from implementations.decision_cycle.perception.shared.spatial_understanding.valu
     BoundaryPrior,
     FeatureTracks,
 )
-from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
-from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission, RecoveryOutcome
 from implementations.decision_cycle.shared.units import Milliseconds, Ticks
+
+if TYPE_CHECKING:
+    from implementations.decision_cycle.proposal.shared.traversal_strategy.values import Mission, RecoveryOutcome
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,9 @@ class UnderstandingInputs:
 
 def read_understanding_inputs(context: DecisionFrameContext, *, since_ms: int) -> UnderstandingInputs:
     """This tick's inputs. ``since_ms`` is when the hosting plugin last updated."""
+    # Only the host reads strategy publications. Estimators import the input type independently.
+    from implementations.decision_cycle.proposal.shared.traversal_strategy.publication import MISSION, RECOVERY
+
     shared_memory = context.shared_memory
     return UnderstandingInputs(
         frame_index=context.frame_index,

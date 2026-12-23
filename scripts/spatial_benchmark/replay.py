@@ -12,7 +12,7 @@ from typing import TextIO
 
 import numpy as np
 
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import (
+from implementations.decision_cycle.memory.providers.keyframe import (
     VIEW_RANGE, KeyframeTopometricSlam, TopometricState,
 )
 from implementations.decision_cycle.memory.shared.spatial_contract.values import ClearanceEnvelope, SpatialContract

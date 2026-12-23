@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 from autonomy.decision_cycle.cycle import DecisionCycle
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import VIEW_RANGE, KeyframeTopometricSlam, envelope
+from implementations.decision_cycle.memory.providers.keyframe import VIEW_RANGE, KeyframeTopometricSlam, envelope
 from implementations.decision_cycle.proposal.plugins.mission_fsm.phases import MissionConfig
 from scripts.spatial_benchmark import run
 from scripts.spatial_benchmark.simulator import launch, resolve_sim_binary

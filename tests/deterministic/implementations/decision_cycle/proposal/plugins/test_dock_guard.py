@@ -10,17 +10,17 @@ from dataclasses import replace
 import inspect
 import unittest
 
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import (
+from implementations.decision_cycle.memory.providers.keyframe import (
     CAPTURE_RADIUS, DOCK_BOX, ORIGIN_FIX_CARRY, SLACK_RETURN,
 )
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import (
+from implementations.decision_cycle.memory.providers.keyframe.motion import (
     ODOMETRY_HEADING_DRIFT,
     ODOMETRY_HEADING_FLOOR,
     ODOMETRY_TRANSLATION_DRIFT,
     ODOMETRY_TRANSLATION_FLOOR,
     integrate,
 )
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.registration import MATCH_DISTANCE
+from implementations.decision_cycle.memory.providers.keyframe.registration import MATCH_DISTANCE
 from implementations.decision_cycle.plan.shared.traversal_strategy.publication import FILTER
 from implementations.decision_cycle.plan.shared.traversal_strategy.values import FilterOutcome
 from implementations.decision_cycle.proposal.plugins.homing.plugin import DOCK_KEY, DockCommit, Homing, _next_commit

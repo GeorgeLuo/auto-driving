@@ -13,8 +13,8 @@ from autonomy.decision_cycle.action.publication import write_host_inputs
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.runtime.control import AutonomyControl
 from autonomy.runtime.execution import ControlApplication
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose
+from implementations.decision_cycle.memory.providers.keyframe import KeyframeTopometricSlam
+from implementations.decision_cycle.memory.providers.keyframe.motion import Pose
 from implementations.decision_cycle.memory.shared.spatial_contract.publication import SEAM
 from implementations.decision_cycle.memory.shared.spatial_contract.values import ClearanceEnvelope
 from scripts.spatial_benchmark.evidence import EvidenceRecorder

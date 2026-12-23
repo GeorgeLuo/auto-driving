@@ -4,9 +4,14 @@ from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.cycle import DecisionCycle, DecisionSteps
 from autonomy.decision_cycle.perception.runner import PerceptionRunner
 from autonomy.decision_cycle.proposal.runner import ProposalRunner
+from implementations.decision_cycle.memory.providers.keyframe import KeyframeTopometricSlam, TopometricState
+from implementations.decision_cycle.memory.shared.spatial_understanding.publication import SLAM
+from implementations.decision_cycle.memory.shared.spatial_understanding.values import SlamEstimate
 from implementations.decision_cycle.perception.plugins.d1_column_prior.plugin import D1ColumnPrior
 from scripts.spatial_benchmark.oracle import OracleSlam
-from scripts.spatial_benchmark.run import PluginError, build_cycle, decision_sensor_frame, require_no_plugin_error
+from scripts.spatial_benchmark.run import (
+    PluginError, _slam_provider, build_cycle, decision_sensor_frame, require_no_plugin_error,
+)
 from tests.deterministic.scripts.spatial_benchmark.fixtures import trajectory_with_box
 
 
@@ -60,9 +65,7 @@ class RunnerCheckTests(unittest.TestCase):
         with self.assertRaisesRegex(PluginError, "perception/d1_column_prior: ValueError: synthetic perception failure"):
             require_no_plugin_error(cycle, result)
 
-    def test_injected_slam_reads_each_decisions_perception(self):
-        trajectory = trajectory_with_box()
-        provider = RecordingSlam(trajectory)
+    def _run_two_ticks(self, trajectory, provider):
         cycle = build_cycle(trajectory, slam=provider)
         shared = {}
         for tick in (1, 2):
@@ -70,6 +73,22 @@ class RunnerCheckTests(unittest.TestCase):
             frame = decision_sensor_frame(name, stamp)
             result = cycle.run(DecisionFrameContext(name, tick, stamp, shared_memory=shared, sensor_frame=frame))
             require_no_plugin_error(cycle, result)
+        return shared
+
+    def test_keyframe_selection_keeps_state_in_the_host_and_publishes_the_estimate(self):
+        trajectory = trajectory_with_box()
+        provider = _slam_provider("keyframe", trajectory)
+        self.assertIsInstance(provider, KeyframeTopometricSlam)
+        shared = self._run_two_ticks(trajectory, provider)
+        held = shared["memory.topometric_slam.state"]
+        self.assertIsInstance(held.provider_state, TopometricState)
+        self.assertEqual(held.provider_state.timestamp_ms, 200)
+        self.assertIsInstance(SLAM.read(shared), SlamEstimate)
+
+    def test_injected_slam_reads_each_decisions_perception(self):
+        trajectory = trajectory_with_box()
+        provider = RecordingSlam(trajectory)
+        self._run_two_ticks(trajectory, provider)
         first, second = provider.inputs
         self.assertEqual(first.boundary.optics_epoch, 0)
         self.assertIsNone(first.tracks)

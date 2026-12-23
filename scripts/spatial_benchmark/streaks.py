@@ -11,13 +11,13 @@ from typing import TextIO
 
 import numpy as np
 
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import VIEW_RANGE, KeyframeTopometricSlam
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.envelope import (
+from implementations.decision_cycle.memory.providers.keyframe import VIEW_RANGE, KeyframeTopometricSlam
+from implementations.decision_cycle.memory.providers.keyframe.envelope import (
     DIRECTIONS, OBSTACLE_PAD, _rings, floor_margins, polar_floor_mask,
 )
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose, rotation
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import FLAT, PRIOR, VERIFIED
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
+from implementations.decision_cycle.memory.providers.keyframe.motion import Pose, rotation
+from implementations.decision_cycle.memory.providers.keyframe.parallax import FLAT, PRIOR, VERIFIED
+from implementations.decision_cycle.memory.providers.keyframe.raster import (
     CAPPED, FLOOR, MISSING, RAY, Columns, MappedFloor, Scan, floor_contributions,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping import grid as g

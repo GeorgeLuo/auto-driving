@@ -294,7 +294,7 @@ def _slam_provider(kind: str, trajectory: Trajectory, *, handicaps=HANDICAPS, zp
     if kind == "handicapped":
         return HandicappedOracleSlam(trajectory, handicaps=handicaps, zp_scope=zp_scope)
     if kind == "keyframe":
-        from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import KeyframeTopometricSlam
+        from implementations.decision_cycle.memory.providers.keyframe import KeyframeTopometricSlam
 
         # Static vehicle geometry is installation configuration. The provider
         # receives no scene object, native measurements, or trajectory handle.

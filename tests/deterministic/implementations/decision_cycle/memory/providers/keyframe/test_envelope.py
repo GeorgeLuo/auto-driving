@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe import envelope
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.motion import Pose
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.parallax import FLAT, PRIOR, VERIFIED
-from implementations.decision_cycle.memory.plugins.topometric_slam.keyframe.raster import (
+from implementations.decision_cycle.memory.providers.keyframe import envelope
+from implementations.decision_cycle.memory.providers.keyframe.motion import Pose
+from implementations.decision_cycle.memory.providers.keyframe.parallax import FLAT, PRIOR, VERIFIED
+from implementations.decision_cycle.memory.providers.keyframe.raster import (
     EVIDENCE_SCALE, FLOOR, FLOOR_RAY, RAY, SCALE, Keyframe, MappedFloor, Scan, _FloorBounds, project,
 )
 from implementations.decision_cycle.memory.shared.spatial_understanding.mapping.grid import FloorGrid

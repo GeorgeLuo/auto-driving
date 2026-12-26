@@ -1,61 +1,40 @@
-# Memory plugins
+# Writing a memory plugin
 
-One folder per plugin, named for its `plugin_id`. For example, the
-`bounded_evidence` plugin lives in `plugins/bounded_evidence/`.
+Put the class in `<plugin_id>/plugin.py`. Register it with a
+`module.path:Class` spec in the [memory catalog](../catalog.json). Give it a unique `plugin_id` within
+memory and a [`MemoryPluginContract`](../../../../autonomy/decision_cycle/memory/plugin.py)
+named `contract`. Describe its assumptions, limitations and published
+`belief_ids`. Use `belief_ids=()` for a plugin that publishes no beliefs.
 
-## Rules
+## Updating memory
 
-- `plugin.py` holds the plugin class, which declares `plugin_id`. Ids are
-  unique within the memory step: registering a second definition under an
-  existing id raises `DuplicatePluginIdError`. Ids are scoped to a step, so a
-  perception plugin may share a memory plugin's id.
-- Implement `update(context)`. The runner hands it the frame context without
-  `sensor_frame`. Read the current observation with
-  `read_observation(context.shared_memory)` from
-  `autonomy/decision_cycle/observation/publication.py`; evidence from the feed
-  reaches memory through perception and the observation.
-- The plugin class exposes `contract`, a `MemoryPluginContract`
-  (`autonomy/decision_cycle/memory/plugin.py`): what it does, its
-  assumptions, the `belief_ids` it publishes, and its limitations. A plugin
-  that does not check what it learns declares `belief_ids=()` and publishes
-  no beliefs; readers then get `None`, never a score. The last write to each
-  belief key wins. Belief values must be JSON data; constructing a non-JSON
-  value raises in the plugin update and stops the cycle.
-- Register a plugin with one entry in the `plugins` list of `../catalog.json`:
-  its `spec` (`module.path:Class`), a description, and its default config.
-- Name ordered plugin selections and configuration recipes under `presets` in
-  the same file, as in perception and proposal. `default` names the default preset;
-  `plugins` lists available plugins independently of that selection.
-- Keep cross-frame state in `context.shared_memory`, under keys the plugin
-  owns. Publish what later steps read at the keys named in
-  `autonomy/decision_cycle/memory/publication.py`: `EVIDENCE_KEY` for
-  retained evidence records, and `belief_key(belief_id)` for each `Belief`
-  the contract declares.
-- A retained-evidence ledger's status summary uses the names in
-  `autonomy/decision_cycle/memory/interface.py`: `LEDGER_SUMMARY_KEYS`
-  (`epoch_id`, `health`, `bounds`, `record_count`). `health` is `empty` or
-  `healthy`. The framework does not require them. Live CLI probes return null
-  for missing fields. Inspect frame rows default a missing `record_count` to
-  0, preserve an explicit null, and omit `bounds`. The reset check reads
-  `health` and `record_count` from every applied plugin. A reset emptied the
-  memory when each plugin reports `empty` health or no records.
-- An optional `status(shared_memory)` returns JSON data. Invalid status data
-  appears as a visible `status_error` for that plugin.
-- The report keeps every applied plugin's status, keyed by `plugin_id`, and
-  names `evidence_publisher`: the plugin whose value `EVIDENCE_KEY` holds.
-  Inspect, the live probes, the PiCar pages, and the workbench each list
-  every plugin and that publisher. The evidence slot itself stays one value,
-  last write wins.
-  Publisher tracking compares object identity before and after `update` or
-  `reset`: replacing the value names that plugin; removing the key clears the
-  publisher. Reassigning the same object or changing it in place keeps the
-  previous publisher. Publish a replacement value to attribute new evidence
-  to this plugin; see `autonomy/decision_cycle/memory/runner.py`.
-- Several plugins share that map in selection order: one `EVIDENCE_KEY`,
-  last write wins, one value per belief key. What a failure does is declared
-  as `FAILURE_POLICY` in `autonomy/decision_cycle/memory/interface.py` (an
-  update failure stops the cycle, a reset failure is recorded, plugins are
-  still called when `read_observation` returns `None`). `MemoryRunner` reads
-  it.
-- Reuse goes through `../shared/`. A plugin does not import another plugin's
-  modules.
+Implement `update(context)`. Read the current observation with
+[`read_observation(context.shared_memory)`](../../../../autonomy/decision_cycle/observation/publication.py).
+The runner calls each plugin in order with `sensor_frame=None`, even when
+the observation is missing. An update failure stops the cycle.
+
+Keep history under `memory.<plugin_id>.<name>` in `context.shared_memory`.
+For data that other steps use, follow the
+[publication contract](../../../../autonomy/decision_cycle/memory/publication.py).
+The last write to each key wins.
+
+- For retained evidence, publish a new tuple of records at `EVIDENCE_KEY`.
+  The runner identifies `evidence_publisher` by object identity. Mutating a
+  value in place or reassigning the same object leaves attribution unchanged.
+- For a learned value and its checks, store a [`Belief`](../../../../autonomy/decision_cycle/memory/beliefs.py)
+  at `belief_key(belief_id)`. Read it back there on the next update.
+  Use JSON data for the learned value. Confidence is `None` until the first check.
+
+## Reset and diagnostics
+
+On explicit reset the [runner](../../../../autonomy/decision_cycle/memory/runner.py)
+clears declared beliefs before calling the optional `reset(shared_memory)`.
+Fresh state written during reset survives. The runner records reset errors.
+[Disarming](../../../../autonomy/decision_cycle/restage.py) filters out the
+removed plugin's state without calling its reset hook.
+
+An optional `status(shared_memory)` returns a JSON summary. The report lists
+plugins in selection order with each plugin's ID and state. Invalid summaries
+produce `status_error`. A ledger can use the
+[`LEDGER_SUMMARY_KEYS`](../../../../autonomy/decision_cycle/memory/interface.py)
+that the CLI and viewers display.

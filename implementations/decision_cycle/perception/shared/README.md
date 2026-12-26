@@ -1,24 +1,16 @@
 # Perception shared library
 
-Plain code: functions, plus the working types they return. Code belongs here
-when more than one plugin, a memory plugin, or a tool needs it.
+Keep reusable operations in `shared/<topic>/<module>.py`. Plugins and tools
+pass arrays or values to these functions. Sensor access belongs in
+[feeds](../feeds/README.md).
 
-## Topics
-
-| Topic | Holds |
+| Topic | Use it for |
 |---|---|
-| `features/` | Feature-point matching across frames, and motion fits over a sequence. |
-| `floor/` | Bottom-up column scans shared by floor-boundary plugins. |
-| `image/` | Whole-frame image operations: contrast, frame analysis. |
-| `landmarks/` | Landmark distance estimates. |
-| `motion/` | Scene motion between frames. |
-| `obstructions/` | Box geometry (clamping, zones, center distance) and the obstruction track associator. |
-| `regions/` | Color-region detection. |
-| `serialization/` | Canonical JSON for digests and payloads, and the field readers plugins use to restore history from shared memory. |
-
-## Rules
-
-- Organize by topic, two levels deep: `shared/<topic>/<module>.py`. Add a new
-  topic folder rather than nesting deeper.
-- Code here is never a plugin, is never resolved by the framework, and never
-  reads the sensor frame. Callers pass it arrays and values.
+| [Features](features/) | Matching points across frames and fitting motion over a sequence |
+| [Floor](floor/) | Scanning columns from the bottom for floor boundaries |
+| [Image](image/) | Adjusting contrast, analyzing frames and storing image history |
+| [Landmarks](landmarks/) | Estimating landmark distance |
+| [Motion](motion/) | Estimating scene motion and visual yaw |
+| [Obstructions](obstructions/) | Comparing boxes and associating tracks |
+| [Regions](regions/) | Detecting connected color regions |
+| [Serialization](serialization/) | Generating canonical JSON and reading history from the host map |

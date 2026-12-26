@@ -1,20 +1,18 @@
 # Perception feeds
 
-A feed turns one sensor's reading into a typed plugin input. `camera.py`
-turns a camera reading into a `CameraFrame`.
-
-## How feeds run
-
-- A plugin declares each input as a `PerceptionPluginInput`: the name it reads,
-  a shared feed id, and the feed's provider spec.
-- The framework resolves each declared input once per frame and shares the
-  result with every plugin that declares it.
-- A provider raises `PerceptionFeedUnavailable` when the sensor data is
-  missing or has the wrong kind.
+A feed converts a sensor reading into a typed input. In
+[`camera.py`](camera.py), `FRONT_CAMERA_RGB_INPUT` declares the front camera
+feed under the local name `frame`. Its provider returns a `CameraFrame` with
+an RGB array of `uint8` pixels.
 
 ## Adding a feed
 
-1. Add a module here with the input type, a helper that builds its
-   `PerceptionPluginInput`, and the provider function.
-2. Plugins declare that input in their `inputs`.
-3. Add a test next to `tests/deterministic/implementations/decision_cycle/perception/test_camera_feed.py`.
+1. Define the input type, provider and a helper that builds a
+   [`PerceptionPluginInput`](../../../../autonomy/decision_cycle/perception/feeds/interface.py)
+   with the local name, shared feed ID and provider spec.
+2. Read the sensor through `request.sensor(sensor_id)`. Raise
+   `PerceptionFeedUnavailable` for missing or incompatible data.
+3. Add the input to each consumer's `contract.inputs`. All consumers of the
+   same feed ID must use the same provider. The [request](../../../../autonomy/decision_cycle/perception/feeds/context.py)
+   shares the resolved value or unavailability across that frame.
+4. Test the feed alongside the [camera tests](../../../../tests/deterministic/implementations/decision_cycle/perception/test_camera_feed.py).

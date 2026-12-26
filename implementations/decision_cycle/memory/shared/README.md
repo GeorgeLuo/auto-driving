@@ -1,17 +1,10 @@
 # Memory shared library
 
-Plain code: functions, plus the working types they return. Code belongs here
-when more than one memory plugin imports it.
+[`ledger.py`](evidence_ledger/ledger.py) defines the bounded evidence ledger.
+[`reduction.py`](evidence_ledger/reduction.py) applies one observation and
+the retention limits. [`bounded_evidence`](../plugins/bounded_evidence/plugin.py)
+owns the ledger in shared memory and publishes the retained records.
 
-## Topics
-
-| Topic | Holds |
-|---|---|
-| `evidence_ledger/` | The bounded evidence ledger value (`ledger.py`) and the reduction of an observation into it (`reduction.py`). Each memory plugin keeps a ledger at its own key and publishes its records. |
-
-## Rules
-
-- Organize by topic: `shared/<topic>/<module>.py`. Add a new topic folder
-  rather than nesting deeper.
-- Code here is never a plugin and is never resolved by the framework.
-- Add code here when a second plugin imports it, not before.
+Keep reusable memory code in `shared/<topic>/<module>.py`. The framework
+loads plugins from the [catalog](../catalog.json). Plugins can import these
+helpers directly without importing another plugin.

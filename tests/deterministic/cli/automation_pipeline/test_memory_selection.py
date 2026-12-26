@@ -3,14 +3,12 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
+from autonomy.decision_cycle.activation import read_step_activation, step_activation, write_step_activation
 from cli.automa_cli.hosts.runs.service import run_host_automation
 from cli.automa_cli.releases.paths import controller_bundle_paths
-from dataclasses import replace
-
-from cli.automa_cli.hosts.step_activations import replace_metadata
-from autonomy.decision_cycle.activation import read_step_activation, step_activation, write_step_activation
 from tests.shared.autonomy.decision_cycle.memory.activation_fixtures import RECORDING_SPEC
 from tests.shared.cli.automation_pipeline.pipeline_fixtures import (
     HOST_NAME,
@@ -28,8 +26,7 @@ def edit_staged_selection(path, plugin_id, enabled):
     plugins = [item for item in activation.plugins if item != plugin_id]
     if enabled:
         plugins.append(plugin_id)
-    candidate = replace(activation, plugins=tuple(plugins))
-    write_step_activation(path, replace_metadata(candidate, dict(activation.metadata)))
+    write_step_activation(path, replace(activation, plugins=tuple(plugins)))
     return sorted(activation.plugin_specs)
 
 

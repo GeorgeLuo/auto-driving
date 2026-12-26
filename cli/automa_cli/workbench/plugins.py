@@ -1,18 +1,16 @@
 """Live catalog listing and selection for the replay workbench.
 
 The workbench offers every packaged plugin of the ``WORKBENCH_SELECTABLE_STEPS``:
-perception, memory, proposal and plan. A selection is built by the catalog's
-``selection_activation``, the activation the CLI stages for that step, so a
-preset given on the command line keeps its plugin configs. Listing a catalog
-does not construct plugins; construction happens only after the operator
-selects plugins for a replay.
+perception, memory, proposal and plan. The live resolver supplies the
+entrypoints and configs for a selection. Listing the catalog constructs
+no plugins.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Sequence
 
 from autonomy.decision_cycle.activation import StepActivation
@@ -23,7 +21,6 @@ from implementations.decision_cycle.catalog import (
     DEFAULT_STEP_PLUGINS,
     PRESET_STEPS,
     plugin_list_preset,
-    selection_activation,
 )
 
 from ..shared.plugin_catalog import ordered_plugin_definitions, packaged_plugin_definitions
@@ -137,11 +134,11 @@ class PluginCatalog:
 
         try:
             definitions = self.resolver.list(self.step)
-            return replace(
-                selection_activation(self.step, plugins=[]),
+            return StepActivation(
+                step=self.step,
                 plugins=tuple(active_ids),
                 plugin_specs={item.plugin_id: item.executable_entrypoint for item in definitions},
-                plugin_configs={item.plugin_id: dict(item.config) for item in definitions if item.config},
+                plugin_configs={item.plugin_id: item.config for item in definitions if item.config},
                 metadata={"preset": plugin_list_preset(self.step, active_ids)},
             )
         except ValueError as exc:

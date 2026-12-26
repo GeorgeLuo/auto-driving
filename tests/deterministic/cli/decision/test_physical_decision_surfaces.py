@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.request import urlopen
@@ -23,7 +24,6 @@ from cli.automa_cli.hosts.views.observation import ObservationPublisher
 from cli.automa_cli.hosts.publications.decision_records import activations_from_payloads
 from cli.automa_cli.frontend.server import RuntimeViewServer
 from cli.automa_cli.workbench.runner import ImageReplayRunner
-from cli.automa_cli.hosts.step_activations import replace_metadata
 from implementations.decision_cycle.catalog import packaged_activation
 from implementations.runtime.picar import AutonomyPilotPart, create_host
 from tests.shared.cli.decision.decision_surfaces_fixtures import (
@@ -190,7 +190,7 @@ class DecisionSurfaceTests(DecisionSurfaceFixture, unittest.TestCase):
         proposal = packaged_activation("proposal")
         write_step_activation(
             step_activation_path(controller_bundle_paths(self.runtime_root / host_name)["runtime_dir"], "proposal"),
-            replace_metadata(proposal, {
+            replace(proposal, metadata={
                 **proposal.metadata, "host_name": host_name, "provider": "picar",
                 "runtime": {"connection": {"base_url": base_url}},
             }),

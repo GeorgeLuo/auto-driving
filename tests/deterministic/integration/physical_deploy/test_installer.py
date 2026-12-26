@@ -4,6 +4,7 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 from urllib.response import addinfourl
@@ -14,7 +15,6 @@ from cli.automa_cli.releases.paths import controller_bundle_paths
 from cli.automa_cli.hosts.deployment.picar_deploy import PicarTarget, _verify_picar_autonomy_runtime
 from cli.automa_cli.hosts.step_activations import (
     ensure_step_activations,
-    replace_metadata,
     stage_activation,
     startup_activations,
 )
@@ -88,7 +88,7 @@ class PhysicalDeployTests(unittest.TestCase):
                 with self.subTest(step=step, staged="replaced"):
                     self.assertEqual(staged(paths, step)["plugins"], list(DEFAULT_STEP_PLUGINS[step]))
             hold = selection_activation("action", plugins=["hold"])
-            stage_activation(bundle, replace_metadata(hold, {"saved": True}), host_name="piracer")
+            stage_activation(bundle, replace(hold, metadata={"saved": True}), host_name="piracer")
             self.assertEqual(staged(ensure(), "action")["plugins"], ["hold"])
             self.assertTrue(staged(paths, "action")["metadata"]["saved"])
 

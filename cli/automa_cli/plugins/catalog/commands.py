@@ -69,13 +69,11 @@ def register_catalog(commands: argparse._SubParsersAction) -> None:
     arm = commands.add_parser(
         "arm", help="Add/update a host's catalog plugins without restarting automation.",
         description=(
-            "Request the latest catalog definitions together. New IDs append; existing IDs replace their definitions; "
-            f"on a one-plugin step ({', '.join(ONE_PLUGIN_STEPS)}) the ID replaces the plugin. A --preset "
-            "replaces what its step has armed with the preset's plugins, in its order, and the step then "
-            "reports the preset; the host refuses it unless its catalog holds each plugin as the preset "
-            "configures it. The host builds every runner before answering: an import or construction error "
-            "exits 2 and keeps the previous pipeline. A changed pipeline applies at the next cycle with an "
-            "empty shared-memory map."
+            "Append new plugins in order and update existing ones to their latest catalog revisions. "
+            f"On a one-plugin step ({', '.join(ONE_PLUGIN_STEPS)}), the new plugin replaces the current one. "
+            "A preset replaces the whole step and requires matching plugin configurations in the host catalog. "
+            "An import or construction error exits 2 and keeps the previous pipeline. At the next cycle, "
+            "the host applies changed steps together and clears history from the first changed plugin onward."
         ),
         epilog="Arming never starts automation or changes its control mode.",
     )
@@ -96,9 +94,8 @@ def register_catalog(commands: argparse._SubParsersAction) -> None:
         "disarm", help="Deselect a host's plugins without deleting them from its catalog.",
         description=(
             f"Deselect plugins on an existing runtime host. A one-plugin step ({', '.join(ONE_PLUGIN_STEPS)}) "
-            "keeps its plugin; arm a replacement instead. A changed selection replaces every step's runner "
-            "at the next cycle with an empty shared-memory map. Catalog entries remain "
-            "available to arm again."
+            "keeps its plugin until you arm a replacement. At the next cycle, the host clears history "
+            "from the first removed plugin onward. Catalog entries remain available to arm again."
         ),
         epilog="Disarming does not start or stop automation, change control mode, or edit staged activations.",
     )

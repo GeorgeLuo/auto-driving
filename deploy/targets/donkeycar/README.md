@@ -1,71 +1,80 @@
 # DonkeyCar Deployment Bundle
 
-This directory contains source that is synced to the physical PiRacer runtime.
+## Create a PiRacer host
 
-## Local To Remote Mapping
+Complete [setup](../../../README.md#setup) on the workstation. The CLI uses
+Git, SSH and rsync. The Pi needs an accessible SSH account with sudo for
+systemd and an existing DonkeyCar environment. The [startup script](app/automa_drive.sh)
+runs `/home/piracer/env/bin/python` with the default Pi home.
 
-- `deploy/targets/donkeycar/app/` -> `piracer:/home/piracer/mycar/`
-- generated `deploy/targets/donkeycar/vendor/donkeycar/` -> `piracer:/home/piracer/projects/donkeycar/`
-- `deploy/targets/donkeycar/systemd/` -> a rendered and enabled `automa-donkey.service`
-
-Use the CLI for deployment:
+Run from the repository root. Add `--dry-run` to preview creation or an update
+without writing files or connecting to the Pi.
 
 ```sh
-./cli/automa vehicles discover --provider picar --url http://piracer.local:8887
-./cli/automa vehicles status
 ./cli/automa hosts create --name piracer --provider picar --url http://piracer.local:8887
+./cli/automa hosts status --name piracer --long
+./cli/automa hosts run --name piracer --observe-only --num-decisions 10
+```
+
+Create the host once. Creation installs the harness, enables
+`automa-donkey.service` at boot, deploys the controller release, restarts the
+service and verifies each step in manual mode. A failed install can leave
+transferred files on the Pi.
+
+Creation records the SSH target from `--ssh-target`, `PI_HOST` or the URL
+hostname with user `piracer`, in that order. It records the home directory from
+`--pi-home`, `PI_HOME` or `/home/piracer`. Updates and deletion reuse these values.
+
+## Update or stop the host
+
+For later controller changes, deploy the new release and restart the service
+to verify that it loaded the staged plugins.
+
+```sh
 ./cli/automa hosts update --name piracer --restart
 ```
 
-Creation installs the core harness and boot service, deploys the controller
-release, restarts it and verifies every step in manual mode. Later updates use
-the recorded SSH connection. `hosts delete --name piracer` disables and
-stops the service and removes local host data; the harness stays on the Pi.
-`--force` removes the local record when the Pi cannot be stopped.
+Each step uses its [saved selection](../../../README.md#changing-plugins)
+with current catalog specs and configs, or its default. Saving changes local
+staging. The next update ships it to the Pi.
 
-Movement uses the same commands as Chase after deployment:
+To enable the handheld controller, pass `--drive-args=--js` at creation or
+on an update with `--restart`. Pass `--drive-args=` to clear the setting.
+Omitting the option preserves existing arguments in
+`/home/piracer/.config/automa/donkey.env`, outside the app sync.
 
-```sh
-./cli/automa hosts run --name piracer --num-decisions 10
-./cli/automa hosts stop --name piracer
-./cli/automa hosts restart --name piracer --observe-only
-```
+- `hosts stop --name piracer` ends the run and leaves the service running.
+- `hosts restart --name piracer --observe-only` restarts the process and starts
+  a passive run. A movement-enabled run needs `--num-decisions N` or `--unbounded`.
+- `hosts delete --name piracer` stops and disables the service and removes
+  local host data. The harness stays on the Pi. If the remote stop fails,
+  `--force` removes the local record even though the service may still be running.
 
-These commands use `/host/runtime` to operate the shared host. Restart
-stops execution and restarts the systemd-managed process before starting a new
-run. The service still boots in manual mode. The CLI's local monitor records
-the run, and `hosts viewer` shows the onboard frames and decisions; neither
-calculates a second control policy.
+## Local To Remote Mapping
 
-The CLI prepares the generated DonkeyCar vendor checkout from
-`donkeycar-vendor.json` and `patches/` before syncing. The generated checkout is
-ignored by git and should not be edited directly.
+`hosts create` syncs the following directories. `hosts update` only deploys the
+controller release. To reinstall a changed harness, vendor patch or service,
+retain any local host data you need before deleting and recreating the host.
 
-Runtime data is intentionally excluded from sync:
+| Local source | Default destination on the Pi |
+| --- | --- |
+| [app/](app/) | `/home/piracer/mycar/` |
+| Generated `vendor/donkeycar/` | `/home/piracer/projects/donkeycar/` |
+| [systemd/](systemd/) | `/home/piracer/.config/automa/systemd/` and the installed service |
 
-- `deploy/targets/donkeycar/app/data/`
-- `deploy/targets/donkeycar/app/logs/`
-- `*.pid`
-
-Persisted runtime arguments live at `/home/piracer/.config/automa/donkey.env`.
-They are changed only by an explicit `--restart --drive-args=...` update and are
-not part of the app sync.
-
-Core sync also preserves `autonomy/`, `implementations/`, and `runtime/` in the
-remote app. `hosts update` installs those packages as a hashed,
-versioned controller release and writes explicit perception/decision activation
-manifests under `/home/piracer/mycar/runtime/`.
-
-The remote path is still named `mycar` because that is the DonkeyCar app
-convention. The local path uses `app` so the top-level project is not organized
-around one specific DonkeyCar instance.
+App sync excludes `data/`, `logs/`, `*.pid`, `autonomy/`, `implementations/`
+and `runtime/`. Under `mycar/`, releases live in `runtime/controller-releases/`
+and each step loads `runtime/<step>/active.json`.
 
 ## DonkeyCar Vendor Source
 
-The DonkeyCar framework source is generated locally:
+`hosts create` prepares the ignored vendor checkout from
+[donkeycar-vendor.json](donkeycar-vendor.json) and the
+[local patch](patches/waveshare-donkeycar-local.patch). Edit those inputs
+because the CLI can replace the generated checkout.
 
-- manifest: `deploy/targets/donkeycar/donkeycar-vendor.json`
-- local patch: `deploy/targets/donkeycar/patches/waveshare-donkeycar-local.patch`
-- generated checkout: `deploy/targets/donkeycar/vendor/donkeycar/`
+## Optional local frontend
 
-`hosts create` creates or verifies that checkout automatically.
+Run `./frontend/donkeycar/start.sh` from the repository root and open
+[localhost:8088](http://localhost:8088/). Set `FRONTEND_PORT` to change the
+local port. The default Pi backend is `http://piracer.local:8887`.

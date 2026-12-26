@@ -12,14 +12,13 @@ stay empty. ``load_decision_steps`` reads
 
 from __future__ import annotations
 
-from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from autonomy.decision_cycle.action.runner import ActionRunner
 from autonomy.decision_cycle.activation import (
     STEPS,
-    STEP_ACTIVATION_SCHEMA,
     StepActivation,
     read_step_activation_if_present,
     require_step,
@@ -32,6 +31,7 @@ from autonomy.decision_cycle.observation.runner import ObservationRunner
 from autonomy.decision_cycle.perception.runner import PerceptionRunner
 from autonomy.decision_cycle.plan.runner import PlanRunner
 from autonomy.decision_cycle.proposal.runner import ProposalRunner
+from autonomy.decision_cycle.runner import require_step_activation
 from autonomy.runtime.plugin_loader import CodeSource, load_runner
 
 STEP_RUNNERS: dict[str, Any] = {
@@ -72,13 +72,13 @@ def step_runner(activation: StepActivation) -> Any:
     return STEP_RUNNERS[activation.step].from_activation(activation)
 
 
-def applied_step_activations(steps: DecisionSteps) -> dict[str, Any]:
-    """Detached activation payloads for the definitions the runners actually use.
+def applied_step_activations(steps: DecisionSteps) -> dict[str, StepActivation | None]:
+    """Detached activations for the definitions the runners actually use.
 
     Preserve loaded specs and metadata for replay, replacing selected IDs and
     configs with the applied definitions. Unconfigured callables are omitted.
     """
-    activations: dict[str, Any] = {}
+    activations: dict[str, StepActivation | None] = {}
     for step in STEPS:
         runner = getattr(steps, step)
         if runner is None:
@@ -87,9 +87,7 @@ def applied_step_activations(steps: DecisionSteps) -> dict[str, Any]:
         loaded = getattr(runner, "activation", None)
         if not hasattr(runner, "applied"):
             if loaded is not None:
-                payload = loaded.to_payload()
-                payload["plugins"] = list(runner.plugin_ids)
-                activations[step] = payload
+                activations[step] = replace(require_step_activation(loaded, step), plugins=runner.plugin_ids)
             continue
         definitions = [definition for definition, _ in runner.applied]
         specs = dict(loaded.plugin_specs) if loaded is not None else {}
@@ -100,16 +98,14 @@ def applied_step_activations(steps: DecisionSteps) -> dict[str, Any]:
                 configs[definition.plugin_id] = definition.config
             else:
                 configs.pop(definition.plugin_id, None)
-        payload = {
-            "schema": STEP_ACTIVATION_SCHEMA,
-            "step": step,
-            "plugins": [definition.plugin_id for definition in definitions],
-            "plugin_specs": specs,
-            "plugin_configs": deepcopy(configs),
-        }
-        if loaded is not None and loaded.metadata:
-            payload["metadata"] = deepcopy(dict(loaded.metadata))
-        activations[step] = payload
+        activations[step] = StepActivation(
+            step=step,
+            plugins=tuple(definition.plugin_id for definition in definitions),
+            plugin_specs=specs,
+            plugin_configs=configs,
+            metadata=loaded.metadata if loaded is not None else {},
+            source_path=loaded.source_path if loaded is not None else None,
+        )
     return activations
 
 

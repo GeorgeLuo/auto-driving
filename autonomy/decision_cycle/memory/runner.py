@@ -32,7 +32,7 @@ from autonomy.decision_cycle.memory.beliefs import Belief
 from autonomy.decision_cycle.memory.plugin import MemoryPlugin, MemoryPluginContract, plugin_status
 from autonomy.decision_cycle.memory.publication import BELIEF_KEY_PREFIX, EVIDENCE_KEY, belief_key
 from autonomy.decision_cycle.observation.publication import read_observation
-from autonomy.decision_cycle.runner import StepRunner, reset_plugin
+from autonomy.decision_cycle.runner import StepRunner, describe_exception, reset_plugin
 from autonomy.decision_cycle.timing import clock, elapsed_ms
 from autonomy.plugins import PluginDefinition
 from autonomy.shared_memory import SharedMemory
@@ -205,10 +205,8 @@ class MemoryRunner(StepRunner[MemoryPluginRuntime]):
     ) -> MemoryReport:
         """Run each selected plugin in order and return the memory report.
 
-        A selection that cannot load raises here, before any plugin runs, and
-        leaves the applied plugins in place. Plugins get the frame context
-        without ``sensor_frame``: memory reads the shared map and the
-        observation, and perception puts anything it needs from the feed there.
+        Plugins get the frame context without ``sensor_frame``. They read the
+        observation and any other data perception published in the shared map.
         """
 
         memory_context = replace(context, sensor_frame=None)
@@ -220,7 +218,7 @@ class MemoryRunner(StepRunner[MemoryPluginRuntime]):
             try:
                 observation = read_observation(context.shared_memory)
                 if observation is not None or FAILURE_POLICY.missing_input == "invoke":
-                    for plugin in self.plugins.values():
+                    for _, plugin in self.applied:
                         self._update_plugin(plugin, memory_context)
             except Exception as exc:
                 self.failure_count += 1
@@ -235,11 +233,9 @@ class MemoryRunner(StepRunner[MemoryPluginRuntime]):
 
         before = _evidence(self._shared_memory)
         try:
-            try:
-                plugin.update(context)
-            finally:
-                self._record_plugin(plugin.plugin_id, plugin.last_duration_ms, plugin.last_error)
+            plugin.update(context)
         finally:
+            self._record_plugin(plugin.plugin_id, plugin.last_duration_ms, plugin.last_error)
             self._note_evidence(plugin.plugin_id, before)
 
     def reset(self, shared_memory: SharedMemory | None = None) -> dict[str, object]:
@@ -258,7 +254,7 @@ class MemoryRunner(StepRunner[MemoryPluginRuntime]):
             if shared_memory is not None:
                 self._shared_memory = shared_memory
             before = dict(shared_memory) if shared_memory is not None else {}
-            for plugin in self.plugins.values():
+            for _, plugin in self.applied:
                 failures = plugin.failure_count
                 evidence = _evidence(self._shared_memory)
                 self._reset_plugin(plugin, shared_memory)
@@ -304,7 +300,7 @@ class MemoryRunner(StepRunner[MemoryPluginRuntime]):
                     plugin_id=plugin.plugin_id,
                     state=plugin.plugin_status(),
                 )
-                for plugin in self.plugins.values()
+                for _, plugin in self.applied
             ),
             evidence_publisher=self.evidence_publisher,
             beliefs={key: belief.summary() for key, belief in _published_beliefs(self._shared_memory).items()},
@@ -314,7 +310,7 @@ class MemoryRunner(StepRunner[MemoryPluginRuntime]):
         with self._runtime_lock:
             return {
                 **super().status(),
-                "plugins": [plugin.status() for plugin in self.plugins.values()],
+                "plugins": [plugin.status() for _, plugin in self.applied],
                 "evidence_publisher": self.evidence_publisher,
                 "beliefs": {
                     belief_id: belief.to_dict()
@@ -347,26 +343,7 @@ def _evidence(shared_memory: SharedMemory | None) -> object:
 
 
 def _diagnostic(exc: BaseException) -> str:
-    return _truncate_text(format_exception_safely(exc), DEFAULT_MAX_DIAGNOSTIC_CHARS)
-
-
-def format_exception_safely(exc: BaseException) -> str:
-    """Format an exception without letting ``__str__`` bypass isolation."""
-
-    type_name = type(exc).__name__
-    try:
-        detail = str(exc)
-    except Exception:  # noqa: BLE001 - secondary failure must not escape
-        return f"{type_name}: <unprintable exception>"
-    return f"{type_name}: {detail}"
-
-
-def _truncate_text(value: str, max_chars: int) -> str:
-    text = str(value)
-    if max_chars <= 0:
-        return ""
-    if len(text) <= max_chars:
+    text = describe_exception(exc)
+    if len(text) <= DEFAULT_MAX_DIAGNOSTIC_CHARS:
         return text
-    if max_chars <= 3:
-        return text[:max_chars]
-    return text[: max_chars - 3] + "..."
+    return text[: DEFAULT_MAX_DIAGNOSTIC_CHARS - 3] + "..."

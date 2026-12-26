@@ -26,7 +26,7 @@ class Writer:
         if self.operation == "remove":
             shared.pop(self.key)
         else:
-            shared[self.key] = object()
+            shared[self.key] = [] if self.operation == "replace" else None
 
     def perceive(self, inputs):
         self.write(inputs.shared_memory)
@@ -74,7 +74,8 @@ class OwnershipTests(unittest.TestCase):
                     key = f"{step}.{'writer' if owned else 'other'}.history"
                     with self.subTest(step=step, operation=operation, owned=owned):
                         runner = STEP_RUNNERS[step].from_plugins({"writer": Writer(step, key, operation)})
-                        shared = {} if operation == "add" else {key: object()}
+                        # None is a stored value, and replacing a list with an equal list is a write.
+                        shared = {"add": {}, "replace": {key: []}, "remove": {key: None}}[operation]
                         if not owned and step in {"memory", "observation"}:
                             with self.assertRaises(RetainedStateError):
                                 invoke(step, runner, shared)

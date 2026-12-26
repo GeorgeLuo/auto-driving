@@ -2,9 +2,8 @@
 
 ``PerceptionRunner`` resolves the feed inputs each selected perception
 plugin's contract declares, runs the plugins in selection order on one sensor
-frame, and merges their evidence into one ``PerceptionText``. It is a
-``StepRunner``: ``validate_selection`` resolves a changed selection's feed
-providers, and commit publishes them with the plugins.
+frame, and merges their evidence into one ``PerceptionText``. The runner
+resolves and checks the feed providers when it loads the selection.
 """
 
 from __future__ import annotations
@@ -223,26 +222,16 @@ class PerceptionRunner(StepRunner[PerceptionPlugin]):
 
         super().validate_selection(plugins)
         provider_specs: dict[str, str] = {}
-        providers: dict[str, FeedProvider] = {}
         for plugin in plugins:
             for item in plugin.contract.inputs:
                 spec = item.provider_spec
-                if spec not in providers:
-                    provider = self._feed_providers.get(spec)
-                    if provider is None:
-                        provider = _load_symbol(spec)
-                    if not callable(provider):
-                        raise TypeError(f"feed provider {spec!r} is not callable")
-                    providers[spec] = provider
-                existing = provider_specs.get(item.feed_id)
-                if existing is None:
-                    provider_specs[item.feed_id] = spec
-                elif providers[existing] is not providers[spec]:
+                provider = self._feed_provider(spec)
+                existing = provider_specs.setdefault(item.feed_id, spec)
+                if self._feed_providers[existing] is not provider:
                     raise ValueError(
                         f"feed {item.feed_id!r} declares conflicting providers: "
                         f"{existing!r} and {spec!r}"
                     )
-        self._feed_providers = providers
 
     def _reset_plugin(self, plugin: PerceptionPlugin, shared_memory=None) -> None:
         try:

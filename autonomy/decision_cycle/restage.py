@@ -90,11 +90,11 @@ def restage(
     if old_docs == new_docs:
         return None
     old, new = _execution_order(old_docs), _execution_order(new_docs)
-    first = next((i for i, pair in enumerate(zip_longest(old, new)) if pair[0] != pair[1]), len(old))
+    pairs = zip_longest(old, new)
+    first = next((i for i, (before, after) in enumerate(pairs) if before != after), len(old))
+    # Removed plugins are in this suffix too, since the prefix is unchanged.
     cleared = {item.owner for item in old[first:]}
-    new_owners = {item.owner for item in new}
-    cleared.update(item.owner for item in old if item.owner not in new_owners)
-    cleared.update((step, None) for step, _plugin_id in tuple(cleared))
+    cleared.update({(step, None) for step, _plugin_id in cleared})
     beliefs: dict[str, frozenset[Owner]] = {}
     for definition, plugin in getattr(applied_steps.get("memory"), "applied", ()):
         for belief_id in plugin.contract.belief_ids:

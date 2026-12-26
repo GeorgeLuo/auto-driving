@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import time
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import dataclass, field
 from threading import Lock
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 from autonomy.decision_cycle.action.result import ActionResult
+from autonomy.decision_cycle.activation import STEPS
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.memory.interface import MemoryReport
 from autonomy.decision_cycle.memory.errors import MemoryUpdateError
@@ -45,6 +46,7 @@ _CYCLE_EXPORT_LOCK = Lock()
 
 
 DECISION_CYCLE_RESULT_SCHEMA = "decision_cycle_result"
+CYCLE_RECORD_KEYS = STEPS
 
 
 def timestamp_ms() -> int:
@@ -102,7 +104,7 @@ class DecisionCycleResult:
     # Retained on this object only. ``replace`` builds a new result, so a host
     # can record context and application before the first export without
     # serializing the six records again.
-    _cycle_export: dict[str, Any] | None = field(default=None, init=False, repr=False, compare=False)
+    _cycle_export: dict[str, object] | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def duration_ms(self) -> float | int:
@@ -110,7 +112,7 @@ class DecisionCycleResult:
             return self.timing["duration_ms"]
         return self.completed_at_ms - self.started_at_ms
 
-    def control_record(self) -> dict[str, Any]:
+    def control_record(self) -> dict[str, object]:
         """Authorized output and its actual runtime delivery, on every host."""
         return {
             **self.control.to_dict(),
@@ -118,7 +120,7 @@ class DecisionCycleResult:
             "application": self.application.to_dict() if self.application is not None else None,
         }
 
-    def export_cycle(self) -> dict[str, Any]:
+    def export_cycle(self) -> dict[str, object]:
         """Copy the cycle body, serializing its six records once for this result.
 
         The retained body stays on this object. Each caller gets a copy, so a
@@ -133,7 +135,7 @@ class DecisionCycleResult:
             retained = self._cycle_export
         return deepcopy(retained)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> dict[str, object]:
         cycle = self.export_cycle()
         return {
             "schema": self.schema,
@@ -144,7 +146,7 @@ class DecisionCycleResult:
             **cycle,
             "control": self.control.to_dict(),
             "application": self.application.to_dict() if self.application is not None else None,
-            "timing": _to_plain_data(self.timing),
+            "timing": deepcopy(self.timing),
         }
 
 
@@ -166,6 +168,28 @@ class DecisionCycle:
         started = clock()
         durations: dict[str, float | None] = {}
         perception = observation = memory = proposal = plan = action = None
+
+        def result() -> DecisionCycleResult:
+            # A step only assigns its record after it succeeds. On failure the
+            # remaining records are still None and the cycle idles.
+            control = (
+                action.control if action is not None
+                else AutonomyControl(confidence=1.0, reason=self.idle_reason)
+            )
+            return DecisionCycleResult(
+                context=context,
+                perception=perception,
+                observation=observation,
+                memory=memory,
+                proposal=proposal,
+                plan=plan,
+                action=action,
+                control=control,
+                started_at_ms=started_at_ms,
+                completed_at_ms=timestamp_ms(),
+                timing=cycle_timing(elapsed_ms(started), durations, steps),
+            )
+
         try:
             perception = _completed(
                 durations, "perception", steps.perception, context, expected=PerceptionText,
@@ -188,77 +212,13 @@ class DecisionCycle:
                 expected=ActionResult,
             )
         except Exception as exc:
-            # The raising step stays null: its duration is None and its output
-            # was not assigned. Later steps never started, so they stay None and
-            # report no plugins rather than an earlier cycle's.
-            partial = _cycle_result(
-                context,
-                perception=perception,
-                observation=observation,
-                memory=memory,
-                proposal=proposal,
-                plan=plan,
-                action=action,
-                control=AutonomyControl(confidence=1.0, reason=self.idle_reason),
-                started_at_ms=started_at_ms,
-                durations=durations,
-                started=started,
-                steps=steps,
-            )
+            partial = result()
             try:
                 exc.cycle_result = partial
             except Exception:
                 pass
             raise
-        control = (
-            action.control
-            if action is not None
-            else AutonomyControl(confidence=1.0, reason=self.idle_reason)
-        )
-        return _cycle_result(
-            context,
-            perception=perception,
-            observation=observation,
-            memory=memory,
-            proposal=proposal,
-            plan=plan,
-            action=action,
-            control=control,
-            started_at_ms=started_at_ms,
-            durations=durations,
-            started=started,
-            steps=steps,
-        )
-
-
-def _cycle_result(
-    context: DecisionFrameContext,
-    *,
-    perception: PerceptionText | None,
-    observation: Observation | None,
-    memory: MemoryReport | None,
-    proposal: ProposalResult | None,
-    plan: ActionPlan | None,
-    action: ActionResult | None,
-    control: AutonomyControl,
-    started_at_ms: int,
-    durations: dict[str, float | None],
-    started: float,
-    steps: DecisionSteps,
-) -> DecisionCycleResult:
-    return DecisionCycleResult(
-        context=context,
-        perception=perception,
-        observation=observation,
-        memory=memory,
-        proposal=proposal,
-        plan=plan,
-        action=action,
-        control=control,
-        started_at_ms=started_at_ms,
-        completed_at_ms=timestamp_ms(),
-        timing=cycle_timing(elapsed_ms(started), durations, steps),
-    )
+        return result()
 
 
 def cycle_result_of(exc: BaseException) -> DecisionCycleResult | None:
@@ -273,15 +233,8 @@ def _run_memory_step(
 ) -> MemoryReport | None:
     """Run memory, translating failures at the cycle boundary for any callable."""
 
-    if not run:
-        return None
-    durations["memory"] = None
-    started = clock()
     try:
-        # Memory plugins write the host map; the step returns a report.
-        memory = run(context)
-        if memory is not None and not isinstance(memory, MemoryReport):  # pyright: ignore[reportUnnecessaryIsInstance] - validate runtime callers
-            raise TypeError("memory step must return MemoryReport or None")
+        return _completed(durations, "memory", run, context, expected=MemoryReport)
     except MemoryUpdateError:
         raise
     except Exception as exc:
@@ -290,11 +243,15 @@ def _run_memory_step(
         except Exception:
             detail = "unprintable error"
         raise MemoryUpdateError(f"{type(exc).__name__}: {detail}") from exc
-    durations["memory"] = elapsed_ms(started)
-    return memory
 
 
-def _completed(durations: dict[str, float | None], step: str, run: Any, *args: Any, expected: type) -> Any:
+_Record = TypeVar("_Record")
+
+
+def _completed(
+    durations: dict[str, float | None], step: str, run: Callable[..., object] | None,
+    *args: object, expected: type[_Record],
+) -> _Record | None:
     """``run(*args)`` once it returns a usable record. A raise leaves the duration None."""
 
     if not run:
@@ -308,33 +265,11 @@ def _completed(durations: dict[str, float | None], step: str, run: Any, *args: A
     return record
 
 
-CYCLE_RECORD_KEYS = (
-    "perception", "observation", "memory", "proposal", "plan", "action",
-)
+def export_cycle_body(result: DecisionCycleResult) -> dict[str, object]:
+    """The six records shared by reports and recordings, in step order."""
 
-
-def export_cycle_body(result: Any) -> dict[str, Any]:
-    """The six cycle records on any completed result, each detached.
-
-    Reports and recordings share this body. Each keeps its own identity,
-    timing, and delivery fields beside it.
-    """
-
-    return {
-        key: _to_plain_data(getattr(result, key, None))
-        for key in CYCLE_RECORD_KEYS
-    }
-
-
-def _to_plain_data(value: Any) -> Any:
-    if value is None:
-        return None
-    if hasattr(value, "to_dict") and callable(value.to_dict):
-        return value.to_dict()
-    if is_dataclass(value):
-        return asdict(value)
-    if isinstance(value, dict):
-        return {str(key): _to_plain_data(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_to_plain_data(item) for item in value]
-    return value
+    body = {}
+    for step in CYCLE_RECORD_KEYS:
+        record = getattr(result, step)
+        body[step] = record.to_dict() if record is not None else None
+    return body

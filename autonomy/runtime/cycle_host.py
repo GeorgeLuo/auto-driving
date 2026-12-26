@@ -34,6 +34,7 @@ from autonomy.decision_cycle.activation import (
     require_step,
     stamp_source,
     step_activation_from_payload,
+    step_activation_path,
 )
 from autonomy.decision_cycle.cycle import (
     DecisionCycle,
@@ -43,7 +44,7 @@ from autonomy.decision_cycle.cycle import (
     cycle_result_of,
     timestamp_ms,
 )
-from autonomy.decision_cycle.restage import Restaged, restage
+from autonomy.decision_cycle.restage import Activations, Restaged, restage
 from autonomy.runtime.plugin_loader import load_runner
 from autonomy.decision_cycle.steps import (
     STEP_RUNNERS, decision_steps, load_decision_steps, applied_step_activations,
@@ -93,7 +94,6 @@ class AutonomyCycleHost:
         self._host_name: str | None = None
         self._watched: dict[str, tuple[Path, StepActivation, StepActivation]] = {}
         self._last_staged_ids: dict[str, tuple[str, ...]] = {}
-        self._applied_activations: dict[str, StepActivation | None] = {}
         self._pending_restage: Restaged | None = None
         self._selection_error: str | None = None
         self._arm_request_id = 0
@@ -107,10 +107,9 @@ class AutonomyCycleHost:
         )
         # A host whose cycles run back to back may never free the lock for a
         # status read, so its steps and arming are reported from the start.
-        self._applied_activations = self._runner_activations()
+        self._applied_activations = self._stamp_activations(applied_step_activations(self.steps))
         self._record_applied_decision()
         self._refresh_step_reports()
-        self.selection_status()
 
     @classmethod
     def from_runtime(cls, runtime_root: Path, *, target: ControlTarget | None = None) -> "AutonomyCycleHost":
@@ -144,19 +143,14 @@ class AutonomyCycleHost:
             # normalized by load_runner (an explicit installed source can differ).
             executable = getattr(self.step(step), "activation", loaded)
             self._watched[require_step(step)] = (Path(path), loaded, executable)
-            self._last_staged_ids[step] = tuple(loaded.plugins)
+            self._last_staged_ids[step] = loaded.plugins
 
     def follow_activations(self, activations: Mapping[str, StepActivation], runtime_root: Path) -> None:
-        """Watch staged selections and seed identity from the runners actually loaded."""
-
-        from autonomy.decision_cycle.activation import step_activation_path
+        """Watch the staged selections for the loaded steps."""
 
         for step in STEPS:
             if step in activations:
                 self.watch_selection(step, step_activation_path(runtime_root, step), activations[step])
-        self._applied_activations = self._runner_activations()
-        self._record_applied_decision()
-        self._refresh_step_reports()
 
     def note_host_name(self, host_name: object) -> None:
         """Stamp ``host_name`` on the pipeline before its generation is published."""
@@ -165,10 +159,7 @@ class AutonomyCycleHost:
             raise ValueError("host_name must be a non-empty string")
         with self._lock:
             self._host_name = host_name
-            self._applied_activations = {
-                step: self._stamp(item) if item is not None else None
-                for step, item in self._applied_activations.items()
-            }
+            self._applied_activations = self._stamp_activations(self._applied_activations)
             pending = self._pending_restage.activations if self._pending_restage else None
             self._record_applied_decision()
             if pending is not None:
@@ -184,7 +175,6 @@ class AutonomyCycleHost:
         """
 
         with self._lock:
-            requested: dict[str, StepActivation] = {}
             updates: dict[str, StepActivation] = {}
             for step, (path, loaded, executable) in self._watched.items():
                 live = sync_live_selection(
@@ -193,17 +183,15 @@ class AutonomyCycleHost:
                 if live is None:
                     continue
                 try:
-                    staged = _preset_while_unchanged(executable, replace(executable, plugins=tuple(live.plugins)))
+                    staged = _preset_while_unchanged(executable, replace(executable, plugins=live.plugins))
                 except (TypeError, ValueError, PluginManagementError) as exc:
                     self._selection_error = f"{step}: {type(exc).__name__}: {exc}"
                     continue
                 updates[step] = staged
-                requested[step] = staged
-                self._last_staged_ids[step] = tuple(staged.plugins)
-            if not updates:
-                return requested
-            self._stage_pipeline(self._with_updates(updates))
-            return requested
+                self._last_staged_ids[step] = staged.plugins
+            if updates:
+                self._stage_pipeline(updates)
+            return updates
 
     def arm(self, selections: object) -> dict[str, object]:
         """Stage the selection named plugins resolve to. Untouched plugins keep their definitions.
@@ -253,7 +241,7 @@ class AutonomyCycleHost:
                     metadata=dict(base.metadata) if base is not None else {},
                     source_path=base.source_path if base is not None else None,
                 ))
-            self._stage_pipeline(self._with_updates(updates))
+            self._stage_pipeline(updates)
             return self._selection_result()
 
     def disarm(self, selections: object, *, all_plugins: object = False) -> dict[str, object]:
@@ -289,27 +277,19 @@ class AutonomyCycleHost:
                 updates[step] = _preset_while_unchanged(base, activation_for_definitions(
                     step, chosen, metadata=dict(base.metadata), source_path=base.source_path,
                 ))
-            self._stage_pipeline(self._with_updates(updates))
+            self._stage_pipeline(updates)
             return self._selection_result()
 
-    def _base_activations(self) -> dict[str, StepActivation | None]:
+    def _base_activations(self) -> Activations:
         if self._pending_restage is not None:
-            return dict(self._pending_restage.activations)
+            return self._pending_restage.activations
         return self._applied_activations
 
-    def _with_updates(self, updates: Mapping[str, StepActivation | None]) -> dict[str, StepActivation | None]:
-        desired = dict(self._base_activations())
-        desired.update(updates)
-        return {step: desired.get(step) for step in STEPS}
-
-    def _stage_pipeline(self, desired: Mapping[str, StepActivation | None]) -> None:
-        """Build ``desired`` beside the applied pipeline. A failure leaves both in place."""
+    def _stage_pipeline(self, updates: Activations) -> None:
+        """Apply updates to the latest selection. A failed build leaves both pipelines in place."""
 
         self._arm_request_id += 1
-        desired = {
-            step: self._stamp(item) if (item := desired.get(step)) is not None else None
-            for step in STEPS
-        }
+        desired = self._stamp_activations({**self._base_activations(), **updates})
         if self._pending_restage is not None and desired == self._pending_restage.activations:
             self._selection_error = None
             return
@@ -407,26 +387,18 @@ class AutonomyCycleHost:
         generation_id = activation_generation_id(steps, prefix="decision")
         self._applied_decision = {"generation_id": generation_id, "steps": steps}
 
-    def _stamp(self, activation: StepActivation) -> StepActivation:
-        if self._host_name is not None:
-            activation = replace(activation, metadata={**activation.metadata, "host_name": self._host_name})
-        return stamp_source(activation, host_name=self._host_name, release=INSTALLED_RELEASE)
-
-    def _runner_activations(self) -> dict[str, StepActivation | None]:
-        raw = applied_step_activations(self.steps)
-        found: dict[str, StepActivation | None] = {}
+    def _stamp_activations(self, activations: Activations) -> dict[str, StepActivation | None]:
+        """Stamp the host and release on the pipeline, including a slot for every step."""
+        stamped: dict[str, StepActivation | None] = {}
         for step in STEPS:
-            runner = self.step(step)
-            payload = raw.get(step)
-            if not isinstance(payload, dict):
-                found[step] = None
+            activation = activations.get(step)
+            if activation is None:
+                stamped[step] = None
                 continue
-            activation = step_activation_from_payload(payload, step=step)
-            source = getattr(runner, "activation", None)
-            if isinstance(source, StepActivation) and source.source_path is not None:
-                activation = replace(activation, source_path=source.source_path)
-            found[step] = self._stamp(activation)
-        return found
+            if self._host_name is not None:
+                activation = replace(activation, metadata={**activation.metadata, "host_name": self._host_name})
+            stamped[step] = stamp_source(activation, host_name=self._host_name, release=INSTALLED_RELEASE)
+        return stamped
 
     def run(
         self, context: DecisionFrameContext, *, mode: str | None = None,
@@ -722,7 +694,7 @@ def sync_live_selection(
         return None
     if live.plugin_specs != loaded.plugin_specs or live.plugin_configs != loaded.plugin_configs:
         return None
-    if tuple(live.plugins) == tuple(loaded.plugins if previous_ids is None else previous_ids):
+    if live.plugins == (loaded.plugins if previous_ids is None else previous_ids):
         return None
     return live
 

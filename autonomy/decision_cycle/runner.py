@@ -103,9 +103,9 @@ class StepRunner(Generic[PluginT]):
       It runs once, during construction, before the runner is published.
     - ``_reset_plugin``: how one plugin resets.
     - ``_record_plugin``: one plugin's duration and error, measured with
-      ``timing.clock`` where the step invokes it. ``_timed_single`` times a
-      ``single_plugin`` step's one plugin. A step call that may skip plugins
-      starts with ``_clear_plugin_records``.
+      ``timing.clock`` where the step invokes it. ``_timed_single`` records
+      the call and counts runs and failures for a ``single_plugin`` step.
+      A step call that may skip plugins starts with ``_clear_plugin_records``.
     - ``_plugin_records``: each plugin's timing and error in ``plugin_report``
       and ``plugin_timing``.
     - ``status``: extend ``super().status()`` with the step's own fields.
@@ -232,16 +232,18 @@ class StepRunner(Generic[PluginT]):
             for belief_id in getattr(getattr(plugin, "contract", None), "belief_ids", ())
         } if self.step == "memory" else {}
         allowed = {owner, (self.step, None)}
-        # Pin values so replacement cannot reuse a deleted object's identity.
-        pinned = dict(shared_memory) if shared_memory is not None else {}
-        before = {key: id(value) for key, value in pinned.items()}
+        # Keep the original objects to detect replacements by identity.
+        before = dict(shared_memory) if shared_memory is not None else {}
         with plugin_call_memory(shared_memory, self.step, plugin.plugin_id), unchanged_instance(plugin):
             yield
-        after = {key: id(value) for key, value in shared_memory.items()} if shared_memory is not None else {}
-        invalid = [
-            key for key in sorted(before.keys() | after.keys())
-            if before.get(key) != after.get(key) and not owner_of(key, beliefs) & allowed
-        ]
+        if shared_memory is None:
+            return
+        missing = object()
+        changed = (
+            key for key in before.keys() | shared_memory.keys()
+            if before.get(key, missing) is not shared_memory.get(key, missing)
+        )
+        invalid = sorted(key for key in changed if owner_of(key, beliefs).isdisjoint(allowed))
         if invalid:
             raise RetainedStateError(f"plugin {plugin.plugin_id!r} changed unowned shared-memory keys: {', '.join(invalid)}")
 
@@ -324,16 +326,22 @@ class StepRunner(Generic[PluginT]):
 
     @contextmanager
     def _timed_single(self) -> Iterator[PluginT]:
-        """Yield a ``single_plugin`` step's plugin and record its call.
+        """Record one plugin call, including validation of its return.
 
-        The record's error is ``last_error`` when the block exits, which the
-        step sets for the call. The caller holds the lock.
+        The caller holds the lock and decides how to handle a failure.
         """
 
         definition, plugin = self.applied[0]
         started = clock()
+        self.run_count += 1
         try:
             yield plugin
+        except Exception as exc:
+            self.failure_count += 1
+            self.last_error = describe_exception(exc)
+            raise
+        else:
+            self.last_error = None
         finally:
             self._record_plugin(definition.plugin_id, elapsed_ms(started), self.last_error)
 

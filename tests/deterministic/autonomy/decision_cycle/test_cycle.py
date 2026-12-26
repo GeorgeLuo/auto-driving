@@ -181,6 +181,18 @@ class DecisionCycleTests(unittest.TestCase):
                 else:
                     self.assertIs(caught.exception.__cause__, failure)
 
+    def test_invalid_memory_return_leaves_a_partial_cycle_and_idles(self) -> None:
+        cycle = DecisionCycle(DecisionSteps(memory=lambda context: {}), idle_reason="no-control")
+        with self.assertRaises(MemoryUpdateError) as raised:
+            cycle.run(self.context())
+
+        self.assertIsInstance(raised.exception.__cause__, TypeError)
+        partial = raised.exception.cycle_result
+        self.assertIsNone(partial.memory)
+        self.assertEqual(partial.control.reason, "no-control")
+        memory = next(entry for entry in partial.timing["steps"] if entry["step"] == "memory")
+        self.assertIsNone(memory["duration_ms"])
+
     def test_a_later_raise_keeps_finished_outputs_on_the_report(self) -> None:
         first = self.perception()
         second = PerceptionText(
@@ -261,28 +273,32 @@ class DecisionCycleTests(unittest.TestCase):
 
 
 class AppliedActivationTests(unittest.TestCase):
-    def test_applied_export_preserves_context_and_detaches_configs(self) -> None:
+    def test_applied_activation_preserves_context_and_detaches_configs(self) -> None:
+        from pathlib import Path
         from types import SimpleNamespace
-        from autonomy.decision_cycle.activation import step_activation
+        from autonomy.decision_cycle.activation import StepActivation
         from autonomy.plugins import PluginDefinition
 
-        loaded = step_activation(
-            "plan", ["pending"], {"pending": "example:Pending", "running": "example:Old"},
-            {"running": {"nested": {"value": 0}}}, metadata={"preset": {"label": "test"}},
+        loaded = StepActivation(
+            "plan", ("pending",), {"pending": "example:Pending", "running": "example:Old"},
+            {"running": {"nested": {"value": 0}}, "pending": {"enabled": True}},
+            metadata={"preset": {"label": "test"}}, source_path=Path("plan/active.json"),
         )
         definition = PluginDefinition(
             "plan", "running", "example:Running", {"nested": {"value": 1}},
             {"source_file": "revision.py"},
         )
         runner = SimpleNamespace(activation=loaded, applied=((definition, object()),))
-        payload = applied_step_activations(DecisionSteps(plan=runner))["plan"]
-        self.assertEqual(payload["plugins"], ["running"])
-        self.assertEqual(payload["plugin_specs"], {
+        applied = applied_step_activations(DecisionSteps(plan=runner))["plan"]
+        self.assertEqual(applied.plugins, ("running",))
+        self.assertEqual(applied.source_path, loaded.source_path)
+        self.assertEqual(applied.plugin_specs, {
             "pending": "example:Pending", "running": "revision.py:Running",
         })
-        self.assertEqual(payload["plugin_configs"]["running"]["nested"]["value"], 1)
-        payload["plugin_configs"]["running"]["nested"]["value"] = 99
-        payload["metadata"]["preset"]["label"] = "changed"
+        self.assertEqual(applied.plugin_configs["pending"], {"enabled": True})
+        self.assertEqual(applied.plugin_configs["running"]["nested"]["value"], 1)
+        applied.plugin_configs["running"]["nested"]["value"] = 99
+        applied.metadata["preset"]["label"] = "changed"
         self.assertEqual(definition.config["nested"]["value"], 1)
         self.assertEqual(loaded.metadata["preset"]["label"], "test")
         self.assertNotIn("memory", applied_step_activations(DecisionSteps(memory=lambda context: None)))
@@ -295,8 +311,8 @@ class AppliedActivationTests(unittest.TestCase):
 
         activations = applied_step_activations(steps)
 
-        self.assertEqual(activations["plan"]["plugins"], ["first_active"])
-        self.assertEqual(activations["proposal"]["plugins"], [])
+        self.assertEqual(activations["plan"].plugins, ("first_active",))
+        self.assertEqual(activations["proposal"].plugins, ())
         self.assertEqual({step: value for step, value in activations.items() if step not in ("plan", "proposal")},
                          dict.fromkeys(("perception", "observation", "memory", "action")))
 

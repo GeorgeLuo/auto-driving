@@ -14,7 +14,7 @@ from autonomy.decision_cycle.proposal.result import ProposalResult
 from autonomy.runtime.frame_loop import FramePublication
 from cli.automa_cli.hosts.publications.frame_publication import perception_text_from_publication
 from cli.automa_cli.hosts.publications.host_publications import fetch_frame_publication
-from cli.automa_cli.plugins.stream.perception import perception_publication
+from cli.automa_cli.plugins.stream.perception import probe_perception
 from tests.deterministic.autonomy.test_documents import DOCUMENTS
 
 
@@ -31,7 +31,7 @@ class ReportCycleTests(unittest.TestCase):
             publication = FramePublication.from_dict(payload)
             for _ in range(3):
                 self.assertEqual(perception_text_from_publication(publication), publication.report.cycle.perception.text.strip())
-                self.assertEqual(perception_publication(publication).thing_count, 1)
+                self.assertEqual(probe_perception(publication)["thing_count"], 1)
             for parse in parsers:
                 parse.assert_called_once()
         self.assertEqual(publication.to_dict(), payload)

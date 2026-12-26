@@ -8,6 +8,19 @@ from ...shared.browser_result import BrowserOpenResult
 
 
 @dataclass(frozen=True)
+class ViewState:
+    """URLs and errors for one local view.
+
+    A renderer prints these. It does not receive the server or the feed.
+    """
+
+    url: str | None = None
+    error: str | None = None
+    decision_page: str | None = None
+    decision_error: str | None = None
+
+
+@dataclass(frozen=True)
 class ViewerEvent:
     host_name: str
     base_url: str

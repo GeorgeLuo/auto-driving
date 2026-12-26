@@ -10,7 +10,6 @@ import ast
 import io
 import json
 import unittest
-from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -20,9 +19,10 @@ from autonomy.runtime.frame_loop import FRAME_PUBLICATION_SCHEMA, FramePublicati
 from autonomy.runtime.report import HostReport, ReportCycle, ReportApplication, ReportValues
 from autonomy.decision_cycle.perception.interface import PerceptionPluginRun, PerceptionText
 from autonomy.decision_cycle.perception.evidence.values import PerceivedThing, PerceptionSignal, ViewLocation
-from cli.automa_cli.plugins.stream import decision, memory, perception, session
+from cli.automa_cli.plugins.stream import memory, perception, service
 from cli.automa_cli.plugins.stream.commands import stream_host_step
-from cli.automa_cli.plugins.stream.models import PerceptionPublication, StreamEvent, ViewState
+from cli.automa_cli.plugins.stream.models import StreamEvent
+from cli.automa_cli.hosts.views.models import ViewState
 from cli.automa_cli.plugins.stream.polling import poll_events
 from cli.automa_cli.plugins.stream.render import render_stream
 from cli.automa_cli.hosts.errors import RuntimeHostError
@@ -41,25 +41,24 @@ NORMALIZED = HostReport(
     cycle=ReportCycle(),
     application=ReportApplication(False, "observe_only", "observe-only", 0, 0),
 )
-# What the host serves for NORMALIZED; acceptance itself is patched.
+# What the host serves for NORMALIZED.
 PUBLICATION = FramePublication(
     health="healthy", read_at_ms=1, result_age_ms=0, stale_after_ms=1000, report=NORMALIZED,
 )
 OFFLINE = "Could not read the decision publication at http://host.invalid: offline"
 ROOT = Path(__file__).resolve().parents[3]
 STREAM = ROOT / "cli" / "automa_cli" / "plugins" / "stream"
-OPERATIONS = ("service.py", "polling.py", "perception.py", "memory.py", "decision.py", "session.py", "models.py")
+OPERATIONS = ("service.py", "polling.py", "perception.py", "memory.py", "decision.py", "models.py")
 
 
 def _stream_plan(fetch, *, feed=None, **kwargs):
     """Stream plan from a fixture host whose decision reads are ``fetch``; also return the view factory."""
 
     with (
-        patch.object(decision, "require_valid_activations"),
-        patch.object(decision, "runtime_base_url", return_value="http://host.invalid"),
-        patch.object(session, "ViewFeed", return_value=feed) as view,
-        patch.object(decision, "fetch_frame_publication", side_effect=fetch),
-        patch.object(decision, "accept_decision_publication", return_value=NORMALIZED),
+        patch.object(service, "require_valid_activations"),
+        patch.object(service, "runtime_base_url", return_value="http://host.invalid"),
+        patch.object(service, "ViewFeed", return_value=feed) as view,
+        patch.object(service, "fetch_frame_publication", side_effect=fetch),
     ):
         return stream_host_step("plan", host_name="fixture", **kwargs), view
 
@@ -109,17 +108,17 @@ class StreamOutputTests(unittest.TestCase):
         events = []
         with patch("cli.automa_cli.plugins.stream.polling.time.sleep") as sleep:
             live = poll_events(
-                step="memory", probe=lambda: ({"status": "live", "error": "ignored"}, {"report": 1}),
+                probe=lambda: StreamEvent("memory", {"status": "live", "error": "ignored"}, PUBLICATION),
                 refresh_s=1, once=True, emit=events.append,
             )
             stale = poll_events(
-                step="memory", probe=lambda: ({"status": "stale", "error": "late"}, None),
+                probe=lambda: StreamEvent("memory", {"status": "stale", "error": "late"}),
                 refresh_s=0.5, once=True, emit=events.append,
             )
         self.assertEqual(live.exit_code, 0)
         self.assertEqual(stale.exit_code, 2)
         self.assertEqual(stale.message, "late")
-        self.assertEqual(events[0].source, {"report": 1})
+        self.assertIs(events[0].publication, PUBLICATION)
         self.assertIsNone(events[0].view)
         self.assertFalse(hasattr(events[0], "json_output"))
         self.assertFalse(hasattr(events[0], "clear"))
@@ -127,7 +126,7 @@ class StreamOutputTests(unittest.TestCase):
 
         with patch("cli.automa_cli.plugins.stream.polling.time.sleep", side_effect=KeyboardInterrupt) as sleep:
             interrupted = poll_events(
-                step="memory", probe=lambda: ({"status": "live"}, None),
+                probe=lambda: StreamEvent("memory", {"status": "live"}),
                 refresh_s=0, once=False, emit=events.append,
             )
         self.assertEqual((interrupted.exit_code, interrupted.message), (130, ""))
@@ -138,14 +137,13 @@ class StreamOutputTests(unittest.TestCase):
             with self.subTest(json=json_output, no_clear=no_clear):
                 output = FlushedOutput()
                 probes = [{"status": "error", "error": "offline"}, {"status": "error", "error": "still offline"}]
-                pending = iter((item, None) for item in probes)
+                pending = iter(probes)
                 seen = {}
 
-                def fake_host(step, *, emit, refresh_s, once, serve_view, include_publication, **kwargs):
+                def fake_host(step, *, emit, refresh_s, once, serve_view, **kwargs):
                     seen["serve_view"] = serve_view
-                    seen["include_publication"] = include_publication
                     return poll_events(
-                        step=step, probe=lambda: next(pending), refresh_s=refresh_s, once=once, emit=emit,
+                        probe=lambda: StreamEvent(step, next(pending)), refresh_s=refresh_s, once=once, emit=emit,
                     )
 
                 with (
@@ -163,7 +161,6 @@ class StreamOutputTests(unittest.TestCase):
                 self.assertEqual((result.exit_code, result.message), (130, ""))
                 self.assertEqual([call.args for call in sleep.call_args_list], [(0.1,), (0.1,)])
                 self.assertEqual(seen["serve_view"], not json_output)
-                self.assertEqual(seen["include_publication"], not json_output)
 
     def test_probe_once_writes_or_returns_the_same_json_verdict(self):
         for status, code in (("live", 0), ("stale", 2)):
@@ -174,7 +171,7 @@ class StreamOutputTests(unittest.TestCase):
 
                     def fake_host(step, *, emit, refresh_s, once, **kwargs):
                         return poll_events(
-                            step=step, probe=lambda: (live, None), refresh_s=refresh_s, once=once, emit=emit,
+                            probe=lambda: StreamEvent(step, live), refresh_s=refresh_s, once=once, emit=emit,
                         )
 
                     with (
@@ -198,11 +195,11 @@ class StreamOutputTests(unittest.TestCase):
             with self.subTest(json=json_output):
                 output = FlushedOutput()
                 feed = Mock(spec_set=ViewFeed)
-                feed.read_observation.return_value = None, None
-                feed.state.return_value = ("http://view/", None, "/decision", None)
+                feed.read_observation.side_effect = [(None, "offline"), (PUBLICATION, None)]
+                feed.state.return_value = ViewState(url="http://view/", decision_page="/decision")
                 with patch("cli.automa_cli.plugins.stream.polling.time.sleep", side_effect=[None, KeyboardInterrupt]):
-                    result, view = _stream_plan([ConnectionError("offline"), PUBLICATION], feed=feed,
-                                                json_output=json_output, output=output)
+                    fetch = [ConnectionError("offline"), PUBLICATION] if json_output else AssertionError("second fetch")
+                    result, view = _stream_plan(fetch, feed=feed, json_output=json_output, output=output)
                 self.assertEqual((result.exit_code, result.message), (130, ""))
                 self.assertEqual(len(output.frames), 2)
                 if json_output:
@@ -243,23 +240,20 @@ class StreamOutputTests(unittest.TestCase):
                 self.assertEqual((live["status"], live["error"], live["frame_id"]), (status, reason, "next"))
 
     def test_memory_names_a_raised_cycle_instead_of_a_missing_step(self):
-        probe = memory._probe_memory(
-            host_name="fixture", base_url="http://host.invalid", fetch_error=None,
-            publication=_frame_publication(status="error", error="RuntimeError: boom"),
+        probe = memory.probe_memory(
+            host_name="fixture", publication=_frame_publication(status="error", error="RuntimeError: boom"),
         )
         self.assertEqual((probe["status"], probe["error"]), (
             "error", "The cycle for frame next raised before memory recorded: RuntimeError: boom",
         ))
-        absent = memory._probe_memory(
-            host_name="fixture", base_url="http://host.invalid", fetch_error=None,
-            publication=_frame_publication(),
+        absent = memory.probe_memory(
+            host_name="fixture", publication=_frame_publication(),
         )
         self.assertEqual(absent["status"], "absent")
 
     def test_perception_reports_a_stale_frame_with_its_fields(self):
-        probe = perception._probe_perception(
-            host_name="fixture", base_url="http://host.invalid", fetch_error=None,
-            publication=_frame_publication(health="stale", perception=PerceptionText("perception_text", "fixture", "empty", (), ())),
+        probe = perception.probe_perception(
+            _frame_publication(health="stale", perception=PerceptionText("perception_text", "fixture", "empty", (), ())),
         )
         self.assertEqual((probe["status"], probe["frame_id"], probe["signal_count"]), ("stale", "next", 0))
         self.assertEqual(probe["error"], "The latest frame is 1500 ms old, past its 1000 ms ceiling.")
@@ -291,7 +285,7 @@ class StreamOutputTests(unittest.TestCase):
                     sleep.assert_not_called()
 
     def test_preflight_prints_one_diagnostic(self):
-        with patch.object(perception, "runtime_base_url", side_effect=RuntimeHostError("missing host")):
+        with patch.object(service, "runtime_base_url", side_effect=RuntimeHostError("missing host")):
             text = stream_host_step("perception", host_name="missing", once=True, output=io.StringIO())
             self.assertEqual((text.exit_code, text.message), (2, "missing host"))
             self.assertEqual(text.message.count("missing host"), 1)
@@ -311,8 +305,10 @@ class StreamOutputTests(unittest.TestCase):
             for once, json_output in ((False, True), (True, False), (True, True)):
                 with self.subTest(step=step, once=once, json=json_output):
                     with (
-                        _offline(step),
-                        patch.object(session, "ViewFeed") as view,
+                        patch.object(service, "require_valid_activations"),
+                        patch.object(service, "runtime_base_url", return_value="http://host.invalid"),
+                        patch.object(service, "fetch_frame_publication", side_effect=ConnectionError("absent")),
+                        patch.object(service, "ViewFeed") as view,
                         patch("cli.automa_cli.plugins.stream.polling.time.sleep", side_effect=KeyboardInterrupt),
                     ):
                         stream_host_step(
@@ -322,18 +318,23 @@ class StreamOutputTests(unittest.TestCase):
 
     def test_memory_text_and_json_read_the_same_completed_report(self):
         report = NORMALIZED.to_dict()
-        report["cycle"]["memory"] = {"schema": "memory_report", "plugins": [], "evidence_publisher": None, "beliefs": None}
+        report["cycle"]["memory"] = {
+            "schema": "memory_report", "evidence_publisher": "ledger", "beliefs": None,
+            "plugins": [{"plugin_id": "ledger", "state": {"health": "healthy", "record_count": 3}}],
+        }
         report["values"].update(source_id="fixture:local", stale_after_ms=1000)
         publication = FramePublication.from_dict({
             "schema": FRAME_PUBLICATION_SCHEMA, "ok": True, "health": "healthy", "read_at_ms": 1,
             "result_age_ms": 0, "stale_after_ms": 1000, "report": report,
         })
         with (
-            patch.object(memory, "runtime_base_url", return_value="http://host.invalid"),
-            patch.object(memory, "read_publication", return_value=(publication, None)) as read,
+            patch.object(service, "runtime_base_url", return_value="http://host.invalid"),
+            patch.object(service, "fetch_frame_publication", return_value=publication) as read,
         ):
-            text = stream_host_step("memory", host_name="fixture", once=True, output=io.StringIO())
+            text = stream_host_step("memory", host_name="fixture", once=True)
             self.assertEqual(text.exit_code, 0)
+            self.assertEqual(text.message.count("ledger: health=healthy epoch=- records=3"), 1)
+            self.assertEqual(text.message.lower().count("evidence publisher: ledger"), 1)
             read.assert_called_once()
             output = io.StringIO()
             rendered = stream_host_step("memory", host_name="fixture", once=True, json_output=True, output=output)
@@ -343,9 +344,9 @@ class StreamOutputTests(unittest.TestCase):
 
     def test_perception_json_still_reads_the_publication(self):
         with (
-            patch.object(perception, "runtime_base_url", return_value="http://host.invalid"),
-            patch.object(perception, "read_publication", return_value=(None, "absent")) as read,
-            patch.object(session, "ViewFeed") as view,
+            patch.object(service, "runtime_base_url", return_value="http://host.invalid"),
+            patch.object(service, "fetch_frame_publication", side_effect=ConnectionError("absent")) as read,
+            patch.object(service, "ViewFeed") as view,
         ):
             result = stream_host_step(
                 "perception", host_name="fixture", once=True, json_output=True, output=io.StringIO(),
@@ -358,7 +359,7 @@ class StreamOutputTests(unittest.TestCase):
         for outcome in ("complete", "interrupt", "fail"):
             with self.subTest(outcome=outcome):
                 feed = Mock(spec_set=ViewFeed)
-                feed.state.return_value = ("http://view/", None, None, None)
+                feed.state.return_value = ViewState(url="http://view/")
                 feed.read_observation.return_value = (None, "absent")
 
                 def emit(event):
@@ -368,18 +369,18 @@ class StreamOutputTests(unittest.TestCase):
                         raise RuntimeError("boom")
 
                 with (
-                    patch.object(perception, "runtime_base_url", return_value="http://host.invalid"),
-                    patch.object(session, "ViewFeed", return_value=feed),
+                    patch.object(service, "runtime_base_url", return_value="http://host.invalid"),
+                    patch.object(service, "ViewFeed", return_value=feed),
                 ):
                     if outcome == "fail":
                         with self.assertRaises(RuntimeError):
-                            perception.stream_perception(
-                                host_name="fixture", refresh_s=0.5, once=True, timeout_s=1,
+                            service.stream_host(
+                                "perception", host_name="fixture", refresh_s=0.5, once=True, timeout_s=1,
                                 serve_view=True, emit=emit,
                             )
                     else:
-                        result = perception.stream_perception(
-                            host_name="fixture", refresh_s=0.5, once=outcome == "complete", timeout_s=1,
+                        result = service.stream_host(
+                            "perception", host_name="fixture", refresh_s=0.5, once=outcome == "complete", timeout_s=1,
                             serve_view=True, emit=emit,
                         )
                         self.assertEqual(result.exit_code, 2 if outcome == "complete" else 130)
@@ -397,15 +398,15 @@ class StreamOutputTests(unittest.TestCase):
         self.assertIn("perception view: http://view/perception", text)
         self.assertIn("action view: http://view/decision  (latest unavailable: late)", text)
         self.assertEqual(render_stream(event, json_output=True), json.dumps(event.live, sort_keys=True))
-        self.assertEqual(render_stream(replace_view(event), json_output=False), "offline")
+        self.assertEqual(render_stream(replace(event, view=None), json_output=False), "offline")
 
-    def test_perception_screen_formats_the_summary_the_stream_read(self):
+    def test_perception_screen_formats_the_frame_the_stream_read(self):
         evidence = PerceptionText(
             "perception_text", "lightweight_observer", "ok",
             (PerceptionSignal("clear", True), PerceptionSignal("distance", 2)),
             (PerceivedThing("ahead", "obstacle", "ahead", ViewLocation("image", "center")),),
         )
-        summary = perception.perception_publication(FramePublication(
+        publication = FramePublication(
             health="healthy", read_at_ms=1040, result_age_ms=40, stale_after_ms=1000,
             report=HostReport(
                 host_name="fixture", run_id="run", generation_id="generation",
@@ -420,11 +421,11 @@ class StreamOutputTests(unittest.TestCase):
                     "timing": {"duration_ms": 33},
                 }),
             ),
-        ))
-        self.assertEqual((summary.frame_id, summary.signal_count, summary.thing_count, summary.text),
-                         ("f-12", 2, 1, evidence.text))
-        self.assertEqual(perception.perception_publication(None), PerceptionPublication())
-        text = render_stream(StreamEvent("perception", {"status": "live"}, source=summary), json_output=False)
+        )
+        live = perception.probe_perception(publication)
+        self.assertEqual((live["frame_id"], live["signal_count"], live["thing_count"]), ("f-12", 2, 1))
+        text = render_stream(StreamEvent("perception", live, publication), json_output=False)
+        self.assertIn(evidence.text.strip(), text)
         self.assertIn("presets: perception=lightweight_observer  mode: observe_only", text)
         self.assertIn("control: steering=0.1  throttle=0.2  reason=hold", text)
         self.assertIn("cadence: cycle_ms=33  age_ms=40", text)
@@ -440,43 +441,10 @@ class StreamOutputTests(unittest.TestCase):
             f"{path.name} imports {name}"
             for path in (STREAM / name for name in OPERATIONS)
             for name in _referenced_modules(path)
-            if name == "commands" or name == "render" or name.endswith(".commands") or name.endswith(".render")
-            or name in forbidden
+            if name.rsplit(".", 1)[-1] in forbidden
         ]
         self.assertEqual(violations, [])
         renderer = _referenced_modules(STREAM / "render.py")
-        leaked = sorted(
-            name for name in renderer
-            if name in {"service", "session", "perception", "memory", "decision", "polling", "commands", "view_feed"}
-            or name.endswith(".view_feed") or name.endswith(".session") or name.endswith(".service")
-        )
+        operations = {"service", "perception", "memory", "decision", "polling", "commands", "view_feed"}
+        leaked = sorted(name for name in renderer if name.rsplit(".", 1)[-1] in operations)
         self.assertEqual(leaked, [])
-
-
-def replace_view(event: StreamEvent) -> StreamEvent:
-    return StreamEvent(step=event.step, live=event.live, source=event.source, host_name=event.host_name)
-
-
-@contextmanager
-def _offline(step: str):
-    if step == "perception":
-        with (
-            patch.object(perception, "runtime_base_url", return_value="http://host.invalid"),
-            patch.object(perception, "read_publication", return_value=(None, "absent")),
-        ):
-            yield
-        return
-    if step == "memory":
-        with (
-            patch.object(memory, "runtime_base_url", return_value="http://host.invalid"),
-            patch.object(memory, "read_publication", return_value=(None, "absent")),
-        ):
-            yield
-        return
-    with (
-        patch.object(decision, "require_valid_activations"),
-        patch.object(decision, "runtime_base_url", return_value="http://host.invalid"),
-        patch.object(decision, "fetch_frame_publication", return_value=PUBLICATION),
-        patch.object(decision, "accept_decision_publication", return_value=NORMALIZED),
-    ):
-        yield

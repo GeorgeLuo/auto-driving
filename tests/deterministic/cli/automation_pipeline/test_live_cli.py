@@ -16,10 +16,9 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from cli.automa_cli.hosts.publications.host_publications import fetch_frame_sample
+from cli.automa_cli.hosts.publications.host_publications import fetch_frame_publication, fetch_frame_sample
 from cli.automa_cli.hosts.views.view_feed import ViewFeed
-from cli.automa_cli.plugins.stream.perception import read_publication as _read_publication
-from cli.automa_cli.plugins.stream.models import StreamEvent, ViewState
+from cli.automa_cli.plugins.stream.models import StreamEvent
 from cli.automa_cli.plugins.stream.render import render_stream
 from tests.shared.cli.automation_pipeline.pipeline_fixtures import HOST_NAME
 from tests.shared.cli.invoke import invoke_automa
@@ -36,7 +35,7 @@ class LiveCommandsTests(LiveHostTestCase):
             feed = ViewFeed(HOST_NAME, base_url=self.host.base_url, timeout_s=3.0)
         self.addCleanup(feed.stop)
         feed.decision.publish_publication = Mock(side_effect=ConnectionError("decision route down"))
-        publication = _read_publication(self.host.base_url, timeout_s=3.0)[0]
+        publication = fetch_frame_publication(self.host.base_url)
         samples = []
 
         def sample(*args, **kwargs):
@@ -46,11 +45,9 @@ class LiveCommandsTests(LiveHostTestCase):
 
         with patch("cli.automa_cli.hosts.views.view_feed.fetch_frame_sample", side_effect=sample):
             feed.publish(publication)
-        url, error, page, decision_error = feed.state()
-        self.assertIn("ConnectionError: decision route down", decision_error)
-        screen = render_stream(StreamEvent("plan", {"status": "unavailable"}, view=ViewState(
-            url=url, error=error, decision_page=page, decision_error=decision_error,
-        )), json_output=False)
+        state = feed.state()
+        self.assertIn("ConnectionError: decision route down", state.decision_error)
+        screen = render_stream(StreamEvent("plan", {"status": "unavailable"}, view=state), json_output=False)
         self.assertIn("latest unavailable: ConnectionError: decision route down", screen)
         with urlopen(f"{feed.url.rstrip('/')}/api/latest", timeout=5) as response:
             latest = json.load(response)
@@ -142,7 +139,7 @@ class LiveCommandsTests(LiveHostTestCase):
     def test_the_viewer_says_why_a_host_whose_run_stopped_is_not_live(self) -> None:
         self.observe()
         self.client.stop()
-        wait_until(lambda: _read_publication(self.host.base_url, timeout_s=3.0)[0].health == "stale",
+        wait_until(lambda: fetch_frame_publication(self.host.base_url).health == "stale",
                    message="the stopped host's last frame never went stale")
         result, view_url, served = self.view_once("--host-url", self.host.base_url)
 

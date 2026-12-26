@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from autonomy.decision_cycle.memory.interface import BOUNDS, EPOCH_ID, HEALTH, RECORD_COUNT
 from autonomy.runtime.frame_loop import LATEST_JSON_PATH
 from autonomy.runtime.report import HostReport
 
-from ...hosts.publications.frame_publication import presets_text
-from ...shared.memory_report import evidence_publisher, plugin_ledgers
+from ...hosts.publications.frame_publication import perception_text_from_publication, presets_text
+from ...hosts.views.models import ViewState
 from ..step_formatting import format_step_record, format_step_timing
-from .models import MemoryPublication, PerceptionPublication, StreamEvent, ViewState
+from .models import StreamEvent
 
 _PERCEPTION_PAGES = (("view", ""),)
 _MEMORY_PAGES = (("memory map", "/memory"), ("perception view", "/perception"))
@@ -22,8 +21,7 @@ _DECISION_PAGES = (("perception view", "/perception"),)
 def render_stream(event: StreamEvent, *, json_output: bool) -> str:
     """The terminal screen, or one JSON probe line without its trailing newline.
 
-    ``json_output`` chooses the formatting. The event carries the probe, its
-    source, and any view addresses; this function does not fetch or serve them.
+    The event carries the probe, its frame publication and any view addresses.
     """
 
     if json_output:
@@ -36,72 +34,61 @@ def render_stream(event: StreamEvent, *, json_output: bool) -> str:
 
 
 def _perception_screen(event: StreamEvent) -> str:
-    """The perception screen: the probe verdict and the host's latest cycle."""
+    """Show the probe verdict and the host's latest cycle."""
 
-    publication = event.source if isinstance(event.source, PerceptionPublication) else PerceptionPublication()
-    cadence = {"cycle_ms": publication.cycle_ms, "age_ms": publication.age_ms}
+    live = event.live
+    publication = event.publication
+    if publication is None:
+        report = health = age_ms = None
+        text = ""
+    else:
+        report = publication.report
+        health = publication.health
+        age_ms = publication.result_age_ms
+        text = perception_text_from_publication(publication)
+
+    if report is None:
+        steering = throttle = reason = cycle_ms = None
+    else:
+        application = report.application
+        steering, throttle, reason = application.steering, application.throttle, application.reason
+        cycle_ms = (report.values.timing or {}).get("duration_ms")
     lines = [
         "automa perception stream",
         "",
         f"host: {event.host_name}",
         f"url: {event.base_url}",
-        f"status: {event.live.get('status', 'unknown')}",
-        *([f"error: {event.live['error']}"] if event.live.get("error") else []),
-        f"presets: {presets_text(publication.presets)}  mode: {_shown(publication.mode)}",
+        f"status: {live.get('status', 'unknown')}",
+        *([f"error: {live['error']}"] if live.get("error") else []),
+        f"presets: {presets_text(live.get('presets'))}  mode: {_shown(live.get('mode'))}",
+        f"control: steering={_shown(steering)}  throttle={_shown(throttle)}  reason={_shown(reason)}",
+        f"cadence: cycle_ms={_shown(cycle_ms)}  age_ms={_shown(age_ms)}",
         (
-            f"control: steering={_shown(publication.steering)}  "
-            f"throttle={_shown(publication.throttle)}  reason={_shown(publication.reason)}"
-        ),
-        "cadence: " + "  ".join(f"{key}={_shown(value)}" for key, value in cadence.items()),
-        (
-            f"latest: frame={_shown(publication.frame_id, 'none')}  "
-            f"captured_at_ms={_shown(publication.captured_at_ms)}  "
-            f"signals={_shown(publication.signal_count)}  "
-            f"things={_shown(publication.thing_count)}"
+            f"latest: frame={_shown(live.get('frame_id'), 'none')}  "
+            f"captured_at_ms={_shown(live.get('captured_at_ms'))}  "
+            f"signals={_shown(live.get('signal_count'))}  "
+            f"things={_shown(live.get('thing_count'))}"
         ),
         *_view_lines(event.view, *_PERCEPTION_PAGES),
-        (
-            f"publication: {publication.health or 'unavailable'}  "
-            f"json: {LATEST_JSON_PATH}"
-        ),
+        f"publication: {health or 'unavailable'}  json: {LATEST_JSON_PATH}",
         "",
         "latest perception",
         "-----------------",
-        publication.text.strip() or "(no latest perception yet)",
+        text.strip() or "(no latest perception yet)",
     ]
-    return "\n".join(lines)
-
-
-def _memory_screen(event: StreamEvent) -> str:
-    """The memory screen: the host's memory step, the views, and the memory
-    report its latest cycle published."""
-
-    source = event.source if isinstance(event.source, MemoryPublication) else MemoryPublication()
-    lines = [
-        _live_memory_screen(host_name=event.host_name, live=event.live),
-        "",
-        *_view_lines(event.view, *_MEMORY_PAGES),
-    ]
-    if source.error:
-        lines.append(f"publication memory: {source.error}")
-    elif source.report is not None:
-        lines.append(
-            f"publication memory: evidence publisher {evidence_publisher(source.report) or 'none'}"
-        )
-        lines.extend(_format_plugin_ledgers(plugin_ledgers(source.report)))
     return "\n".join(lines)
 
 
 def _decision_screen(event: StreamEvent) -> str:
     live = event.live
+    report = event.publication.report if event.publication is not None else None
     # A stale or raised frame keeps its records under the reason it is not live.
     parts = [] if live.get("status") == "live" else [str(live.get("error") or "")]
-    if "freshness" in live and isinstance(event.source, HostReport):
-        parts.append(_format_stream_frame(event.step, live, event.source))
-    text = "\n".join(parts)
-    if event.view is None:
-        return text
-    return "\n".join([text, "", *_view_lines(event.view, *_DECISION_PAGES)])
+    if "freshness" in live and report is not None:
+        parts.append(_format_stream_frame(event.step, live, report))
+    if event.view is not None:
+        parts.extend(["", *_view_lines(event.view, *_DECISION_PAGES)])
+    return "\n".join(parts)
 
 
 def _format_stream_frame(step: str, frame: dict[str, object], report: HostReport) -> str:
@@ -127,59 +114,45 @@ def _format_stream_frame(step: str, frame: dict[str, object], report: HostReport
     return "\n".join(lines)
 
 
-def _live_memory_screen(*, host_name: str, live: dict[str, Any]) -> str:
+def _memory_screen(event: StreamEvent) -> str:
+    live = event.live
     status = str(live.get("status") or "unknown")
-    lines = [
-        f"Live memory: {host_name} [{status}]",
-    ]
+    lines = [f"Live memory: {event.host_name} [{status}]"]
     if live.get("endpoint"):
-        lines.append(f"Endpoint: {live.get('endpoint')}")
+        lines.append(f"Endpoint: {live['endpoint']}")
     if live.get("mode") is not None:
-        lines.append(f"Mode: {live.get('mode')}")
+        lines.append(f"Mode: {live['mode']}")
     if status == "live":
         lines.append(f"Applied plugins: {', '.join(live.get('plugin_ids', [])) or 'none'}")
-        lines.extend(_format_plugin_ledgers(_live_plugins(live)))
+        lines.extend(_plugin_ledger(plugin) for plugin in live.get("plugins", []))
         lines.append(f"Evidence publisher: {live.get('evidence_publisher') or 'none'}")
         if live.get("last_duration_ms") is not None:
-            lines.append(f"Last duration: {live.get('last_duration_ms')} ms")
-    else:
-        if live.get("error"):
-            lines.append(f"Detail: {live.get('error')}")
+            lines.append(f"Last duration: {live['last_duration_ms']} ms")
+    elif live.get("error"):
+        lines.append(f"Detail: {live['error']}")
+    if event.view is not None:
+        lines.extend(["", *_view_lines(event.view, *_MEMORY_PAGES)])
     return "\n".join(lines)
 
 
-def _live_plugins(live: dict[str, Any]) -> list[dict[str, Any]]:
-    """The plugin entries of a live probe; none unless it is live."""
+def _plugin_ledger(ledger: dict[str, object]) -> str:
+    """One plugin's ledger health, epoch, records and any bounds."""
 
-    plugins = live.get("plugins") if live.get("status") == "live" else None
-    return [
-        entry
-        for entry in (plugins if isinstance(plugins, list) else [])
-        if isinstance(entry, dict) and isinstance(entry.get("plugin_id"), str)
-    ]
-
-
-def _format_plugin_ledgers(ledgers: list[dict[str, Any]]) -> list[str]:
-    """One line per plugin: its ledger health, epoch, records and any bounds."""
-
-    lines = []
-    for ledger in ledgers:
-        line = (
-            f"  {ledger['plugin_id']}: health={ledger.get(HEALTH) or 'unknown'} "
-            f"epoch={ledger.get(EPOCH_ID) or '-'} records={ledger.get(RECORD_COUNT)}"
+    line = (
+        f"  {ledger['plugin_id']}: health={ledger.get(HEALTH) or 'unknown'} "
+        f"epoch={ledger.get(EPOCH_ID) or '-'} records={ledger.get(RECORD_COUNT)}"
+    )
+    bounds = ledger.get(BOUNDS)
+    if isinstance(bounds, dict) and bounds:
+        line += (
+            f" max_records={bounds.get('max_records')} "
+            f"max_age_ms={bounds.get('max_age_ms')} "
+            f"eviction={bounds.get('eviction_policy')}"
         )
-        bounds = ledger.get(BOUNDS)
-        if isinstance(bounds, dict) and bounds:
-            line += (
-                f" max_records={bounds.get('max_records')} "
-                f"max_age_ms={bounds.get('max_age_ms')} "
-                f"eviction={bounds.get('eviction_policy')}"
-            )
-        lines.append(line)
-    return lines
+    return line
 
 
-def _shown(value: Any, default: str = "unknown") -> Any:
+def _shown(value: object, default: str = "unknown") -> object:
     return default if value is None else value
 
 

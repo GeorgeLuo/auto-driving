@@ -57,20 +57,11 @@ def evidence_publisher(report: object) -> str | None:
     return publisher if isinstance(publisher, str) and publisher else None
 
 
-def ledger_summary(state: Mapping[str, object] | None) -> dict[str, object]:
+def ledger_summary(state: object) -> dict[str, object]:
     """The four ledger summary fields. A missing field is None."""
 
-    state = state or {}
-    return {key: state.get(key) for key in LEDGER_SUMMARY_KEYS}
-
-
-def plugin_ledgers(report: object) -> list[dict[str, object]]:
-    """Each applied plugin's ``plugin_id`` with its four ledger summary fields."""
-
-    return [
-        {"plugin_id": plugin_id, **ledger_summary(state)}
-        for plugin_id, state in plugin_states(report)
-    ]
+    fields = state if isinstance(state, Mapping) else {}
+    return {key: fields.get(key) for key in LEDGER_SUMMARY_KEYS}
 
 
 def memory_summary(state: Mapping[str, object] | None) -> dict[str, object]:

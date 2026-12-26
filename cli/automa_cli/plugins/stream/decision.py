@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Callable
 
-from autonomy.decision_cycle.activation import DECISION_STEPS
 from autonomy.runtime.frame_loop import FramePublication
 from autonomy.runtime.report import HostReport
 
@@ -13,88 +11,32 @@ from ...hosts.publications.decision import (
     DecisionSurfaceError,
     accept_decision_publication,
     decision_error_payload,
-    require_valid_activations,
 )
 from ...hosts.publications.frame_publication import step_unavailable
-from ...hosts.publications.host_publications import fetch_frame_publication
-from ...hosts.discovery import runtime_base_url
-from ...hosts.errors import RuntimeHostError
-from ...releases.paths import bundle_paths
-from .models import StreamEvent, StreamResult
-from .polling import poll_events, preflight_failure, unavailable_probe
-from .session import StreamView, with_view
 
 
-def stream_decision(
-    step: str,
-    *,
-    host_name: str,
-    refresh_s: float,
-    once: bool,
-    timeout_s: float,
-    serve_view: bool,
-    emit: Callable[[StreamEvent], None],
-) -> StreamResult:
-    """Poll one decision step in the latest cycle the host published.
+def probe_decision(
+    step: str, publication: FramePublication | None, *, host_name: str, base_url: str, error: str | None,
+) -> dict[str, object]:
+    """Keep the decision error schema for transport and report failures."""
 
-    Each probe is the ``host_<step>_stream`` frame with ``status: live``; the
-    same frame with ``status: stale`` or ``error`` and its reason when the frame
-    is past its ceiling or the cycle raised before ``step`` recorded; or the
-    decision error that kept it from one with ``status: error``.
-    ``serve_view`` hosts the runtime view and shares one observation read
-    with that view's decision page.
-    """
-
-    timeout_s = max(0.1, float(timeout_s))
+    if error is not None or publication is None:
+        detail = error or "No publication was read."
+        return decision_error_probe(DecisionSurfaceError(
+            "runtime_decision_unavailable",
+            f"Could not read the decision publication at {base_url}: {detail}",
+            host_name=host_name,
+            details={"reason": "missing", "transport": detail},
+        ))
     try:
-        # Broken staging is the first thing to fix; it names the command that replaces it.
-        require_valid_activations(bundle_paths(host_name), host_name=host_name, steps=DECISION_STEPS)
-        base_url = runtime_base_url(host_name)
+        report = accept_decision_publication(publication, host_name=host_name)
     except DecisionSurfaceError as exc:
-        return preflight_failure(message=exc.message_text, live=_error_probe(exc))
-    except RuntimeHostError as exc:
-        return preflight_failure(
-            message=str(exc),
-            live=unavailable_probe(f"host_{step}_stream", host_name, str(exc)),
-        )
-
-    view = StreamView(host_name, base_url=base_url, timeout_s=timeout_s) if serve_view else None
-    try:
-        return poll_events(
-            step=step,
-            probe=lambda: _probe_decision(
-                step, view=view, host_name=host_name, base_url=base_url, timeout_s=timeout_s,
-            ),
-            refresh_s=refresh_s, once=once, emit=lambda event: emit(with_view(view, event)),
-        )
-    finally:
-        if view is not None:
-            view.close()
+        return decision_error_probe(exc)
+    return _decision_frame(step, publication, report)
 
 
-def _unreadable(base_url: str, host_name: str, detail: str) -> DecisionSurfaceError:
-    return DecisionSurfaceError(
-        "runtime_decision_unavailable",
-        f"Could not read the decision publication at {base_url}: {detail}",
-        host_name=host_name,
-        details={"reason": "missing", "transport": detail},
-    )
-
-
-def _read_decision_frame(
-    step: str,
-    publication: FramePublication | None,
-    *,
-    host_name: str,
-    base_url: str,
-    timeout_s: float,
-) -> tuple[dict[str, object], HostReport]:
-    try:
-        if publication is None:
-            publication = fetch_frame_publication(base_url, timeout_s=timeout_s)
-    except (ConnectionError, OSError) as exc:
-        raise _unreadable(base_url, host_name, str(exc)) from exc
-    report = accept_decision_publication(publication, host_name=host_name)
+def _decision_frame(step: str, publication: FramePublication, report: HostReport) -> dict[str, object]:
+    """Keep the accepted report's records alongside any stale or raised status."""
     steps = report.values.activation.steps
     record = report.cycle.record(step)
     frame = {
@@ -114,39 +56,17 @@ def _read_decision_frame(
     }
     if step == "action":
         frame["application"] = report.application.to_dict()
-    if step == "proposal":
+    elif step == "proposal":
         frame["observation"] = None if report.cycle.observation is None else report.cycle.observation.to_dict()
         frame["memory"] = None if report.cycle.memory is None else report.cycle.memory.to_dict()
     unavailable = step_unavailable(publication, step)
-    if unavailable is None:
-        return {**frame, "status": "live"}, report
-    return {**frame, "status": unavailable[0], "error": unavailable[1]}, report
+    if unavailable is not None:
+        return {**frame, "status": unavailable[0], "error": unavailable[1]}
+    return {**frame, "status": "live"}
 
 
-def _probe_decision(
-    step: str,
-    *,
-    view: StreamView | None,
-    host_name: str,
-    base_url: str,
-    timeout_s: float,
-) -> tuple[dict[str, object], HostReport | None]:
-    publication = None
-    try:
-        if view is not None:
-            publication, error = view.read_observation()
-            view.publish(publication)
-            if error is not None:
-                raise _unreadable(base_url, host_name, error)
-        return _read_decision_frame(
-            step, publication, host_name=host_name, base_url=base_url, timeout_s=timeout_s,
-        )
-    except DecisionSurfaceError as exc:
-        return _error_probe(exc), None
-
-
-def _error_probe(exc: DecisionSurfaceError) -> dict[str, object]:
-    """A decision error as a stream probe: ``error`` is its text and ``error_code`` its code."""
+def decision_error_probe(exc: DecisionSurfaceError) -> dict[str, object]:
+    """Return the same decision diagnostic during preflight and polling."""
 
     return {
         **decision_error_payload(

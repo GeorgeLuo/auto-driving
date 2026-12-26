@@ -10,7 +10,7 @@ from unittest.mock import patch
 from autonomy.runtime.frame_loop import FramePublication
 from autonomy.runtime.report import HostReport, ReportCycle, ReportApplication, ReportValues
 from cli.automa_cli.hosts.views import view_feed as viewer
-from cli.automa_cli.plugins.stream import decision, session
+from cli.automa_cli.plugins.stream import service
 
 
 class LiveViewCopyTests(unittest.TestCase):
@@ -47,18 +47,18 @@ class LiveViewCopyTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(viewer, "runtime_view_dir", return_value=Path(tmp)),
-            patch.object(decision, "require_valid_activations"),
-            patch.object(decision, "runtime_base_url", return_value="http://host.invalid"),
+            patch.object(service, "require_valid_activations"),
+            patch.object(service, "runtime_base_url", return_value="http://host.invalid"),
             patch.object(viewer, "fetch_frame_sample", return_value=(publication, None)) as read,
             patch("cli.automa_cli.hosts.views.decision_live.fetch_host_telemetry_latest",
                   side_effect=ConnectionError("no telemetry")),
-            patch.object(decision, "fetch_frame_publication", side_effect=AssertionError("second frame fetch")),
+            patch.object(service, "fetch_frame_publication", side_effect=AssertionError("second frame fetch")),
         ):
             feed = viewer.ViewFeed("fixture", base_url="http://host.invalid", timeout_s=0.1)
             self.addCleanup(feed.stop)
             view = feed.server.perception
-            with patch.object(session, "ViewFeed", return_value=feed):
-                result = decision.stream_decision(
+            with patch.object(service, "ViewFeed", return_value=feed):
+                result = service.stream_host(
                     "plan", host_name="fixture", refresh_s=0.5, once=True, timeout_s=0.1,
                     serve_view=True, emit=events.append,
                 )

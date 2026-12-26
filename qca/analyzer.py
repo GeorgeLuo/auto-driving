@@ -19,10 +19,10 @@ import subprocess
 import sys
 import tarfile
 import tokenize
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 
 from .factors import FACTOR_VERSION, compare_factors, measure_factors
 from .indicators.source_classification import is_test_source
@@ -844,14 +844,13 @@ def classify_source(path: str, text: str, config: AnalyzerConfig | None = None) 
     policy = config or AnalyzerConfig()
     normalized = path.replace("\\", "/")
     lower = normalized.lower()
-    segments = set(PurePosixPath(lower).parts)
-    first_lines = "\n".join(text.splitlines()[:12]).lower()
+    file = PurePosixPath(lower)
+    segments = set(file.parts)
     if "__pycache__" in segments or lower.startswith("runtime/"):
         return "generated/runtime"
-    if any(marker.lower() in lower for marker in policy.vendor_markers):
+    if ".min." in lower or any(marker.lower() in lower for marker in policy.vendor_markers):
         return "vendored/minified"
-    if ".min." in lower:
-        return "vendored/minified"
+    first_lines = "\n".join(text.splitlines()[:12]).lower()
     if any(marker.lower() in first_lines for marker in policy.generated_markers):
         return "generated/runtime"
     if is_test_source(normalized, text):
@@ -861,24 +860,12 @@ def classify_source(path: str, text: str, config: AnalyzerConfig | None = None) 
     if segments.intersection({"scripts", "tools", ".github"}):
         return "tooling/scripts"
     if "evidence" in segments:
-        if PurePosixPath(lower).suffix in {".py", ".sh", ".ps1"}:
-            return "tooling/scripts"
-        return "generated/runtime"
-    if lower.startswith(("docs/", "documentation/")):
-        return "docs/configuration"
-    if PurePosixPath(lower).suffix in {
-        ".md",
-        ".rst",
-        ".json",
-        ".yaml",
-        ".yml",
-        ".toml",
-        ".ini",
+        return "tooling/scripts" if file.suffix in {".py", ".sh", ".ps1"} else "generated/runtime"
+    if lower.startswith(("docs/", "documentation/")) or file.suffix in {
+        ".md", ".rst", ".json", ".yaml", ".yml", ".toml", ".ini",
     }:
         return "docs/configuration"
-    if segments:
-        return "production"
-    return "unknown"
+    return "production" if segments else "unknown"
 
 
 def _included(path: str, source_class: str, config: AnalyzerConfig) -> bool:
@@ -1043,6 +1030,14 @@ def production_test_split_summary(split: dict[str, Any]) -> str:
     )
 
 
+def python_callables(sources: Mapping[str, str]) -> list[CallableMetrics]:
+    """Use the normal Python inventory and metrics without computing unrelated report factors."""
+
+    reader = _MappingReader(sources)
+    inventory = _inventory(reader, AnalyzerConfig(languages=("python",)))
+    return _measure_tree(reader, inventory).callables
+
+
 def _measure_tree(reader: _SourceReader, inventory: list[SourceFile]) -> TreeMetrics:
     metrics = TreeMetrics(
         file_count=len(inventory),
@@ -1132,22 +1127,16 @@ class _CallableCollector(ast.NodeVisitor):
         self.scope: list[str] = []
         self.callables: list[CallableMetrics] = []
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+    def _visit_scope(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if not isinstance(node, ast.ClassDef):
+            self._record(node, node.name)
         self.scope.append(node.name)
         self.generic_visit(node)
         self.scope.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record(node, node.name)
-        self.scope.append(node.name)
-        self.generic_visit(node)
-        self.scope.pop()
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record(node, node.name)
-        self.scope.append(node.name)
-        self.generic_visit(node)
-        self.scope.pop()
+    visit_ClassDef = _visit_scope
+    visit_FunctionDef = _visit_scope
+    visit_AsyncFunctionDef = _visit_scope
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._record(node, f"<lambda>@{getattr(node, 'lineno', 0)}")

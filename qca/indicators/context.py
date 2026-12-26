@@ -74,6 +74,13 @@ class SourceLocation:
     start_char_col: int
     end_char_col: int
 
+    def contains(self, line: int, column: int | None) -> bool:
+        """Match whole lines inclusively or a byte position before the end offset."""
+
+        if column is None:
+            return self.start_line <= line <= self.end_line
+        return (self.start_line, self.start_col) <= (line, column) < (self.end_line, self.end_col)
+
     @property
     def start_column(self) -> int:
         """Alias for the AST's UTF-8 byte start column."""
@@ -202,10 +209,10 @@ _FAMILIES: dict[str, _ParseFamily] = {
 class _ParseRecord:
     tree: ast.Module | None
     error: SyntaxErrorInfo | None
-    parents: dict[int, ast.AST | None] = field(default_factory=dict)
-    locations: dict[int, SourceLocation] = field(default_factory=dict)
-    symbols: dict[int, tuple[str, ...]] = field(default_factory=dict)
-    nodes: tuple[ast.AST, ...] = ()
+    lines: list[str] = field(default_factory=list)
+    parents: dict[ast.AST, ast.AST | None] = field(default_factory=dict)
+    locations: dict[ast.AST, SourceLocation] = field(default_factory=dict)
+    symbols: dict[ast.AST, tuple[str, ...]] = field(default_factory=dict)
 
 
 def _family_policy(family: str) -> _ParseFamily:
@@ -245,20 +252,14 @@ def _byte_to_char_column(line: str, byte_column: int) -> int | None:
     return len(prefix)
 
 
-def _node_location(path: str, source: str, node: ast.AST) -> SourceLocation | None:
-    fields = ("lineno", "col_offset", "end_lineno", "end_col_offset")
-    if not all(hasattr(node, field_name) for field_name in fields):
-        return None
-    start_line = getattr(node, "lineno")
-    start_col = getattr(node, "col_offset")
-    end_line = getattr(node, "end_lineno")
-    end_col = getattr(node, "end_col_offset")
+def _node_location(path: str, lines: list[str], node: ast.AST) -> SourceLocation | None:
+    start_line = getattr(node, "lineno", None)
+    start_col = getattr(node, "col_offset", None)
+    end_line = getattr(node, "end_lineno", None)
+    end_col = getattr(node, "end_col_offset", None)
     if not all(isinstance(value, int) for value in (start_line, start_col, end_line, end_col)):
         return None
-    if start_line < 1 or end_line < start_line or start_col < 0 or end_col < 0:
-        return None
-    lines = _line_texts(source)
-    if start_line > len(lines) or end_line > len(lines):
+    if not 1 <= start_line <= end_line <= len(lines):
         return None
     start_char_col = _byte_to_char_column(lines[start_line - 1], start_col)
     end_char_col = _byte_to_char_column(lines[end_line - 1], end_col)
@@ -277,17 +278,12 @@ def _node_location(path: str, source: str, node: ast.AST) -> SourceLocation | No
     )
 
 
-def _source_for_location(source: str, location: SourceLocation) -> str | None:
-    lines = _line_texts(source)
-    start_line = lines[location.start_line - 1]
-    end_line = lines[location.end_line - 1]
-    if location.start_line == location.end_line:
-        return start_line[location.start_char_col : location.end_char_col]
-    parts = [start_line[location.start_char_col :]]
-    if location.end_line - location.start_line > 1:
-        parts.extend(lines[location.start_line : location.end_line - 1])
-    parts.append(end_line[: location.end_char_col])
-    return "".join(parts)
+def _source_for_location(lines: list[str], location: SourceLocation) -> str:
+    start, end = location.start_line - 1, location.end_line - 1
+    if start == end:
+        return lines[start][location.start_char_col:location.end_char_col]
+    return (lines[start][location.start_char_col:] + "".join(lines[start + 1:end])
+            + lines[end][:location.end_char_col])
 
 
 def _symbol_name(node: ast.AST) -> str | None:
@@ -299,33 +295,30 @@ def _symbol_name(node: ast.AST) -> str | None:
 
 
 def _build_record(path: str, source: str, tree: ast.Module) -> _ParseRecord:
-    parents: dict[int, ast.AST | None] = {}
-    locations: dict[int, SourceLocation] = {}
-    symbols: dict[int, tuple[str, ...]] = {}
-    nodes: list[ast.AST] = []
+    record = _ParseRecord(tree=tree, error=None, lines=_line_texts(source))
 
     def visit(node: ast.AST, parent: ast.AST | None, symbol_path: tuple[str, ...]) -> None:
-        parents[id(node)] = parent
-        locations[id(node)] = _node_location(path, source, node)  # type: ignore[assignment]
-        own_name = _symbol_name(node)
-        node_symbols = symbol_path + (own_name,) if own_name is not None else symbol_path
-        symbols[id(node)] = node_symbols
-        nodes.append(node)
+        record.parents[node] = parent
+        location = _node_location(path, record.lines, node)
+        if location is not None:
+            record.locations[node] = location
+        name = _symbol_name(node)
+        if name is not None:
+            symbol_path = (*symbol_path, name)
+        record.symbols[node] = symbol_path
         for child in ast.iter_child_nodes(node):
-            visit(child, node, node_symbols)
+            visit(child, node, symbol_path)
 
     visit(tree, None, ())
-    # Nodes are gathered in source/tree order.  This order is stable for
-    # ``nodes_at`` and retains nested nodes instead of selecting one by line.
-    exact_locations = {key: value for key, value in locations.items() if value is not None}
-    return _ParseRecord(
-        tree=tree,
-        error=None,
-        parents=parents,
-        locations=exact_locations,
-        symbols=symbols,
-        nodes=tuple(nodes),
-    )
+    return record
+
+
+def _valid_position(line: object, column: object) -> bool:
+    if not isinstance(line, int) or line < 1:
+        return False
+    if column is None:
+        return True
+    return isinstance(column, int) and column >= 0
 
 
 @dataclass
@@ -449,9 +442,7 @@ class AnalysisContext:
         """Return an AST node's direct parent, preserving root ``None``."""
 
         record = self._record(path, family)
-        if record is None or record.tree is None:
-            return None
-        return record.parents.get(id(node))
+        return record.parents.get(node) if record is not None else None
 
     def parents(
         self,
@@ -461,9 +452,7 @@ class AnalysisContext:
         """Return the cached parent index for one file."""
 
         record = self._record(path, family)
-        if record is None or record.tree is None:
-            return {}
-        return {node: record.parents[id(node)] for node in record.nodes}
+        return record.parents.copy() if record is not None else {}
 
     def location(
         self,
@@ -474,9 +463,7 @@ class AnalysisContext:
         """Return an exact location for an AST node when the AST supplies one."""
 
         record = self._record(path, family)
-        if record is None or record.tree is None:
-            return None
-        return record.locations.get(id(node))
+        return record.locations.get(node) if record is not None else None
 
     def locations(
         self,
@@ -486,13 +473,7 @@ class AnalysisContext:
         """Return exact locations for all indexed nodes that support ranges."""
 
         record = self._record(path, family)
-        if record is None or record.tree is None:
-            return {}
-        return {
-            node: record.locations[id(node)]
-            for node in record.nodes
-            if id(node) in record.locations
-        }
+        return record.locations.copy() if record is not None else {}
 
     def enclosing_symbols(
         self,
@@ -503,9 +484,7 @@ class AnalysisContext:
         """Return the nested class/function names containing ``node``."""
 
         record = self._record(path, family)
-        if record is None or record.tree is None:
-            return ()
-        return record.symbols.get(id(node), ())
+        return record.symbols.get(node, ()) if record is not None else ()
 
     def source_block(
         self,
@@ -515,18 +494,17 @@ class AnalysisContext:
     ) -> SourceBlock | None:
         """Return an exact code block for an explicitly supplied AST node."""
 
-        normalized_path = normalize_path(path)
-        location = self.location(normalized_path, node, family)
+        record = self._record(path, family)
+        if record is None:
+            return None
+        location = record.locations.get(node)
         if location is None:
             return None
-        code = _source_for_location(self.sources[normalized_path], location)
-        if code is None:
-            return None
         return SourceBlock(
-            path=normalized_path,
+            path=location.path,
             location=location,
-            code=code,
-            symbols=self.enclosing_symbols(normalized_path, node, family),
+            code=_source_for_location(record.lines, location),
+            symbols=record.symbols[node],
         )
 
     def nodes_at(
@@ -544,30 +522,13 @@ class AnalysisContext:
         finding.
         """
 
-        if not isinstance(line, int) or line < 1:
+        if not _valid_position(line, column):
             return ()
         record = self._record(path, family)
-        if record is None or record.tree is None:
+        if record is None:
             return ()
-        result: list[ast.AST] = []
-        for node in record.nodes:
-            location = record.locations.get(id(node))
-            if location is None:
-                continue
-            if not (location.start_line <= line <= location.end_line):
-                continue
-            if column is not None:
-                if not isinstance(column, int) or column < 0:
-                    continue
-                if location.start_line == location.end_line == line:
-                    if not (location.start_col <= column < location.end_col):
-                        continue
-                elif line == location.start_line and column < location.start_col:
-                    continue
-                elif line == location.end_line and column >= location.end_col:
-                    continue
-            result.append(node)
-        return tuple(result)
+        return tuple(node for node, location in record.locations.items() if location.contains(line, column))
+
 
 __all__ = [
     "AnalysisContext",

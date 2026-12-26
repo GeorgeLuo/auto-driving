@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import ast
 import sys
+from collections import deque
 from collections.abc import Iterator
 from pathlib import Path
 
 from qca.evaluation import Finding, finding, location
+
+Method = ast.FunctionDef | ast.AsyncFunctionDef
 
 STEP_METHODS = frozenset({"perceive", "observe", "update", "propose", "plan", "decide"})
 ENTRY_METHODS = STEP_METHODS | {"status"}
@@ -53,11 +56,10 @@ def retained_state(tree: Path, paths: list[str]) -> list[Finding]:
 
 
 def _class_findings(path: str, module: ast.Module) -> Iterator[Finding]:
-    for plugin in (node for node in ast.walk(module) if isinstance(node, ast.ClassDef) and _is_plugin(node)):
-        methods = {node.name: node for node in plugin.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)}
+    for plugin in (node for node in ast.walk(module) if isinstance(node, ast.ClassDef)):
         reported = set()
-        for method in _reachable(methods):
-            for name, line in _writes(methods[method]):
+        for method in _reachable(plugin):
+            for name, line in _writes(method):
                 if name in reported:
                     continue
                 reported.add(name)
@@ -66,10 +68,10 @@ def _class_findings(path: str, module: ast.Module) -> Iterator[Finding]:
                     "plugin-state",
                     "retained-state",
                     location(path, line),
-                    f"Does {plugin.name}.{method} keep {subject} from one cycle to the next? "
+                    f"Does {plugin.name}.{method.name} keep {subject} from one cycle to the next? "
                     "Plugins keep history in shared memory, not on the instance.",
                     status="blocking",
-                    evidence={"plugin": plugin.name, "method": method, "attribute": name},
+                    evidence={"plugin": plugin.name, "method": method.name, "attribute": name},
                 )
 
 
@@ -79,40 +81,34 @@ def _plugin_source(path: str, file: Path) -> bool:
     return file.suffix == ".py" and file.is_file()
 
 
-def _is_plugin(node: ast.ClassDef) -> bool:
-    declared = {name for item in node.body for name in _class_names(item)}
-    steps = any(isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef) and item.name in STEP_METHODS for item in node.body)
-    return "plugin_id" in declared and steps
-
-
-def _class_names(item: ast.stmt) -> Iterator[str]:
-    """Names a class-body statement assigns, such as ``plugin_id = ...`` or ``plugin_id: str``."""
-
+def _declares_plugin_id(item: ast.stmt) -> bool:
     if isinstance(item, ast.Assign):
         targets = item.targets
     elif isinstance(item, ast.AnnAssign):
         targets = [item.target]
     else:
+        return False
+    return any(isinstance(target, ast.Name) and target.id == "plugin_id" for target in targets)
+
+
+def _reachable(plugin: ast.ClassDef) -> Iterator[Method]:
+    """Visit plugin entry methods in declaration order, then their helpers breadth first."""
+
+    if not any(_declares_plugin_id(item) for item in plugin.body):
         return
-    yield from (target.id for target in targets if isinstance(target, ast.Name))
-
-
-def _reachable(methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]) -> list[str]:
-    """Entry methods and every method of the class they reach through calls on ``self``, in visiting order."""
-
-    order, pending = [], [name for name in methods if name in ENTRY_METHODS]
+    methods = {item.name: item for item in plugin.body if isinstance(item, Method)}
+    if STEP_METHODS.isdisjoint(methods):
+        return
+    pending = deque(name for name in methods if name in ENTRY_METHODS)
+    seen = set(pending)
     while pending:
-        name = pending.pop(0)
-        if name in order:
-            continue
-        order.append(name)
-        for method in (_self_method(node) for node in ast.walk(methods[name])):
-            if method not in methods:
-                continue
-            if method in order:
-                continue
-            pending.append(method)
-    return order
+        method = methods[pending.popleft()]
+        yield method
+        for node in ast.walk(method):
+            name = _self_method(node)
+            if name in methods and name not in seen:
+                seen.add(name)
+                pending.append(name)
 
 
 def _self_method(node: ast.AST) -> str | None:
@@ -124,12 +120,14 @@ def _self_method(node: ast.AST) -> str | None:
     return None
 
 
-def _writes(method: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[tuple[str, int]]:
+def _writes(method: Method) -> Iterator[tuple[str, int]]:
     """Attributes of ``self`` the method writes, with the line of each write (``global`` for module state)."""
 
     for node in ast.walk(method):
         if isinstance(node, ast.Call):
-            yield from _call_writes(node)
+            name = _call_write(node)
+            if name is not None:
+                yield name, node.lineno
         elif isinstance(node, ast.Global):
             yield "global", node.lineno
         else:
@@ -142,52 +140,39 @@ def _targets(node: ast.AST) -> list[ast.expr]:
 
     if isinstance(node, ast.Assign | ast.Delete):
         return node.targets
-    if isinstance(node, ast.AugAssign):
-        return [node.target]
-    if isinstance(node, ast.AnnAssign) and node.value is not None:
+    if isinstance(node, ast.AugAssign | ast.AnnAssign) and node.value is not None:
         return [node.target]
     return []
 
 
-def _call_writes(node: ast.Call) -> Iterator[tuple[str, int]]:
-    function = node.func
-    if isinstance(function, ast.Attribute) and function.attr in MUTATORS:
-        name = _self_attribute(function.value)
-    else:
-        name = _assigned_attribute(node)
-    if name is not None:
-        yield name, node.lineno
+def _call_write(node: ast.Call) -> str | None:
+    """The attribute a mutator, ``setattr`` or ``delattr`` call writes on ``self``."""
+
+    match node.func:
+        case ast.Attribute(attr=operation, value=target) if operation in MUTATORS:
+            return _self_attribute(target)
+        case ast.Attribute(attr=operation, value=target):
+            # Treat self.__setattr__(name, value) like setattr(self, name, value).
+            arguments = [target, *node.args] if _is_self(target) else node.args
+        case ast.Name(id=operation):
+            arguments = node.args
+        case _:
+            return None
+    if operation in SETTERS | DELETERS:
+        return _attribute_name(operation, arguments, node.keywords)
+    return None
 
 
-def _assigned_attribute(node: ast.Call) -> str | None:
-    """The attribute a ``setattr`` or ``delattr`` call writes on ``self``.
+def _attribute_name(operation: str, arguments: list[ast.expr], keywords: list[ast.keyword]) -> str | None:
+    """The attribute set or deleted on self, or ``?`` when its name is computed."""
 
-    A bound call is ``self.__setattr__(name, value)``. Putting ``self`` in
-    front makes it the same shape as ``setattr(self, name, value)``: object,
-    name, then the value.
-    """
-
-    function = node.func
-    if isinstance(function, ast.Name) and function.id in SETTERS | DELETERS:
-        arguments = node.args
-        operation = function.id
-    elif isinstance(function, ast.Attribute) and function.attr in SETTERS | DELETERS:
-        arguments = [function.value, *node.args] if _is_self(function.value) else node.args
-        operation = function.attr
-    else:
-        return None
     if len(arguments) < 2 or not _is_self(arguments[0]):
         return None
-    has_value = len(arguments) >= 3 or any(item.arg == "value" for item in node.keywords)
+    has_value = len(arguments) >= 3 or any(item.arg == "value" for item in keywords)
     if operation in SETTERS and not has_value:
         return None
-    return _attribute_name(arguments[1])
-
-
-def _attribute_name(node: ast.expr) -> str:
-    """The attribute a ``setattr``/``delattr`` names, or ``?`` when it is computed."""
-
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else "?"
+    name = arguments[1]
+    return name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else "?"
 
 
 def _elements(target: ast.expr) -> Iterator[ast.expr]:

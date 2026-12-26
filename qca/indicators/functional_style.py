@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
-from typing import Any
+from collections import Counter
+from collections.abc import Iterator
+from typing import TypeGuard
 
 from .context import AnalysisContext
-from .report import kind_finding, measured_factor as _factor
+from .report import kind_finding, measured_factor
 
 
 FACTOR = "functional_style"
@@ -38,126 +39,64 @@ _MUTATING_METHODS = frozenset(
 _MUTABLE_CTORS = frozenset({"list", "dict", "set"})
 
 
-def analyze(context: AnalysisContext) -> dict[str, Any]:
+def analyze(context: AnalysisContext) -> dict[str, object]:
     """Measure recognized mutable state and side-effect syntax."""
 
-    trees = {
-        path: tree
-        for path, tree in context.trees(family="default").items()
-        if path.endswith(".py")
-    }
-    return _analyze_trees(trees, context=context)
-
-
-def _analyze_trees(
-    trees: Mapping[str, ast.Module], *, context: AnalysisContext | None = None
-) -> dict[str, Any]:
-    findings: list[dict[str, Any]] = []
-    mutable_default_count = 0
-    mutating_call_count = 0
-    attribute_write_count = 0
-    global_or_nonlocal_count = 0
-    open_count = 0
-
-    for path in sorted(trees):
-        for node in ast.walk(trees[path]):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                defaults = list(node.args.defaults)
-                defaults.extend(
-                    value for value in node.args.kw_defaults if value is not None
-                )
-                for default in defaults:
-                    if mutable_default(default):
-                        mutable_default_count += 1
-                        findings.append(
-                            _finding(
-                                context,
-                                {
-                                    "path": path,
-                                    "line": int(getattr(default, "lineno", node.lineno)),
-                                    "kind": "mutable_default",
-                                    "message": "Mutable default argument observed.",
-                                },
-                                ((path, default),),
-                            )
-                        )
-            if isinstance(node, ast.Call) and mutating_call(node):
-                mutating_call_count += 1
-                findings.append(
-                    _finding(
-                        context,
-                        {
-                            "path": path,
-                            "line": int(node.lineno),
-                            "kind": "mutating_call",
-                            "message": f"Mutating method call observed: {node.func.attr}.",
-                        },
-                        ((path, node),),
-                    )
-                )
-            if isinstance(node, ast.Call) and open_call(node):
-                open_count += 1
-                findings.append(
-                    _finding(
-                        context,
-                        {
-                            "path": path,
-                            "line": int(node.lineno),
-                            "kind": "open_call",
-                            "message": "open() call observed.",
-                        },
-                        ((path, node),),
-                    )
-                )
-            if isinstance(node, (ast.Global, ast.Nonlocal)):
-                global_or_nonlocal_count += 1
-                findings.append(
-                    _finding(
-                        context,
-                        {
-                            "path": path,
-                            "line": int(node.lineno),
-                            "kind": "global_or_nonlocal",
-                            "message": f"{type(node).__name__.lower()} statement observed.",
-                        },
-                        ((path, node),),
-                    )
-                )
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    attribute_write_count += _count_attribute_writes(
-                        path, target, findings, int(node.lineno), context=context
-                    )
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                attribute_write_count += _count_attribute_writes(
-                    path, node.target, findings, int(node.lineno), context=context
-                )
-            elif isinstance(node, ast.AugAssign):
-                attribute_write_count += _count_attribute_writes(
-                    path, node.target, findings, int(node.lineno), context=context
-                )
-
-    recognized_effect_count = (
-        mutable_default_count
-        + mutating_call_count
-        + attribute_write_count
-        + global_or_nonlocal_count
-        + open_count
-    )
-    return _factor(
+    findings = [
+        item
+        for path, tree in context.trees().items()
+        for node in ast.walk(tree)
+        for item in _findings(context, path, node)
+    ]
+    counts = Counter(item["kind"] for item in findings)
+    return measured_factor(
         {
-            "mutable_default_count": mutable_default_count,
-            "mutating_call_count": mutating_call_count,
-            "attribute_write_count": attribute_write_count,
-            "global_or_nonlocal_count": global_or_nonlocal_count,
-            "recognized_effect_count": recognized_effect_count,
+            "mutable_default_count": counts["mutable_default"],
+            "mutating_call_count": counts["mutating_call"],
+            "attribute_write_count": counts["attribute_write"],
+            "global_or_nonlocal_count": counts["global_or_nonlocal"],
+            "recognized_effect_count": len(findings),  # Includes open() calls.
         },
         findings,
         ["Absence of recognized effects does not prove purity."],
     )
 
 
-def mutable_default(node: ast.AST) -> bool:
+def _findings(context: AnalysisContext, path: str, node: ast.AST) -> Iterator[dict]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for default in (*node.args.defaults, *node.args.kw_defaults):
+            if mutable_default(default):
+                yield _finding(context, path, default, "mutable_default", "Mutable default argument observed.")
+    elif isinstance(node, ast.Call):
+        if mutating_call(node):
+            yield _finding(context, path, node, "mutating_call", f"Mutating method call observed: {node.func.attr}.")
+        elif open_call(node):
+            yield _finding(context, path, node, "open_call", "open() call observed.")
+    elif isinstance(node, (ast.Global, ast.Nonlocal)):
+        yield _finding(context, path, node, "global_or_nonlocal", f"{type(node).__name__.lower()} statement observed.")
+    elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+        for target in _assigned_attributes(node):
+            yield _finding(context, path, target, "attribute_write", f"Attribute write observed: {target.attr}.")
+
+
+def _assigned_attributes(node: ast.Assign | ast.AnnAssign | ast.AugAssign) -> Iterator[ast.Attribute]:
+    if isinstance(node, ast.AnnAssign) and node.value is None:
+        return
+    targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+    for target in targets:
+        yield from attribute_write_targets(target)
+
+
+def _finding(context: AnalysisContext, path: str, node: ast.expr | ast.stmt, kind: str, message: str) -> dict:
+    item = {"path": path, "line": node.lineno, "kind": kind, "message": message}
+    return kind_finding(
+        context, item, detector_ids=DETECTOR_IDS, indicator_version=INDICATOR_VERSION,
+        path=path, node=node,
+        inspection_question="Inspect the owning boundary and intended state or resource lifetime before refactoring.",
+    )
+
+
+def mutable_default(node: ast.AST | None) -> TypeGuard[ast.expr]:
     """Return whether an argument default is a mutable literal or constructor."""
 
     if isinstance(node, (ast.List, ast.Dict, ast.Set)):
@@ -199,51 +138,6 @@ def attribute_write(node: ast.AST) -> bool:
     """Return whether a node is or contains an attribute assignment target."""
 
     return bool(attribute_write_targets(node))
-
-
-def _count_attribute_writes(
-    path: str,
-    target: ast.AST,
-    findings: list[dict[str, Any]],
-    line: int,
-    *,
-    context: AnalysisContext | None = None,
-) -> int:
-    count = 0
-    for attribute in attribute_write_targets(target):
-        count += 1
-        findings.append(
-            _finding(
-                context,
-                {
-                    "path": path,
-                    "line": int(getattr(attribute, "lineno", line)),
-                    "kind": "attribute_write",
-                    "message": f"Attribute write observed: {attribute.attr}.",
-                },
-                ((path, attribute),),
-            )
-        )
-    return count
-
-
-def _finding(
-    context: AnalysisContext | None,
-    finding: dict[str, Any],
-    node_refs: tuple[tuple[str, ast.AST], ...],
-) -> dict[str, Any]:
-    path, node = node_refs[0]
-    return kind_finding(
-        context,
-        finding,
-        detector_ids=DETECTOR_IDS,
-        indicator_version=INDICATOR_VERSION,
-        path=path,
-        node=node,
-        inspection_question=(
-            "Inspect the owning boundary and intended state or resource lifetime before refactoring."
-        ),
-    )
 
 
 __all__ = [

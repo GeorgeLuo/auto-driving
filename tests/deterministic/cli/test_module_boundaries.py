@@ -119,7 +119,6 @@ _MODULE_ROLES = {
     "hosts.staging": "store",
     "hosts.step_activations": "store",
     "hosts.step_formatting": "pure",
-    "hosts.vehicle_access": "operation",
     "hosts.views.decision_live": "operation",
     "hosts.views.frames": "operation",
     "hosts.views.observation": "operation",

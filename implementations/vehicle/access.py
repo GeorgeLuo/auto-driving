@@ -5,8 +5,7 @@ from typing import Any
 
 from autonomy.runtime.execution import ControlTarget
 from autonomy.vehicle import CarInterface
-from implementations.runtime.chase_sim.control import ChaseControlTarget
-from implementations.runtime.picar.http_control import PiCarHttpControlTarget
+from implementations.runtime.control import VehicleControlTarget
 from implementations.vehicle.chase_sim import ChaseSimCar
 from implementations.vehicle.picar import create_picar
 
@@ -14,7 +13,7 @@ from implementations.vehicle.picar import create_picar
 @dataclass(frozen=True)
 class VehicleAccess:
     car: CarInterface
-    control: ControlTarget | None = None
+    control: ControlTarget
 
 
 def create_vehicle_access(vehicle: dict[str, Any], *, timeout_s: float) -> VehicleAccess:
@@ -23,20 +22,15 @@ def create_vehicle_access(vehicle: dict[str, Any], *, timeout_s: float) -> Vehic
     raw_connection = vehicle.get("connection")
     connection: dict[str, Any] = raw_connection if isinstance(raw_connection, dict) else {}
 
+    car: CarInterface
     if provider == "chase-sim":
         ws_url = connection.get("ws_url") if isinstance(connection.get("ws_url"), str) else None
         car = ChaseSimCar(ws_url=ws_url, timeout_s=timeout_s, **({"vehicle_id": vehicle_id} if vehicle_id else {}))
-        return VehicleAccess(
-            car=car,
-            control=ChaseControlTarget(car),
-        )
-    if provider == "picar":
+    elif provider == "picar":
         base_url = connection.get("base_url") if isinstance(connection.get("base_url"), str) else None
         if not base_url:
             raise ValueError("PiCar vehicle has no base URL.")
         car = create_picar(base_url=base_url, timeout_s=timeout_s, vehicle_id=vehicle_id)
-        return VehicleAccess(
-            car=car,
-            control=PiCarHttpControlTarget(car),
-        )
-    raise ValueError(f"Vehicle has unsupported provider {provider!r}.")
+    else:
+        raise ValueError(f"Vehicle has unsupported provider {provider!r}.")
+    return VehicleAccess(car=car, control=VehicleControlTarget(car))

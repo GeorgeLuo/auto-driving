@@ -22,7 +22,7 @@ from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.plan.values import ActionPlan
 from autonomy.decision_cycle.proposal.result import ProposalResult
 from autonomy.decision_cycle.proposal.values import ProposedVehicleCommand
-from autonomy.decision_cycle.runner import StepRunner, describe_exception
+from autonomy.decision_cycle.runner import StepRunner
 from autonomy.plugins import PluginDefinition
 
 PLAN_MISSING_REASON = "action_plan_invariant_violated"
@@ -44,55 +44,35 @@ class ActionRunner(StepRunner[ActionPlugin]):
     ) -> ActionResult:
         if proposal is not None and proposal.status != "ok":
             error_reason: str | None = proposal.reason
+            plan = None
         elif plan is None:
             error_reason = PLAN_MISSING_REASON
         else:
             error_reason = None
-        with self._runtime_lock, self._timed_single() as plugin:
-            self.run_count += 1
-            return self._decide(
-                plugin,
-                context=context,
-                plan=plan if error_reason is None else None,
-                error_reason=error_reason,
-            )
+        with self._runtime_lock:
+            try:
+                with self._timed_single() as plugin:
+                    return self._decide(plugin, context, plan, error_reason)
+            except Exception:
+                return error_action_result(context, reason="step_internal_error")
 
     def _decide(
-        self,
-        plugin: ActionPlugin,
-        *,
-        context: DecisionFrameContext,
-        plan: ActionPlan | None,
-        error_reason: str | None,
+        self, plugin: ActionPlugin, context: DecisionFrameContext,
+        plan: ActionPlan | None, error_reason: str | None,
     ) -> ActionResult:
-        try:
-            with self._plugin_call(plugin, context.shared_memory):
-                if error_reason is None:
-                    returned = plugin.decide(context, plan)
-                else:
-                    returned = plugin.decide(context, None, error_reason=error_reason)
-            decision = _action_decision(returned)
-            proposed = _planned_command(plan)
-            result = action_result(
-                frame_id=context.frame_id,
-                plugin_id=plugin.plugin_id,
-                decision=decision,
-                error_reason=error_reason,
-                proposed=proposed,
-                mode=read_mode(context.shared_memory),
-            )
-        except Exception as exc:  # noqa: BLE001 - the cycle still gets a held control
-            self.failure_count += 1
-            self.last_error = describe_exception(exc)
-            return error_action_result(context, reason="step_internal_error")
-        self.last_error = None
-        return result
-
-
-def _planned_command(plan: ActionPlan | None) -> ProposedVehicleCommand | None:
-    if plan is None or plan.command is None:
-        return None
-    return plan.command
+        with self._plugin_call(plugin, context.shared_memory):
+            if plan is None:
+                returned = plugin.decide(context, None, error_reason=error_reason)
+            else:
+                returned = plugin.decide(context, plan)
+        return action_result(
+            frame_id=context.frame_id,
+            plugin_id=plugin.plugin_id,
+            decision=_action_decision(returned),
+            error_reason=error_reason,
+            proposed=plan.command if plan is not None else None,
+            mode=read_mode(context.shared_memory),
+        )
 
 
 def action_result(

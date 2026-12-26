@@ -34,31 +34,13 @@ from autonomy.decision_cycle.timing import clock, elapsed_ms
 from autonomy.plugins import PluginDefinition
 
 
-def _admit_candidate(
-    *,
-    returned: object,
-    invoked_plugin_id: str,
-    frame_id: str,
-    raised: BaseException | None = None,
-) -> ActionProposal:
-    if raised is not None:
+def _admit_candidate(returned: object, plugin_id: str, frame_id: str) -> ActionProposal:
+    expected_id = proposal_id_for(plugin_id, frame_id)
+    if not isinstance(returned, ActionProposal) or (
+        returned.plugin_id, returned.proposal_id
+    ) != (plugin_id, expected_id):
         return synthetic_error_proposal(
-            plugin_id=invoked_plugin_id,
-            frame_id=frame_id,
-            reason="plugin_exception",
-        )
-    if not isinstance(returned, ActionProposal):
-        return synthetic_error_proposal(
-            plugin_id=invoked_plugin_id,
-            frame_id=frame_id,
-            reason="plugin_invalid_return",
-        )
-    expected_id = proposal_id_for(invoked_plugin_id, frame_id)
-    if (returned.plugin_id, returned.proposal_id) != (invoked_plugin_id, expected_id):
-        return synthetic_error_proposal(
-            plugin_id=invoked_plugin_id,
-            frame_id=frame_id,
-            reason="plugin_invalid_return",
+            plugin_id=plugin_id, frame_id=frame_id, reason="plugin_invalid_return",
         )
     # Nested storage is immutable; validate the plugin's typed return directly.
     try:
@@ -70,11 +52,9 @@ def _admit_candidate(
             f"candidate fails lifecycle/bounds matrix: {exc}"
         ) from exc
     identity = (returned.plugin_id, returned.proposal_id, returned.frame_id)
-    if identity != (invoked_plugin_id, expected_id, frame_id):
+    if identity != (plugin_id, expected_id, frame_id):
         return synthetic_error_proposal(
-            plugin_id=invoked_plugin_id,
-            frame_id=frame_id,
-            reason="plugin_invalid_return",
+            plugin_id=plugin_id, frame_id=frame_id, reason="plugin_invalid_return",
         )
     return returned
 
@@ -91,10 +71,9 @@ class ProposalRunner(StepRunner[ProposalPlugin]):
             raise TypeError(f"proposal plugin {definition.entrypoint} must implement propose()")
 
     def __call__(self, context: DecisionFrameContext) -> ProposalResult:
-        frame_id = context.frame_id
         # Entry precondition: invalid identity never yields a record.
         try:
-            frame_id = require_ascii_id(frame_id, field_name="frame_id")
+            frame_id = require_ascii_id(context.frame_id, field_name="frame_id")
             require_safe_int(context.frame_index, field_name="frame_index")
             require_safe_int(context.timestamp_ms, field_name="timestamp_ms")
         except ValueError as exc:
@@ -108,23 +87,17 @@ class ProposalRunner(StepRunner[ProposalPlugin]):
         with self._runtime_lock:
             self.run_count += 1
             self._clear_plugin_records()
-            applied = self.applied
-            candidates: list[ActionProposal] = []
             try:
-                for definition, plugin in applied:
-                    try:
-                        candidates.append(
-                            self._execute_plugin(definition, plugin, context)
-                        )
-                    except ActionProposalMatrixError:
-                        return fail("action_proposal_matrix_violated")
-                    except Exception:
-                        return fail("synthetic_error_proposal_failed")
-                if len(candidates) != len(applied):
-                    return fail("action_plan_invariant_violated")
-                result = ProposalResult(
-                    frame_id=frame_id, status="ok", candidates=tuple(candidates)
+                candidates = tuple(
+                    self._execute_plugin(definition.plugin_id, plugin, context)
+                    for definition, plugin in self.applied
                 )
+            except ActionProposalMatrixError:
+                return fail("action_proposal_matrix_violated")
+            except Exception:
+                return fail("synthetic_error_proposal_failed")
+            try:
+                result = ProposalResult(frame_id=frame_id, status="ok", candidates=candidates)
             except Exception:
                 return fail("step_internal_error")
             self.last_error = None
@@ -132,34 +105,29 @@ class ProposalRunner(StepRunner[ProposalPlugin]):
 
     def _execute_plugin(
         self,
-        definition: PluginDefinition,
+        plugin_id: str,
         plugin: ProposalPlugin,
         context: DecisionFrameContext,
     ) -> ActionProposal:
         started = clock()
         error: str | None = None
-        raised: BaseException | None = None
-        returned: object = None
         try:
-            with self._plugin_call(plugin, context.shared_memory):
-                returned = plugin.propose(context)
-        except BaseException as exc:  # noqa: BLE001 - fail closed per proposal
-            raised = exc
-            error = describe_exception(exc)
-        try:
-            candidate = _admit_candidate(
-                returned=returned,
-                invoked_plugin_id=definition.plugin_id,
-                frame_id=context.frame_id,
-                raised=raised,
-            )
-            if candidate.lifecycle == "error" and error is None:
+            try:
+                with self._plugin_call(plugin, context.shared_memory):
+                    returned = plugin.propose(context)
+            except BaseException as exc:  # noqa: BLE001 - fail closed per proposal
+                error = describe_exception(exc)
+                return synthetic_error_proposal(
+                    plugin_id=plugin_id, frame_id=context.frame_id, reason="plugin_exception",
+                )
+            candidate = _admit_candidate(returned, plugin_id, context.frame_id)
+            if candidate.lifecycle == "error":
                 error = candidate.reason
+            return candidate
         except Exception as exc:
             error = describe_exception(exc)
             raise
         finally:
             # An isolated candidate error belongs to the plugin record; step
             # failures stay on ``status``.
-            self._record_plugin(definition.plugin_id, elapsed_ms(started), error)
-        return candidate
+            self._record_plugin(plugin_id, elapsed_ms(started), error)

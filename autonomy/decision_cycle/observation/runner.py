@@ -8,7 +8,7 @@ from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.observation.plugin import ObservationPlugin
 from autonomy.decision_cycle.observation.values import Observation
 from autonomy.decision_cycle.perception.interface import PerceptionText
-from autonomy.decision_cycle.runner import StepRunner, describe_exception
+from autonomy.decision_cycle.runner import StepRunner
 from autonomy.plugins import PluginDefinition
 
 
@@ -26,17 +26,9 @@ class ObservationRunner(StepRunner[ObservationPlugin]):
         self, context: DecisionFrameContext, perception: PerceptionText | None
     ) -> Observation | None:
         with self._runtime_lock, self._timed_single() as plugin:
-            self.run_count += 1
-            try:
-                with self._plugin_call(plugin, context.shared_memory):
-                    returned = plugin.observe(context, perception)
-                observation = _observation(returned)
-            except Exception as exc:
-                self.failure_count += 1
-                self.last_error = describe_exception(exc)
-                raise
-            self.last_error = None
-            return observation
+            with self._plugin_call(plugin, context.shared_memory):
+                returned = plugin.observe(context, perception)
+            return _observation(returned)
 
 
 def _observation(returned: object) -> Observation | None:

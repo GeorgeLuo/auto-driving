@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -165,6 +166,14 @@ def _array_reading(
 
 
 class PluginRunnerTests(unittest.TestCase):
+    def test_conflicting_providers_for_one_feed_fail_when_loading_the_selection(self) -> None:
+        other = UnavailablePlugin()
+        other.contract = PerceptionPluginContract(
+            inputs=(replace(UNAVAILABLE_INPUT, feed_id=TEST_INPUT.feed_id),),
+        )
+        with self.assertRaisesRegex(ValueError, "conflicting providers"):
+            PerceptionRunner.from_plugins({"working": WorkingPlugin(), "unavailable": other})
+
     def test_runner_injects_inputs_attributes_evidence_and_isolates_errors(self) -> None:
         mapper = PerceptionRunner.from_activation(step_activation(
             "perception",
@@ -184,7 +193,6 @@ class PluginRunnerTests(unittest.TestCase):
         self.assertIn("RuntimeError: expected test failure", perception.plugin_runs[1].error or "")
         self.assertEqual(perception.signals[0].source_plugin_id, "working")
         self.assertEqual(perception.things[0].source_plugin_id, "working")
-        self.assertEqual(perception.plugin_runs[0].plugin_id, "working")
         self.assertEqual(perception.plugin_runs[0].plugin_id, "working")
         self.assertEqual(list(mapper.plugins), ["working", "exploding"])
         self.assertEqual(PERCEIVED_VALUES[-1], 42)
@@ -325,7 +333,6 @@ class PluginRunnerTests(unittest.TestCase):
         )
         executed = step.status()
         record = executed["plugin_report"]["plugins"][0]
-        self.assertEqual(record["plugin_id"], "working")
         self.assertEqual(record["plugin_id"], "working")
         self.assertGreaterEqual(record["duration_ms"], 0)
         self.assertIsNone(record["error"])

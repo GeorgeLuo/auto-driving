@@ -17,7 +17,7 @@ from autonomy.decision_cycle.plan.interface import FAILURE_POLICY
 from autonomy.decision_cycle.plan.plugin import PlanPlugin
 from autonomy.decision_cycle.plan.values import ActionPlan
 from autonomy.decision_cycle.proposal.result import ProposalResult
-from autonomy.decision_cycle.runner import StepRunner, describe_exception
+from autonomy.decision_cycle.runner import StepRunner
 from autonomy.plugins import PluginDefinition
 
 
@@ -35,26 +35,22 @@ class PlanRunner(StepRunner[PlanPlugin]):
         with self._runtime_lock:
             self._clear_plugin_records()
             # A failed proposal skips the plugin; its record stays null.
-            if getattr(proposal, "status", "ok") != "ok" and FAILURE_POLICY.missing_input == "skip_plugin":
+            proposal_failed = proposal is not None and proposal.status != "ok"
+            if proposal_failed and FAILURE_POLICY.missing_input == "skip_plugin":
                 return None
             candidates = proposal.candidates if proposal is not None else ()
-            self.run_count += 1
-            with self._timed_single() as plugin:
-                try:
+            try:
+                with self._timed_single() as plugin:
                     with self._plugin_call(plugin, context.shared_memory):
-                        plan = plugin.plan(context, tuple(candidates))
-                    _check_plan(plan, plugin.plugin_id, context.frame_id, candidates)
-                except Exception as exc:  # noqa: BLE001 - a failed plan fails the action closed
-                    self.failure_count += 1
-                    self.last_error = describe_exception(exc)
-                    if FAILURE_POLICY.update != "isolate_plugin":
-                        raise
-                    return None
-                self.last_error = None
-                return plan
+                        plan = plugin.plan(context, candidates)
+                    return _checked_plan(plan, plugin.plugin_id, context.frame_id, candidates)
+            except Exception:
+                if FAILURE_POLICY.update != "isolate_plugin":
+                    raise
+                return None
 
 
-def _check_plan(plan: object, plugin_id: str, frame_id: str, candidates) -> None:
+def _checked_plan(plan: object, plugin_id: str, frame_id: str, candidates) -> ActionPlan:
     if not isinstance(plan, ActionPlan):
         raise TypeError("plan plugin must return an ActionPlan")
     if plan.frame_id != frame_id:
@@ -65,3 +61,4 @@ def _check_plan(plan: object, plugin_id: str, frame_id: str, candidates) -> None
         c.proposal_id for c in candidates
     ):
         raise ValueError("plan candidates must be the proposal step's candidates")
+    return plan

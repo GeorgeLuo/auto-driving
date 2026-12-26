@@ -5,6 +5,8 @@ from __future__ import annotations
 import unittest
 
 from autonomy.decision_cycle.activation import STEPS
+from autonomy.decision_cycle.action.runner import ActionRunner
+from autonomy.decision_cycle.action.selected import SelectedAction
 from autonomy.decision_cycle.context import DecisionFrameContext
 from autonomy.decision_cycle.cycle import DecisionCycle, DecisionSteps
 from autonomy.decision_cycle.observation.runner import ObservationRunner
@@ -14,6 +16,7 @@ from autonomy.decision_cycle.steps import decision_steps
 from autonomy.runtime.plugin_loader import INSTALLED_PACKAGE
 from autonomy.vehicle import SensorFrame
 from implementations.decision_cycle.catalog import packaged_activation
+from tests.support.action_fixtures import plan_runner
 
 
 def _context(index: int, shared_memory: dict) -> DecisionFrameContext:
@@ -88,6 +91,7 @@ class CycleTimingTests(unittest.TestCase):
 
         failed = ProposalResult(frame_id="frame_001", status="error", reason="step_internal_error")
         self.assertIsNone(plan(_context(1, {}), failed))
+        self.assertEqual((plan.run_count, plan.failure_count), (1, 1))
         self.assertEqual(
             plan.plugin_timing(),
             [{"plugin_id": "raises", "duration_ms": None, "error": None}],
@@ -108,6 +112,31 @@ class CycleTimingTests(unittest.TestCase):
         self.assertEqual(plugin["plugin_id"], "raises")
         self.assertIsInstance(plugin["duration_ms"], float)
         self.assertIn("observation failed", plugin["error"])
+        self.assertEqual((runner.run_count, runner.failure_count), (1, 1))
+
+    def test_invalid_action_holds_and_the_next_call_clears_the_plugin_error(self) -> None:
+        class Gate(SelectedAction):
+            plugin_id = "gate"
+
+            def decide(self, context, plan, *, error_reason=None):
+                if context.frame_index == 0:
+                    return None
+                return super().decide(context, plan, error_reason=error_reason)
+
+        action = ActionRunner.from_plugins({"gate": Gate()})
+        held = action(_context(0, {}), None, None)
+        self.assertEqual((held.authority.gate_id, held.reason), ("hold", "step_internal_error"))
+        self.assertIn("ActionDecision", action.last_error)
+        self.assertEqual(action.plugin_timing()[0]["error"], action.last_error)
+
+        context = _context(1, {})
+        plan = plan_runner()
+        recovered = action(context, None, plan(context, None))
+        self.assertEqual(recovered.status, "ok")
+        self.assertEqual(recovered.authority.gate_id, "gate")
+        self.assertEqual((action.run_count, action.failure_count), (2, 1))
+        self.assertIsNone(action.last_error)
+        self.assertIsNone(action.plugin_timing()[0]["error"])
 
     def test_reset_clears_plugin_times_and_memory_reports_its_reset(self) -> None:
         DecisionCycle(self.steps).run(_context(0, self.shared))

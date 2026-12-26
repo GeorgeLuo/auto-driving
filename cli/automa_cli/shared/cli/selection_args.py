@@ -53,5 +53,5 @@ def add_selection_args(
         dest=f"{dest}plugins",
         default=None,
         metavar="PLUGIN_ID",
-        help=f"{plugin_help}; repeat to select several in order.",
+        help=f"{plugin_help}. Repeat in execution order for steps that allow multiple plugins.",
     )

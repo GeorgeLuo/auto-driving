@@ -74,7 +74,7 @@ def register_vehicles(subcommands: argparse._SubParsersAction) -> None:
     remove = vehicle_commands.add_parser(
         "remove",
         help="Stop listing a discovered vehicle in vehicles status.",
-        description="Stop listing a discovered vehicle. The default simulator is always listed.",
+        description="Stop listing a vehicle. A simulator started with simulators create keeps running until you use simulators delete.",
     )
     remove.add_argument("--url", required=True, help="The URL the vehicle was discovered at, in either form.")
     remove.set_defaults(handler=_handle_vehicles_remove)

@@ -1,53 +1,32 @@
 # Plan
 
-Packaged plan plugins: code that turns the proposal step's candidates into
-the one command the action step applies, by selecting a candidate or
-composing several. The framework that runs them lives in
-`autonomy/decision_cycle/plan/`.
+One plan plugin turns the [proposal candidates](../proposal/README.md)
+into a command for action or an idle plan. Arming a different plan plugin
+replaces the current one.
 
-## Layout
+The default `most_confident` preset runs
+[`highest_confidence`](plugins/highest_confidence/plugin.py). It selects
+the active candidate with the highest confidence. A missing confidence
+ranks below every number, and the lower plugin ID wins ties. With no
+active candidates the plan is idle.
 
-| Path | Holds |
-|---|---|
-| `catalog.json` | `plugins`: one entry per plugin, with its `spec`, description and default config. `presets`: named, ordered selections of those plugins. `default`: the preset `hosts update` stages. |
-| `plugins/` | One folder per plugin, named for its `plugin_id`. See `plugins/README.md`. |
+## Following a policy
 
-## Catalog and presets
+Use [`follow_policy`](plugins/follow_policy/plugin.py) with a collection
+that supplies a policy cycler and executor proposals. Configure policies on
+the [cycler](../shared/policy.py). The plan reads `proposal.policy` and
+selects the first active executor with the matching policy tag, in policy
+order. It stays idle on an exit, without a policy or without an eligible
+executor.
 
-The catalog says which plugins exist. A preset says which of them to run, and
-in what order. The default selection is a preset too, as in perception,
-memory and proposal.
+After arming the collection, add [applied control history](../memory/README.md#applied-controls)
+for the cycler and select the plan preset. Replace `chase` with your host name.
 
-`implementations/decision_cycle/catalog.py` reads `catalog.json` and builds an
-activation from a preset with `preset_activation("plan", name)`, and from a
-preset or a plugin list with `selection_activation("plan", ...)`. The
-activation records the preset name in its `preset` metadata key; a plugin list
-is labeled with the preset it equals, else `custom`. `automa hosts update`
-stages the default.
+```sh
+./cli/automa plugins arm --host-name chase --name memory/control_runs
+./cli/automa plugins arm --host-name chase --preset plan/follow_policy
+```
 
-| Preset | Plugins |
-|---|---|
-| `most_confident` (default) | `highest_confidence` |
-| `follow_policy` | `follow_policy` |
-
-Arm `follow_policy` on a host whose collection supplies a policy cycler and
-its executors; `plugins/README.md` says what it selects. Also append the
-packaged memory plugin by name with `plugins arm --name memory/control_runs`;
-it retains applied history without replacing the collection's memory selection.
-
-## Finding the default business logic
-
-Start at [catalog.json](catalog.json): its `default`, `most_confident`, lists
-`highest_confidence`, and that plugin's `plugins` entry names its entrypoint.
-[plugins/highest_confidence/plugin.py](plugins/highest_confidence/plugin.py)
-holds `select_highest_confidence_plan` and `HighestConfidencePlan`. The plugin
-selects the most confident active candidate; with none, the plan is idle.
-
-## Framework boundary
-
-As in perception, memory, and proposal, `autonomy/decision_cycle/plan/` owns
-the plugin protocol (`plugin.py`), composition and failure policy
-(`interface.py`), and step execution (`runner.py`). Plan's `values.py` defines
-the plan record. The runner checks that a returned plan matches the frame, the
-plugin ID, and the proposal step's candidates. A plugin failure or a plan that
-fails that check returns no plan, and the action step holds.
+See the [catalog](catalog.json) for both presets,
+[Writing a plan plugin](plugins/README.md) for plan validation and
+[Changing plugins](../../../README.md#changing-plugins) for host selections.

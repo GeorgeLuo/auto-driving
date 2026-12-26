@@ -1,50 +1,59 @@
 # Chase camera cadence
 
-The runtime uses Metrics UI's `play_camera_stream_subscribe` when the loaded
-game advertises `protocol.cameraStream.supported`. It requests 640×480 JPEG
-frames at quality 0.8, with a maximum rate of 30 Hz and `latest-frame` delivery.
-This is an upper bound; simulation and browser work determine source rate.
+For [setup](../../../README.md#setup) and a passive run, follow the
+[simulator-to-perception guide](../../../docs/reference/cli-simulator-perception-journey.md).
+The Chase host uses the same camera stream protocol with Metrics UI and the
+[native simulator](../../../simulator/native/README.md).
 
-The receiver offers encoded captures directly into the shared runtime's one
-waiting slot, beside one active decision. Incoming identity, timestamp, MIME
-and image-header checks do not decode RGB pixels. Only the capture selected by
-the decision worker is decoded and state-checked. Camera inspection can reuse
-the incoming JPEG without decoding it. Replaced captures never build a backlog.
+## Capture and frame selection
 
-Subscription startup validates passive preservation. A correlated state request
-on the subscription socket checks scenario and control source before a selected
-capture enters perception. Deadlines include writing and waiting; stop interrupts
-either. Identity, scenario or simulation-epoch changes end every mode. Manual
-and observe-only preserve the operator's source; autonomy establishes its
-baseline after authorized WS acquisition and rejects later authority changes.
-Stop/restart discard captures from previous generations. Subscription itself
-never acquires control. Idle app/game pauses keep the subscription open; a
-playing game that stops producing frames fails after the capture timeout.
+The simulator must advertise `protocol.cameraStream.supported`. The host
+sends `play_camera_stream_subscribe` for 640×480 JPEG frames at quality 0.8,
+with `latest-frame` delivery and a maximum rate of 30 Hz. Simulation and
+rendering determine the actual rate.
 
-`captured_at_ms` estimates capture time on the runtime clock, including delivery
-and slot delay in age. Stream time is anchored conservatively to subscription
-start. One-shot atomic reads use the request start time. Response completion
-never refreshes a capture's age.
+The [shared frame loop](../../../autonomy/runtime/frame_loop.py) holds one
+active decision and one waiting capture. A newer capture replaces a waiting
+one. The receiver checks identity, timestamp, MIME type and image headers
+without decoding RGB pixels. Only the selected capture needs decoding and a
+state check. Inspection and recording can reuse the cached JPEG.
 
-Chase requires the advertised camera stream. Missing support, malformed replies,
-transport failures and failed subscriptions end the run; update Metrics UI when
-it lacks the required protocol. One-shot CLI sensor reads retain atomic capture
-and require a passive preservation receipt for every query. Encoded runtime
-images stay outside the vehicle sensor contract.
+- `frames_received` counts distinct captures accepted by the frame loop.
+- `frames_dropped` counts waiting captures replaced before processing.
+  Unrequested frames and intentional discards on halt or stop are excluded.
 
-Only the shared frame loop owns `frames_received` and `frames_dropped`. They
-count distinct captures accepted at ingress and received captures replaced before
-processing, cumulatively for the process. Unrequested source frames and
-intentional halt/stop discards are excluded. No stream counter is copied into
-cycle metadata.
+Counters accumulate over the host process. Run summaries show the change
+during the run. A slow plugin can increase the drop count without building
+a backlog.
 
-Perception and action copying run independently of recording export, each with
-one publisher and a target of 30 Hz. Status/export polling targets 10 Hz. Slow
-requests retain adaptive backoff (up to a 100 ms gap). Both transaction routes
-support `ETag` / `If-None-Match`: unchanged usable pairs return `304` without
-image bytes. Expiry is checked before conditional responses, and action
-telemetry coverage still refreshes. Unavailable/failed encodes return the same
-image fields as null with HTTP 503; view availability recovers without ending
-automation. CLI and host must both support the current conditional transaction
-contract. Terminal streams share the view's observation read. Recording and
-publication share one synchronized JPEG cache.
+## Session and timing
+
+Subscription validates a passive preservation receipt. A state request on
+the same socket checks the scenario and control source before a selected
+capture enters perception. Manual and observe-only modes preserve the
+operator's control source. Autonomy establishes its baseline after acquiring
+WebSocket control. The subscription itself never acquires control.
+
+Identity, scenario or simulation epoch changes end the run, as do unexpected
+control-source changes, malformed replies and transport failures. Pausing
+playback keeps the subscription open. A playing game that stops producing
+frames fails after the capture timeout. Deadlines cover sending and waiting,
+and stopping interrupts either operation.
+
+`captured_at_ms` estimates capture time on the runtime clock. Delivery and time
+in the waiting slot count toward frame age. The stream clock is anchored to
+subscription startup. One-shot atomic reads use the request start time and
+require a passive preservation receipt.
+
+## Viewer and recording
+
+`hosts viewer` targets 30 Hz. A terminal `plugins stream` shares its observation
+read with its local view at the requested refresh interval. The run monitor
+polls status and exports recordings separately at a target of 10 Hz.
+
+The viewer reads one `/host/observation/transaction` for Perception, Memory
+and Action. An unchanged report with a cached JPEG can return HTTP 304 for a
+matching `If-None-Match`. A change in health changes the `ETag`. Without a
+report the host returns HTTP 503. If a report exists but its image is missing
+or cannot be encoded, the response keeps the report and sets `image_error`.
+The viewer reads telemetry separately for the accepted decision.

@@ -36,14 +36,12 @@ def _register_step_inspect(commands: argparse._SubParsersAction, name: str, step
         name,
         help=f"Show {record_description} for every frame.",
         description=(
-            f"Replay an image, a directory of images, or a recorded run through the whole "
+            "Replay an image, a directory of images, or a recorded run through the whole "
             f"cycle and report {record_description} after each frame. A recording restores "
-            f"every step's selection and restages it per frame; --preset or --plugin overrides "
-            f"{step}. Otherwise each step uses its default. Absent frames have a null "
-            f"record and reset temporal state. Unmanifested images use filename order and "
-            f"times 0, 1000, 2000, ... ms. Recordings use manifest.json with per-frame inputs "
-            f"and relative image_path values; report.json is output only. Recorded frames "
-            f"replay with their recorded drive mode."
+            "each frame's selections and drive mode from manifest.json. An explicit selection "
+            f"overrides only {step}. Without a manifest, images use filename order, one-second "
+            "intervals and packaged defaults. Absent frames have a null record and reset "
+            "perception history. report.json is output only."
         ),
     )
     parser.add_argument("source", type=Path, help="Image file, directory of images, or recorded run.")

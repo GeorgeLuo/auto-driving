@@ -1,23 +1,18 @@
-# Documentation Guide
+# Automa guides
 
-This directory separates current reference material, future-facing synthesis,
-and agent operating guidance.
+Start with [the decision cycle](../README.md#how-a-decision-works) and
+[try it offline](../README.md#try-a-decision-offline).
 
-## Reading Order
-
-1. Short default [agent surface](guidance/agent-surface.md).
-2. When the operator explicitly names one, load that exact versioned
-   [orchestration policy](guidance/orchestration/README.md).
-3. [qca/](../qca/README.md) for optional change inspection. It is not a merge
-   gate.
-4. Relevant documents under `reference/` for current system behavior.
-5. `synthesis/` for research evidence, not backlog commitments.
-
-## Structure
-
-| Path | Role |
+| I want to… | Start here |
 | --- | --- |
-| `guidance/` | Default agent operating surface and role guidance |
-| `guidance/orchestration/` | Operator-selected, versioned orchestration policies |
-| `reference/` | Living architecture and contracts |
-| `synthesis/` | Research evidence without commitment |
+| Run Chase, inspect a host or troubleshoot a connection | [Simulator and CLI guide](reference/cli-simulator-perception-journey.md) |
+| Build a local simulator without Metrics UI | [Native Chase simulator](../simulator/native/README.md) |
+| Install the onboard service | [PiRacer deployment](../deploy/targets/donkeycar/README.md) |
+| Follow a frame through the physical vehicle | [Onboard autonomy flow](reference/onboard-autonomy-flow.html) and [Donkey server](reference/donkey-server-functionality.html) |
+| Try different controller behavior | [Changing plugins](../README.md#changing-plugins) and [uploading a collection](reference/cli-simulator-perception-journey.md#upload-to-an-existing-catalog) |
+| Choose tests or inspect a change | [Validation guide](../tests/README.md#validating-a-change) and [QCA](../qca/README.md) |
+
+The [directory contract](reference/directory-structure.contract.json) describes
+where code belongs. [Research notes](synthesis/README.md) record experiments
+and their outcomes. [Agent guidance](guidance/README.md) covers repository
+workflows and optional orchestration policies.

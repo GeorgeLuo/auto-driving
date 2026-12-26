@@ -18,28 +18,15 @@ def register_workbench(
 ) -> None:
     workbench = subcommands.add_parser(
         "workbench",
-        help=(
-            "Replay an ordered image directory through perception, memory, "
-            "proposals, and decisions."
-        ),
+        help="Replay an image directory or a recorded run through the decision cycle.",
         description=(
-            "Run the bounded decision playback workbench against an ordered "
-            "local image directory. The server owns source ordering, perception, "
-            "observation, bounded memory, decision state, and any selected "
-            "packaged plugins. Recorded perception and memory runs preserve frame order "
-            "and timestamps. Perception, memory, proposal and plan each start from a packaged preset "
-            "or an ordered plugin list, as the inspect and update commands take "
-            "them; a preset keeps its plugin configs. Page checkboxes retain the order "
-            "of selected plugins and append newly checked plugins. A one-plugin step "
-            "is a single choice and cannot be cleared. A changed ordered "
-            "selection preserves definitions and configs but rebuilds changed steps and clears state from the first changed plugin onward; "
-            "new plugins use defaults. The same ordered selection keeps the current "
-            "configs and pass. Without --serve, one replay runs "
-            "to a terminal state; --serve keeps the viewer's workbench page available for "
-            "pause, step, reset, and another run. Changing a step's plugins in a "
-            "running replay applies on the next frame without replaying history. While paused, "
-            "it refreshes only the latest frame using the surviving state. Return to the latest "
-            "frame before editing plugins after a backward seek. Reset and Start replay from the beginning."
+            "Replay the decision cycle offline without sending commands to a vehicle. "
+            "Each step uses its recorded selection when available and its packaged default otherwise. "
+            "Override perception, memory, proposal or plan with the flags below. "
+            "Use --serve to pause, step through frames and change plugins. "
+            "Changes clear history from the first changed plugin onward and apply on the next frame "
+            "or refresh the latest frame while paused. Return to the latest frame before editing "
+            "after a backward seek. Reset and Start replay from the beginning."
         ),
     )
     workbench.add_argument(
@@ -47,7 +34,8 @@ def register_workbench(
         help="Directory of images or a recording with manifest.json and relative image paths; report.json is output only.",
     )
     for step_name in WORKBENCH_SELECTABLE_STEPS:
-        add_selection_args(workbench, step_name, verb="replay", flag_prefix=f"{step_name}-")
+        add_selection_args(workbench, step_name, verb="replay", flag_prefix=f"{step_name}-",
+                           fallback="the recorded selection, else ")
     add_manifest_arg(workbench)
     workbench.add_argument(
         "--cadence-ms",

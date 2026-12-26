@@ -56,6 +56,17 @@ class IndicatorContextTests(unittest.TestCase):
         self.assertEqual(location.start_char_col, len("é = 1; "))
         self.assertEqual(context.source_block("unicode.py", result, "structure").code, "result")  # type: ignore[union-attr]
 
+    def test_multiline_blocks_include_the_first_byte_and_exclude_the_end_column(self) -> None:
+        source = "value = combine(\n    'é',\n    2,\n)\n"
+        context = AnalysisContext.from_sources({"sample.py": source})
+        call, = (node for node in context.nodes_at("sample.py", 1, column=8) if isinstance(node, ast.Call))
+        block = context.source_block("sample.py", call)
+        assert block is not None
+        self.assertEqual(block.code, "combine(\n    'é',\n    2,\n)")
+        self.assertNotIn(call, context.nodes_at("sample.py", 1, column=7))
+        self.assertIn(call, context.nodes_at("sample.py", 4, column=0))
+        self.assertNotIn(call, context.nodes_at("sample.py", 4, column=1))
+
     def test_nested_symbol_selection_uses_parent_index(self) -> None:
         source = (
             "class Outer:\n"

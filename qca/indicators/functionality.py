@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import TypeGuard
 
 from .context import AnalysisContext
-from .report import kind_finding, measured_factor as _factor
+from .report import kind_finding, measured_factor
 
 
 FACTOR = "functionality"
@@ -20,72 +21,44 @@ DETECTOR_IDS = {
 }
 
 
-def analyze(context: AnalysisContext) -> dict[str, Any]:
+def analyze(context: AnalysisContext) -> dict[str, object]:
     """Measure stubs and obvious same-body unreachable statements."""
 
-    trees = {
-        path: tree
-        for path, tree in context.trees(family="default").items()
-        if path.endswith(".py")
-    }
-    return _analyze_trees(trees, context=context)
-
-
-def _analyze_trees(
-    trees: Mapping[str, ast.Module], *, context: AnalysisContext | None = None
-) -> dict[str, Any]:
-    findings: list[dict[str, Any]] = []
-    stub_count = 0
-    unreachable_count = 0
-
-    for path in sorted(trees):
-        tree = trees[path]
-        for node in _stub_candidates(tree):
-            if stub(node):
-                stub_count += 1
-                findings.append(
-                    _finding(
-                        context,
-                        {
-                            "path": path,
-                            "line": int(node.lineno),
-                            "kind": "stub",
-                            "message": f"Stub callable observed: {node.name}.",
-                            "name": node.name,
-                        },
-                        ((path, node),),
-                    )
-                )
-
-        unreachable_count += _collect_unreachable(
-            path, tree.body, findings, context=context
-        )
-        for node in ast.walk(tree):
-            if node is tree:
-                continue
-            for attr in ("body", "orelse", "finalbody"):
-                block = getattr(node, attr, None)
-                if isinstance(block, list) and block and isinstance(block[0], ast.stmt):
-                    unreachable_count += _collect_unreachable(
-                        path, block, findings, context=context
-                    )
-
-    return _factor(
-        {
-            "stub_count": stub_count,
-            "unreachable_count": unreachable_count,
-        },
+    findings = [
+        item
+        for path, tree in context.trees().items()
+        for item in _findings(context, path, tree)
+    ]
+    counts = Counter(item["kind"] for item in findings)
+    return measured_factor(
+        {f"{kind}_count": counts[kind] for kind in DETECTOR_IDS},
         findings,
         ["Only module-level classes with direct protocol bases or explicit abstract decorators from unshadowed imports are recognized; inspect other intentional hooks before removing code."],
     )
 
 
-def _stub_candidates(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
-    """Functions and methods expected to have a body: all but protocol and abstract declarations."""
-
+def _findings(context: AnalysisContext, path: str, tree: ast.Module) -> Iterator[dict]:
     declarations = _contract_declarations(tree)
-    callables = (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
-    return [node for node in callables if node not in declarations]
+    for node in ast.walk(tree):
+        if node not in declarations and stub(node):
+            yield _finding(context, path, node, "stub", f"Stub callable observed: {node.name}.", name=node.name)
+        for attr in ("body", "orelse", "finalbody"):
+            block = getattr(node, attr, None)
+            if isinstance(block, list):
+                for stmt in collect_unreachable(block):
+                    yield _finding(
+                        context, path, stmt, "unreachable",
+                        "Statement appears after a terminal return or raise in the same body list.",
+                    )
+
+
+def _finding(context: AnalysisContext, path: str, node: ast.stmt, kind: str, message: str, **details: str) -> dict:
+    item = {"path": path, "line": node.lineno, "kind": kind, "message": message, **details}
+    return kind_finding(
+        context, item, detector_ids=DETECTOR_IDS, indicator_version=INDICATOR_VERSION,
+        path=path, node=node,
+        inspection_question="Inspect intentional hooks, protocols, and control-flow intent before changing this code.",
+    )
 
 
 def _contract_declarations(tree: ast.Module) -> set[ast.AST]:
@@ -161,30 +134,21 @@ def _import_bindings(node: ast.Import | ast.ImportFrom, modules: set[str], name:
     return {binding for binding, own in bound if own}, set(), {binding for binding, own in bound if not own}
 
 
-def stub(node: ast.AST) -> bool:
-    """Return whether a callable contains one of the legacy stub forms."""
+def stub(node: ast.AST) -> TypeGuard[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Recognize a lone pass, ellipsis or explicit not-implemented raise."""
 
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return False
-    if len(node.body) != 1:
-        return False
-    stmt = node.body[0]
-    if isinstance(stmt, ast.Pass):
-        return True
-    if (
-        isinstance(stmt, ast.Expr)
-        and isinstance(stmt.value, ast.Constant)
-        and stmt.value.value is ...
-    ):
-        return True
-    if isinstance(stmt, ast.Raise) and stmt.exc is not None:
-        exc = stmt.exc
-        if isinstance(exc, ast.Name) and exc.id in {"NotImplementedError", "NotImplemented"}:
+    match node.body:
+        case [ast.Pass()]:
             return True
-        if isinstance(exc, ast.Call) and isinstance(exc.func, ast.Name):
-            if exc.func.id in {"NotImplementedError", "NotImplemented"}:
-                return True
-    return False
+        case [ast.Expr(value=ast.Constant(value=value))]:
+            return value is ...
+        case [ast.Raise(exc=exc)]:
+            target = exc.func if isinstance(exc, ast.Call) else exc
+            return isinstance(target, ast.Name) and target.id in {"NotImplementedError", "NotImplemented"}
+        case _:
+            return False
 
 
 def is_terminal(node: ast.AST) -> bool:
@@ -196,67 +160,16 @@ def is_terminal(node: ast.AST) -> bool:
 def collect_unreachable(body: list[ast.stmt]) -> tuple[ast.stmt, ...]:
     """Return statements after the first return/raise in one body list."""
 
-    unreachable: list[ast.stmt] = []
-    seen_terminal = False
-    for stmt in body:
-        if seen_terminal:
-            unreachable.append(stmt)
-            continue
+    for index, stmt in enumerate(body):
         if is_terminal(stmt):
-            seen_terminal = True
-    return tuple(unreachable)
+            return tuple(body[index + 1:])
+    return ()
 
 
 def unreachable(body: list[ast.stmt]) -> bool:
     """Return whether a body contains at least one obviously unreachable statement."""
 
     return bool(collect_unreachable(body))
-
-
-def _collect_unreachable(
-    path: str,
-    body: list[ast.stmt],
-    findings: list[dict[str, Any]],
-    *,
-    context: AnalysisContext | None = None,
-) -> int:
-    statements = collect_unreachable(body)
-    for stmt in statements:
-        findings.append(
-            _finding(
-                context,
-                {
-                    "path": path,
-                    "line": int(stmt.lineno),
-                    "kind": "unreachable",
-                    "message": (
-                        "Statement appears after a terminal return or raise "
-                        "in the same body list."
-                    ),
-                },
-                ((path, stmt),),
-            )
-        )
-    return len(statements)
-
-
-def _finding(
-    context: AnalysisContext | None,
-    finding: dict[str, Any],
-    node_refs: tuple[tuple[str, ast.AST], ...],
-) -> dict[str, Any]:
-    path, node = node_refs[0]
-    return kind_finding(
-        context,
-        finding,
-        detector_ids=DETECTOR_IDS,
-        indicator_version=INDICATOR_VERSION,
-        path=path,
-        node=node,
-        inspection_question=(
-            "Inspect intentional hooks, protocols, and control-flow intent before changing this code."
-        ),
-    )
 
 
 __all__ = [

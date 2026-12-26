@@ -1,23 +1,16 @@
-"""Independent redundancy indicators for Python syntax trees.
-
-The public :func:`analyze` entry point consumes the shared AST context used by
-the QCA indicator registry.  The lower-level tree pass accepts a plain
-``path -> ast.Module`` mapping so the detector remains directly testable.  The returned factor keeps
-the legacy metrics, findings, and limitations; detector identifiers and
-context-provided evidence are additive finding fields.
-"""
+"""Repeated branches and approximate callable clones in Python syntax trees."""
 
 from __future__ import annotations
 
 import ast
 import hashlib
 from collections import defaultdict
-from collections.abc import Mapping
-from typing import Any
+from functools import partial
+from typing import Any, NamedTuple
 
 from .context import AnalysisContext
 from .evidence import LocatedNode
-from .report import kind_finding, measured_factor as _factor, source_code as _source_code
+from .report import kind_finding, measured_factor, source_code
 
 
 FACTOR = "redundancy"
@@ -29,151 +22,99 @@ DETECTOR_IDS = {
 }
 
 
-def analyze(context: AnalysisContext) -> dict[str, Any]:
-    """Measure redundancy in the trees supplied by ``context``."""
-
-    trees = {
-        path: tree
-        for path, tree in context.trees(family="default").items()
-        if path.endswith(".py")
-    }
-    return _analyze_trees(trees, context=context)
+Function = ast.FunctionDef | ast.AsyncFunctionDef
+_finding = partial(
+    kind_finding,
+    detector_ids=DETECTOR_IDS,
+    indicator_version=INDICATOR_VERSION,
+    inspection_question="Inspect identifier usage and behavior before sharing this candidate.",
+)
 
 
-def _analyze_trees(
-    trees: Mapping[str, ast.Module], *, context: Any = None
-) -> dict[str, Any]:
-    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    stmt_counts: dict[str, int] = {}
-    findings: list[dict[str, Any]] = []
-    repeated_branch_count = 0
+class Occurrence(NamedTuple):
+    path: str
+    function: Function
 
-    for path in sorted(trees):
-        tree = trees[path]
+
+def analyze(context: AnalysisContext) -> dict[str, object]:
+    """Only build occurrence details for callables with a matching body."""
+
+    groups: defaultdict[str, list[Occurrence]] = defaultdict(list)
+    branches = []
+    for path, tree in context.trees().items():
         for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if is_trivial_callable(node):
-                    continue
-                digest = callable_digest(node)
-                entry = {
-                    "path": path,
-                    "line": int(node.lineno),
-                    "end_line": int(node.end_lineno),
-                    "name": node.name,
-                    "code": ast.unparse(node),
-                    "identifier_usage": identifier_usage(node),
-                    # Keep the actual node until the clone finding is emitted.
-                    # It is never exposed in the JSON finding.
-                    "_node": node,
-                }
-                groups[digest].append(entry)
-                stmt_counts[digest] = logical_stmt_count(node)
+            if isinstance(node, Function) and not is_trivial_callable(node):
+                groups[callable_digest(node)].append(Occurrence(path, node))
             elif isinstance(node, ast.If) and repeated_branch(node):
-                repeated_branch_count += 1
-                findings.append(
-                    _finding(
-                        context,
-                        {
-                            "path": path,
-                            "line": int(node.lineno),
-                            "kind": "repeated_branch",
-                            "message": (
-                                "If body and else branch have identical "
-                                "statement structure."
-                            ),
-                        },
-                        path=path,
-                        node=node,
-                        related_nodes=tuple(
-                            [LocatedNode(path, statement) for statement in node.body]
-                            + [LocatedNode(path, statement) for statement in node.orelse]
-                        ),
-                        pattern={
-                            "branches": {
-                                "body": [
-                                    _source_code(context, path, statement)
-                                    for statement in node.body
-                                ],
-                                "orelse": [
-                                    _source_code(context, path, statement)
-                                    for statement in node.orelse
-                                ],
-                            },
-                            "shared_statement_structure": [
-                                ast.dump(statement, include_attributes=False)
-                                for statement in node.body
-                            ],
-                        },
-                    )
-                )
+                branches.append(_branch_finding(context, path, node))
 
-    clone_group_count = 0
-    cloned_callable_count = 0
-    duplicate_ast_loc = 0
-    for digest in sorted(groups):
-        occurrences = sorted(
-            groups[digest],
-            key=lambda item: (item["path"], item["line"], item["name"]),
-        )
-        if len(occurrences) < 2:
-            continue
-        clone_group_count += 1
-        cloned_callable_count += len(occurrences)
-        duplicate_ast_loc += stmt_counts[digest] * (len(occurrences) - 1)
-        names = ", ".join(item["name"] for item in occurrences)
-        usage_patterns = {
-            tuple(item["identifier_usage"]["pattern"]) for item in occurrences
-        }
-        public_occurrences = [
-            {key: value for key, value in item.items() if key != "_node"}
-            for item in occurrences
-        ]
-        findings.append(
-            _finding(
-                context,
-                {
-                    "path": occurrences[0]["path"],
-                    "line": occurrences[0]["line"],
-                    "kind": "callable_clone",
-                    "message": (
-                        f"Approximate callable structure matches across "
-                        f"{len(occurrences)} callables: {names}; inspect "
-                        "identifier usage before sharing behavior."
-                    ),
-                    "identifier_usage_differs": len(usage_patterns) > 1,
-                    "match_basis": "AST with all Name identifiers and parameter names erased",
-                    "limitation": "Identifier usage records spelling equality in AST walk order, not lexical binding or behavioral equivalence.",
-                    "occurrences": public_occurrences,
-                    "paths": [item["path"] for item in occurrences],
-                },
-                path=occurrences[0]["path"],
-                node=occurrences[0]["_node"],
-                related_nodes=tuple(
-                    LocatedNode(item["path"], item["_node"])
-                    for item in occurrences[1:]
-                ),
-                pattern={
-                    "matched_occurrences": [
-                        {
-                            "path": item["path"],
-                            "name": item["name"],
-                            "code": _source_code(context, item["path"], item["_node"]),
-                        }
-                        for item in occurrences
-                    ],
-                },
-            )
-        )
-
-    return _factor(
+    clones = [group for group in groups.values() if len(group) > 1]
+    return measured_factor(
         {
-            "clone_group_count": clone_group_count,
-            "cloned_callable_count": cloned_callable_count,
-            "repeated_branch_count": repeated_branch_count,
-            "duplicate_ast_loc": duplicate_ast_loc,
+            "clone_group_count": len(clones),
+            "cloned_callable_count": sum(map(len, clones)),
+            "repeated_branch_count": len(branches),
+            "duplicate_ast_loc": sum(logical_stmt_count(group[0].function) * (len(group) - 1) for group in clones),
         },
-        findings,
+        branches + [_clone_finding(context, group) for group in clones],
         ["Identifier normalization is approximate; renamed locals may still look identical."],
+    )
+
+
+def _branch_finding(context: AnalysisContext, path: str, node: ast.If) -> dict:
+    item = {
+        "path": path,
+        "line": node.lineno,
+        "kind": "repeated_branch",
+        "message": "If body and else branch have identical statement structure.",
+    }
+    return _finding(
+        context, item, path=path, node=node,
+        related_nodes=[LocatedNode(path, statement) for statement in node.body + node.orelse],
+        pattern={
+            "branches": {
+                "body": [source_code(context, path, statement) for statement in node.body],
+                "orelse": [source_code(context, path, statement) for statement in node.orelse],
+            },
+            "shared_statement_structure": [ast.dump(statement) for statement in node.body],
+        },
+    )
+
+
+def _clone_finding(context: AnalysisContext, group: list[Occurrence]) -> dict:
+    matches = sorted(group, key=lambda match: (match.path, match.function.lineno, match.function.name))
+    path, node = matches[0]
+    occurrences = [
+        {
+            "path": file, "line": function.lineno, "end_line": function.end_lineno,
+            "name": function.name, "code": ast.unparse(function),
+            "identifier_usage": identifier_usage(function),
+        }
+        for file, function in matches
+    ]
+    names = ", ".join(function.name for _, function in matches)
+    usage_patterns = {tuple(item["identifier_usage"]["pattern"]) for item in occurrences}
+    item = {
+        "path": path,
+        "line": node.lineno,
+        "kind": "callable_clone",
+        "message": (
+            f"Approximate callable structure matches across {len(matches)} callables: {names}; "
+            "inspect identifier usage before sharing behavior."
+        ),
+        "identifier_usage_differs": len(usage_patterns) > 1,
+        "match_basis": "AST with all Name identifiers and parameter names erased",
+        "limitation": "Identifier usage records spelling equality in AST walk order, not lexical binding or behavioral equivalence.",
+        "occurrences": occurrences,
+        "paths": [file for file, _ in matches],
+    }
+    return _finding(
+        context, item, path=path, node=node,
+        related_nodes=[LocatedNode(file, function) for file, function in matches[1:]],
+        pattern={"matched_occurrences": [
+            {"path": file, "name": function.name, "code": source_code(context, file, function)}
+            for file, function in matches
+        ]},
     )
 
 
@@ -189,10 +130,7 @@ def repeated_branch(node: ast.AST) -> bool:
     return body_dump == else_dump
 
 
-def is_callable_clone(
-    left: ast.FunctionDef | ast.AsyncFunctionDef,
-    right: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> bool:
+def is_callable_clone(left: Function, right: Function) -> bool:
     """Return whether two nontrivial callables have the same normalized AST."""
 
     return (
@@ -202,34 +140,26 @@ def is_callable_clone(
     )
 
 
-def callable_clone(
-    left: ast.FunctionDef | ast.AsyncFunctionDef,
-    right: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> bool:
-    """Alias exposing the clone predicate as a detector-shaped callable."""
-
-    return is_callable_clone(left, right)
+callable_clone = is_callable_clone
 
 
-def identifier_usage(node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Any]:
+def identifier_usage(node: Function) -> dict[str, list[str] | list[int]]:
     """Expose equality distinctions discarded by broad clone matching."""
 
     names: dict[str, int] = {}
     pattern: list[int] = []
     for child in ast.walk(node):
-        name = (
-            child.id
-            if isinstance(child, ast.Name)
-            else child.arg
-            if isinstance(child, ast.arg)
-            else None
-        )
-        if name is not None:
-            pattern.append(names.setdefault(name, len(names)))
+        if isinstance(child, ast.Name):
+            name = child.id
+        elif isinstance(child, ast.arg):
+            name = child.arg
+        else:
+            continue
+        pattern.append(names.setdefault(name, len(names)))
     return {"names": list(names), "pattern": pattern}
 
 
-def is_trivial_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def is_trivial_callable(node: Function) -> bool:
     """Return whether a callable contains only a stub-like trivial statement."""
 
     if len(node.body) != 1:
@@ -243,12 +173,10 @@ def is_trivial_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         and stmt.value.value is ...
     ):
         return True
-    if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Constant):
-        return True
-    return False
+    return isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Constant)
 
 
-def callable_digest(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+def callable_digest(node: Function) -> str:
     """Return the legacy normalized callable digest."""
 
     normalized = _NameNormalizer().visit(_copy_ast(node))
@@ -258,7 +186,7 @@ def callable_digest(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def logical_stmt_count(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+def logical_stmt_count(node: Function) -> int:
     return sum(
         1
         for child in ast.walk(node)
@@ -283,34 +211,6 @@ def _copy_ast(node: Any) -> Any:
     if isinstance(node, list):
         return [_copy_ast(item) for item in node]
     return node
-
-
-def _finding(
-    context: AnalysisContext | None,
-    finding: dict[str, Any],
-    *,
-    path: str,
-    node: ast.AST,
-    related_nodes: tuple[LocatedNode, ...] = (),
-    pattern: Mapping[str, Any] | None = None,
-    uncertainty: list[str] | None = None,
-    inspection_question: str | None = None,
-) -> dict[str, Any]:
-    return kind_finding(
-        context,
-        finding,
-        detector_ids=DETECTOR_IDS,
-        indicator_version=INDICATOR_VERSION,
-        path=path,
-        node=node,
-        related_nodes=related_nodes,
-        pattern=pattern,
-        uncertainty=uncertainty,
-        inspection_question=(
-            inspection_question
-            or "Inspect identifier usage and behavior before sharing this candidate."
-        ),
-    )
 
 
 __all__ = [

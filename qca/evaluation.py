@@ -26,6 +26,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -212,51 +213,58 @@ class Evaluator:
         return in_scope(path, self.roots) and not in_scope(path, self.excluded)
 
 
+@contextmanager
+def record_evaluation(document: Document, name: str, *, required: bool) -> Iterator[EvaluationRecord]:
+    """Record one outcome even if the check fails. Other checks can still run."""
+
+    record = EvaluationRecord(evaluator=name, required=required, status="completed")
+    document["evaluations"].append(record)
+    try:
+        yield record
+    except Exception as exc:
+        record.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+
+
 def evaluate(context: Context, evaluators: Sequence[Evaluator]) -> Document:
     """Run each evaluator on the context and return one findings document."""
 
-    findings: list[Finding] = []
-    evaluations: list[EvaluationRecord] = []
+    document = Document(schema=SCHEMA, context=context.describe(), evaluations=[], findings=[])
     for evaluator in evaluators:
-        record = EvaluationRecord(evaluator=evaluator.name, required=evaluator.required, status="completed")
-        if context.form not in evaluator.forms:
-            record.update(status="skipped", reason=f"does not evaluate {context.form} contexts")
-        else:
-            try:
-                found = _evaluate(evaluator, context)
-            except Exception as exc:  # One failing tool is reported beside the others' findings.
-                record.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-            else:
-                if found is None:
-                    record.update(status="skipped", reason="no paths in scope")
-                else:
-                    record.update(findings=len(found))
-                    findings.extend(found)
-        evaluations.append(record)
-    return Document(schema=SCHEMA, context=context.describe(), evaluations=evaluations, findings=findings)
+        with record_evaluation(document, evaluator.name, required=evaluator.required) as record:
+            if context.form not in evaluator.forms:
+                record.update(status="skipped", reason=f"does not evaluate {context.form} contexts")
+                continue
+            requested = [path for path in context.paths if evaluator.covers(path)]
+            if not requested:
+                record.update(status="skipped", reason="no paths in scope")
+                continue
+            found = _evaluate(evaluator, context, requested)
+            record["findings"] = len(found)
+            document["findings"].extend(found)
+    return document
 
 
-def _evaluate(evaluator: Evaluator, context: Context) -> list[Finding] | None:
-    requested = [path for path in context.paths if evaluator.covers(path)]
-    if not requested:
-        return None
+def _evaluate(evaluator: Evaluator, context: Context, requested: list[str]) -> list[Finding]:
     scope = list(evaluator.roots) if evaluator.reach == "project" else requested
     if context.base is None:
         found = _run(evaluator, context.head, scope)
         return [item for item in found if in_scope(item["location"]["path"], requested)]
-    base, head = (_run(evaluator, tree, scope) for tree in (context.base, context.head))
-    new = introduced(base, head, base_tree=context.base, head_tree=context.head)
-    new_ids = {id(item) for item in new}
+
+    base = _run(evaluator, context.base, scope)
+    head = _run(evaluator, context.head, scope)
+    new = _introduced_indices(base, head, context.base, context.head)
     findings = []
-    for item in head:
+    for index, item in enumerate(head):
         path = item["location"]["path"]
         if not evaluator.covers(path):
             continue
-        if in_scope(path, requested) or id(item) in new_ids:
-            item["evidence"]["introduced"] = id(item) in new_ids
-            if id(item) not in new_ids:
-                item["status"] = "review"
-            findings.append(item)
+        if index not in new and not in_scope(path, requested):
+            continue
+        findings.append({
+            **item,
+            "status": item["status"] if index in new else "review",
+            "evidence": {**item["evidence"], "introduced": index in new},
+        })
     return findings
 
 
@@ -287,6 +295,13 @@ def introduced(base: list[Finding], head: list[Finding], *, base_tree: Path, hea
     a limit, but growing past its base value is new.
     """
 
+    indices = _introduced_indices(base, head, base_tree, head_tree)
+    return [item for index, item in enumerate(head) if index in indices]
+
+
+def _introduced_indices(base: list[Finding], head: list[Finding], base_tree: Path, head_tree: Path) -> set[int]:
+    """Match each occurrence to the smallest unused base value at least as large."""
+
     available: defaultdict[tuple[str, ...], list[int]] = defaultdict(list)
     base_identity = _Identities(base_tree)
     for item in base:
@@ -297,12 +312,12 @@ def introduced(base: list[Finding], head: list[Finding], *, base_tree: Path, hea
     new: set[int] = set()
     for index, item in sorted(enumerate(head), key=lambda pair: _value(pair[1])):
         values = available[head_identity.of(item)]
-        match = next((position for position, value in enumerate(values) if value >= _value(item)), None)
-        if match is None:
+        match = bisect_left(values, _value(item))
+        if match == len(values):
             new.add(index)
         else:
             del values[match]
-    return [item for index, item in enumerate(head) if index in new]
+    return new
 
 
 def _value(item: Finding) -> int:

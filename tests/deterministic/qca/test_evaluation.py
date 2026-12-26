@@ -114,6 +114,17 @@ class IntroducedFindingTests(unittest.TestCase):
 
 
 class EvaluateTests(unittest.TestCase):
+    def test_duplicate_occurrences_are_classified_independently_without_mutating_tool_output(self):
+        item = undefined("a.py", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = tree(root / "base", {"a.py": "missing\n"})
+            head = tree(root / "head", {"a.py": "missing\n"})
+            evaluator = Evaluator("lint", lambda root, paths: [item] if root == base else [item, item])
+            document = evaluate(Context("change", head, ("a.py",), base=base), [evaluator])
+        self.assertEqual([entry["status"] for entry in document["findings"]], ["review", "blocking"])
+        self.assertEqual(item, undefined("a.py", 1))
+
     def test_change_provenance_is_computed_once_and_only_new_findings_block(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

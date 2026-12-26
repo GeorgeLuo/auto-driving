@@ -8,11 +8,10 @@ from pathlib import Path
 from .analyzer import AnalyzerConfig, CallableMetrics, analyze_sources
 from .evaluation import Finding, Location, finding, location
 
-LIMITS = {"cyclomatic_complexity": 10, "logical_loc": 50, "max_nesting": 5}
-QUESTIONS = {
-    "cyclomatic_complexity": "Could this function make fewer decisions, or name the ones it makes?",
-    "logical_loc": "Could this function be shorter, or split along its steps?",
-    "max_nesting": "Could early exits or extracted steps flatten this nesting?",
+COMPLEXITY = {
+    "cyclomatic_complexity": (10, "Could this function make fewer decisions, or name the ones it makes?"),
+    "logical_loc": (50, "Could this function be shorter, or split along its steps?"),
+    "max_nesting": (5, "Could early exits or extracted steps flatten this nesting?"),
 }
 PATTERNS = frozenset({"opaque_conditional", "redundant_any_guard", "swallowed_exception"})
 # Plain string equality (string_expected_assertion) is left out: about one test assertion
@@ -37,14 +36,25 @@ def structure(tree: Path, paths: Sequence[str]) -> list[Finding]:
     factors = report.factors
     candidates = [
         *(item for item in factors["patterns"]["findings"] if item["kind"] in PATTERNS),
-        *factors["redundancy"]["findings"],
+        # Ruff reports syntax errors. The QCA parse diagnostic has no AST location.
+        *(item for item in factors["redundancy"]["findings"] if item["kind"] != "syntax_error"),
         *(item for item in factors["test_effectiveness"]["findings"] if item["kind"] in TEST_CANDIDATES),
     ]
-    return [
-        *(_candidate(item) for item in candidates),
-        *(_complexity(callable_, metric) for callable_ in report.head.callables for metric in LIMITS
-          if getattr(callable_, metric) > LIMITS[metric]),
-    ]
+    return [_candidate(item) for item in candidates] + complexity_findings(report.head.callables)
+
+
+def complexity_findings(callables: Sequence[CallableMetrics]) -> list[Finding]:
+    findings = []
+    for item in callables:
+        for metric, (limit, question) in COMPLEXITY.items():
+            value = getattr(item, metric)
+            if value > limit:
+                findings.append(finding(
+                    "qca", f"structure.complexity.{metric}",
+                    location(item.path, item.start_line, item.end_line, item.qualified_name),
+                    question, measure={"value": value, "limit": limit},
+                ))
+    return findings
 
 
 def _candidate(item: dict) -> Finding:  # A factor finding from a QCA report.
@@ -62,13 +72,3 @@ def _candidate(item: dict) -> Finding:  # A factor finding from a QCA report.
 def _location(block: dict) -> Location:  # An evidence block from a QCA report.
     span = block["range"]
     return location(block["path"], span["start"]["line"], span["end"]["line"], ".".join(block["symbols"]))
-
-
-def _complexity(callable_: CallableMetrics, metric: str) -> Finding:
-    return finding(
-        "qca",
-        f"structure.complexity.{metric}",
-        location(callable_.path, callable_.start_line, callable_.end_line, callable_.qualified_name),
-        QUESTIONS[metric],
-        measure={"value": getattr(callable_, metric), "limit": LIMITS[metric]},
-    )

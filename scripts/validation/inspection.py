@@ -12,15 +12,15 @@ import ast
 import builtins
 import json
 import math
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from vulture import Vulture
 from vulture.core import Item
 
-from qca.analyzer import classify_source
 from qca.evaluation import Finding, definitions, finding, location
+from scripts.validation.sources import parse, read_sources
 
 UNUSED_KINDS = frozenset({"attribute", "class", "function", "method", "property"})
 SHOWN_TEST_REFERENCES = 5
@@ -41,16 +41,15 @@ class Callable:
 def unused(tree: Path, paths: list[str]) -> list[Finding]:
     """Production definitions no production code refers to by name."""
 
-    sources = _sources(tree, paths)
-    production = {path: source for path, source in sources.items() if not _is_test(path, source)}
-    references = _test_references({path: source for path, source in sources.items() if path not in production})
+    production, tests = _inspection_sources(tree, paths)
+    references = _test_references(tests)
     scanner = Vulture()
     for path, source in sorted(production.items()):
         scanner.scan(source, filename=path)
     for spec in _catalog_specs(tree, paths):
         scanner.scan(spec.rsplit(":", 1)[-1], filename="<catalog references>")
     scanner.scavenge([])  # Applies Vulture's bundled allowances, such as AST visitor methods.
-    owners = {path: definitions(_parse(source)) for path, source in production.items()}
+    owners = {path: definitions(parse(source)) for path, source in production.items()}
     findings = []
     for item in scanner.get_unused_code():
         path = str(item.filename)
@@ -76,18 +75,16 @@ def unused(tree: Path, paths: list[str]) -> list[Finding]:
 def related(tree: Path, paths: list[str]) -> list[Finding]:
     """For each function, the most similar functions it shares calls with nearby."""
 
-    production = {path: source for path, source in _sources(tree, paths).items() if not _is_test(path, source)}
-    functions = [function for path, source in sorted(production.items()) for function in _callables(path, source)]
-    neighbors = _import_neighbors(production)
-    frequencies = Counter(call for function in functions for call in function.calls)
-    weights = {call: math.log((1 + len(functions)) / (1 + count)) + 1 for call, count in frequencies.items()}
-    callers: defaultdict[str, set[int]] = defaultdict(set)
-    for index, function in enumerate(functions):
+    production, _ = _inspection_sources(tree, paths)
+    functions, neighbors = _functions_and_neighbors(production)
+    callers: defaultdict[str, list[Callable]] = defaultdict(list)
+    for function in functions:
         for call in function.calls:
-            callers[call].add(index)
+            callers[call].append(function)
+    weights = {call: math.log((1 + len(functions)) / (1 + len(items))) + 1 for call, items in callers.items()}
     findings = []
     for function in functions:
-        candidates = {functions[index] for call in function.calls for index in callers[call]}
+        candidates = {other for call in function.calls for other in callers[call]}
         matches = _rank(function, candidates, neighbors, weights)
         if not matches:
             continue
@@ -121,8 +118,10 @@ def _rank(
         if len(shared) < 2:
             continue
         relationship = _relationship(function, other, neighbors)
+        if not relationship:
+            continue
         overlap = sum(weights[call] for call in shared) / sum(weights[call] for call in function.calls | other.calls)
-        if relationship and overlap >= RELATED_MIN_SCORE:
+        if overlap >= RELATED_MIN_SCORE:
             ranked.append((other, tuple(sorted(shared)), round(overlap, 4), relationship))
     ranked.sort(key=lambda match: (-match[2], match[0].path, match[0].name))
     return ranked[:RELATED_LIMIT]
@@ -140,23 +139,16 @@ def _relationship(function: Callable, other: Callable, neighbors: dict[str, set[
     return ""
 
 
-def _sources(tree: Path, paths: list[str]) -> dict[str, str]:
-    """Python sources under ``paths`` that the repository maintains, not vendored or generated."""
+def _inspection_sources(tree: Path, paths: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Project inspections count tooling as production and keep test references separate."""
 
-    found = {}
-    for root in paths:
-        for file in sorted((tree / root).rglob("*.py")) if (tree / root).is_dir() else [tree / root]:
-            relative = file.relative_to(tree).as_posix()
-            if not file.is_file():
-                continue
-            source = file.read_text(encoding="utf-8", errors="replace")
-            if file.suffix == ".py" and classify_source(relative, source) in {"production", "tooling/scripts", "tests"}:
-                found[relative] = source
-    return found
-
-
-def _is_test(path: str, source: str) -> bool:
-    return classify_source(path, source) == "tests"
+    production, tests = {}, {}
+    for path, source, kind in read_sources(tree, paths):
+        if kind == "tests":
+            tests[path] = source
+        else:
+            production[path] = source
+    return production, tests
 
 
 def _test_references(tests: dict[str, str]) -> dict[str, list[str]]:
@@ -164,7 +156,7 @@ def _test_references(tests: dict[str, str]) -> dict[str, list[str]]:
 
     sites: defaultdict[str, dict[str, None]] = defaultdict(dict)  # Ordered sets of "path:line".
     for path, source in sorted(tests.items()):
-        for node in ast.walk(_parse(source)):
+        for node in ast.walk(parse(source)):
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 sites[node.id][f"{path}:{node.lineno}"] = None
             elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
@@ -189,12 +181,21 @@ def _first_line(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> 
     return min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
 
 
-def _callables(path: str, source: str) -> list[Callable]:
-    return [
-        Callable(path, name, _first_line(node), node.end_lineno or node.lineno, _direct_calls(node))
-        for node, name in definitions(_parse(source))
-        if not isinstance(node, ast.ClassDef)
-    ]
+def _functions_and_neighbors(sources: dict[str, str]) -> tuple[list[Callable], dict[str, set[str]]]:
+    """Collect each module's functions and both directions of its imports from one parse."""
+
+    functions = []
+    neighbors: defaultdict[str, set[str]] = defaultdict(set)
+    for path, source in sorted(sources.items()):
+        module = parse(source)
+        for node, name in definitions(module):
+            if not isinstance(node, ast.ClassDef):
+                functions.append(Callable(path, name, _first_line(node), node.end_lineno or node.lineno, _direct_calls(node)))
+        for imported in _imported_modules(path, module):
+            for target in (_module_files(imported) & sources.keys()) - {path}:
+                neighbors[path].add(target)
+                neighbors[target].add(path)
+    return functions, neighbors
 
 
 def _direct_calls(function: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
@@ -223,18 +224,6 @@ def _spelling(node: ast.AST) -> str:
     return ""
 
 
-def _import_neighbors(sources: dict[str, str]) -> dict[str, set[str]]:
-    """Files that import each other, in either direction, by absolute or relative import."""
-
-    neighbors: defaultdict[str, set[str]] = defaultdict(set)
-    for path, source in sources.items():
-        for module in _imported_modules(path, _parse(source)):
-            for target in (_module_files(module) & sources.keys()) - {path}:
-                neighbors[path].add(target)
-                neighbors[target].add(path)
-    return neighbors
-
-
 def _imported_modules(path: str, tree: ast.AST) -> set[str]:
     package = PurePosixPath(path).parent.parts
     modules = set()
@@ -252,13 +241,6 @@ def _imported_modules(path: str, tree: ast.AST) -> set[str]:
 def _module_files(module: str) -> set[str]:
     path = module.replace(".", "/")
     return {f"{path}.py", f"{path}/__init__.py"}
-
-
-def _parse(source: str) -> ast.AST:
-    try:
-        return ast.parse(source)
-    except (SyntaxError, ValueError):
-        return ast.Module(body=[], type_ignores=[])  # Unparseable sources are reported by Ruff.
 
 
 def _catalog_specs(tree: Path, paths: list[str]) -> list[str]:

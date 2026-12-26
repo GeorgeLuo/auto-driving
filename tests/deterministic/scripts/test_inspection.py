@@ -75,6 +75,24 @@ class RelatedFunctionTests(unittest.TestCase):
         self.assertEqual([place["symbol"] for place in located["run_job"]["related"]], ["rerun_job"])
         self.assertEqual(located["run_job"]["evidence"]["matches"][0]["relationship"], "same module")
 
+    def test_imports_link_directories_in_both_directions_and_rank_the_closest_three(self):
+        findings = inspect(related, {
+            "cli/jobs/run.py": f"from ..shared import work\nimport scripts.repeat\ndef run(path):\n{STEPS}",
+            "cli/shared/work.py": f"def work(path):\n{STEPS}",
+            "scripts/repeat.py": f"def repeat(path):\n{STEPS}",
+            "cli/jobs/near.py": f"def near(path):\n    audit(path)\n{STEPS}",
+            "cli/jobs/far.py": f"def far(path):\n    audit(path)\n    extra(path)\n{STEPS}",
+            "tests/helpers.py": f"from cli.jobs import run\ndef helper(path):\n{STEPS}",
+            "cli/jobs/generated.py": f"# generated file\ndef generated(path):\n{STEPS}",
+        })
+        by_name = {item["location"]["symbol"]: item for item in findings}
+        self.assertEqual(set(by_name), {"run", "work", "repeat", "near", "far"})
+        matches = by_name["run"]["evidence"]["matches"]
+        self.assertEqual([(match["symbol"], match["relationship"]) for match in matches], [
+            ("work", "import neighbor"), ("repeat", "import neighbor"), ("near", "same directory"),
+        ])
+        self.assertEqual([place["symbol"] for place in by_name["work"]["related"]], ["run"])
+
     def test_a_nested_function_is_not_compared_with_its_parent(self) -> None:
         nested = "def outer(path):\n    def inner(path):\n" + STEPS.replace("    ", "        ") + STEPS
         self.assertEqual(inspect(related, {"cli/nested.py": nested}), [])

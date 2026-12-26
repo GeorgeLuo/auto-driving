@@ -15,9 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeGuard
 
-from qca.analyzer import classify_source
 from qca.evaluation import Context, Finding, definitions, finding, location
-from scripts.validation.inspection import _parse, _sources
+from scripts.validation.sources import parse, read_sources
 
 COPY_MARKER = "quality: allow-identical-body"
 # Shorter bodies, such as stubs and one-line delegations, repeat by convention rather than by copying.
@@ -61,8 +60,8 @@ def object_casts(tree: Path, paths: list[str]) -> list[Finding]:
     """Reject casts that hide a declared contract from the type checker."""
 
     found = []
-    for path, source in _sources(tree, paths).items():
-        parsed = _parse(source)
+    for path, source, _ in read_sources(tree, paths):
+        parsed = parse(source)
         casts = {alias.asname or alias.name for node in ast.walk(parsed) if isinstance(node, ast.ImportFrom)
                  and node.module == "typing" for alias in node.names if alias.name == "cast"}
         modules = {alias.asname or alias.name for node in ast.walk(parsed) if isinstance(node, ast.Import)
@@ -100,22 +99,22 @@ def recovered_types(tree: Path, paths: list[str]) -> list[Finding]:
     """
 
     found = [finding("source-rules", "recovered-type", location(path, node.lineno, node.end_lineno), RECOVERED_QUESTION)
-             for path, parsed in _production_trees(tree, paths)
-             for nodes in _scopes(parsed) for node in _recovering(nodes)]
+             for path, _, parsed in _production_trees(tree, paths)
+             for scope in _scopes(parsed) for node in _recovering(scope)]
     return sorted(found, key=lambda item: (item["location"]["path"], item["location"]["line"]))
 
 
-def _production_trees(tree: Path, paths: list[str]) -> Iterator[tuple[str, ast.AST]]:
-    for path, source in _sources(tree, paths).items():
-        if classify_source(path, source) == "production":
-            yield path, _parse(source)
+def _production_trees(tree: Path, paths: list[str] | tuple[str, ...]) -> Iterator[tuple[str, str, ast.Module]]:
+    for path, source, kind in read_sources(tree, paths):
+        if kind == "production":
+            yield path, source, parse(source)
 
 
-def _recovering(nodes: list[ast.AST]) -> Iterator[ast.AST]:
+def _recovering(scope: ast.AST) -> Iterator[ast.AST]:
     """One scope's nodes that recover a type, judging each name by its latest assignment above them."""
 
     assigned: dict[str, ast.expr] = {}
-    for node in nodes:
+    for node in _owned(scope):
         if _recovered(node, assigned):
             yield node
         if isinstance(node, ast.Assign):
@@ -148,7 +147,11 @@ def _checks_stored_class(node: ast.AST, assigned: dict[str, ast.expr]) -> bool:
     value, kinds = node.args
     if isinstance(value, ast.Name):
         value = assigned.get(value.id, value)
-    return _read_from_dict(value) and any(map(_concrete_class, kinds.elts if isinstance(kinds, ast.Tuple) else [kinds]))
+    return _read_from_dict(value) and any(map(_concrete_class, _tuple_items(kinds)))
+
+
+def _tuple_items(node: ast.expr) -> list[ast.expr]:
+    return node.elts if isinstance(node, ast.Tuple) else [node]
 
 
 def _isinstance_call(node: ast.AST) -> TypeGuard[ast.Call]:
@@ -186,11 +189,11 @@ def _read_from_dict(node: ast.expr) -> bool:
     return _called(node, "get")
 
 
-def _scopes(parsed: ast.AST) -> Iterator[list[ast.AST]]:
-    """The module and each function, as the nodes each owns in source order; a nested function is its own scope."""
+def _scopes(parsed: ast.Module) -> Iterator[ast.AST]:
+    """Each function, including a nested one, has its own assignments."""
 
-    for scope in [parsed, *(node for node in ast.walk(parsed) if isinstance(node, FUNCTIONS))]:
-        yield list(_owned(scope))
+    yield parsed
+    yield from (node for node in ast.walk(parsed) if isinstance(node, FUNCTIONS))
 
 
 def _owned(node: ast.AST) -> Iterator[ast.AST]:
@@ -210,7 +213,7 @@ def field_rules(tree: Path, paths: list[str]) -> list[Finding]:
     """
 
     found = []
-    for path, parsed in _production_trees(tree, paths):
+    for path, _, parsed in _production_trees(tree, paths):
         if path == FIELD_RULES:
             continue
         first: dict[tuple[str, int], ast.AST] = {}
@@ -250,9 +253,8 @@ def _checked_kinds(node: ast.expr) -> set[str]:
         return _checked_kinds(node.operand)
     if isinstance(node, ast.Compare):
         return _type_compared(node)
-    if _isinstance_call(node) and len(node.args) == 2:
-        kinds = node.args[1]
-        return {kind.id for kind in (kinds.elts if isinstance(kinds, ast.Tuple) else [kinds]) if isinstance(kind, ast.Name)}
+    if _isinstance_call(node):
+        return {kind.id for kind in _tuple_items(node.args[1]) if isinstance(kind, ast.Name)}
     return set()
 
 
@@ -294,9 +296,8 @@ def _present_value(test: ast.expr) -> str | None:
 def _compares_to_none(node: ast.expr) -> bool:
     if not isinstance(node, ast.Compare):
         return False
-    constants = [item for comparator in node.comparators
-                 for item in (comparator.elts if isinstance(comparator, ast.Tuple) else [comparator])]
-    return any(isinstance(item, ast.Constant) and item.value is None for item in constants)
+    return any(isinstance(item, ast.Constant) and item.value is None
+               for comparator in node.comparators for item in _tuple_items(comparator))
 
 
 def _sets_named_key(statement: ast.stmt, tested: str) -> bool:
@@ -360,11 +361,9 @@ def _added_bodies(base: list[Body], head: list[Body]) -> list[Body]:
 
 def _bodies(tree: Path, roots: tuple[str, ...]) -> list[Body]:
     bodies = []
-    for path, source in _sources(tree, list(roots)).items():
-        if classify_source(path, source) != "production":
-            continue
+    for path, source, parsed in _production_trees(tree, roots):
         lines = source.splitlines()
-        for node, symbol in definitions(_parse(source)):
+        for node, symbol in definitions(parsed):
             if isinstance(node, ast.ClassDef) or _statements(node) < MIN_STATEMENTS:
                 continue
             end = node.end_lineno or node.lineno

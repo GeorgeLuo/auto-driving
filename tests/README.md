@@ -124,7 +124,10 @@ summary without failing the command. They include:
 Vulture, related functions, basedpyright, and import-linter read the whole project
 on both sides of a change, so a change answers for what it does to files it did
 not touch. A change's summary also reports each changed file's complexity and
-`isinstance`/`issubclass` calls on both sides.
+`isinstance`/`issubclass` calls on both sides. Review questions show the evidence
+available for the check, such as shared calls with the closest match or the new
+functions in a file where a complexity finding disappeared. Extraction questions
+point to the original definition in the base revision.
 
 `--output DIR` writes `summary.md` and `findings.json`, whose findings share the
 fields described in [QCA's findings](../qca/README.md#findings-for-any-context).

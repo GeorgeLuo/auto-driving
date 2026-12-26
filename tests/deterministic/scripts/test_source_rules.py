@@ -19,6 +19,17 @@ class SourceRulesTests(unittest.TestCase):
         self.assertEqual([item["location"]["line"] for item in found], [3, 4])
         self.assertTrue(all(item["status"] == "blocking" and "object-typed input" in item["question"] for item in found))
 
+    def test_casts_include_tests_and_tools_but_document_questions_only_cover_production(self):
+        code = ("from typing import cast\ncast(object, value)\n"
+                "if isinstance(raw['item'], (dict, Report)):\n    pass\n"
+                "if isinstance(value, (int, float)) and not isinstance(value, bool):\n    pass\n")
+        files = {name: code for name in ("cli/doc.py", "scripts/doc.py", "tests/doc.py", "vendor/doc.py")}
+        self.assertEqual([item["location"]["path"] for item in inspect(source_rules.object_casts, files)],
+                         ["cli/doc.py", "scripts/doc.py", "tests/doc.py"])
+        for rule in (source_rules.recovered_types, source_rules.field_rules):
+            with self.subTest(rule=rule.__name__):
+                self.assertEqual([item["location"]["path"] for item in inspect(rule, files)], ["cli/doc.py"])
+
     def test_production_code_recovering_a_type_from_a_dict_or_its_own_encoding_is_asked_about(self):
         found = inspect(source_rules.recovered_types, {
             "cli/store.py": (
@@ -135,8 +146,10 @@ class ChangeReviewTests(unittest.TestCase):
             self.assertEqual([item["rule"] for item in found], ["state-lifetime", "complexity-extraction"])
             self.assertTrue(all(item["status"] == "review" for item in found))
             self.assertEqual(found[1]["evidence"]["new_functions"], ["part"])
-            self.assertEqual(review.complexity_totals(head, context.paths), {"cli/owner.py": 2, "cli/unrelated.py": 0})
-            self.assertEqual(review.runtime_type_checks(head, context.paths), {"cli/owner.py": 0, "cli/unrelated.py": 1})
+            self.assertEqual(review.file_totals(context), {
+                "cli/owner.py": [(13, 2), (0, 0)],
+                "cli/unrelated.py": [(0, 0), (0, 1)],
+            })
             # Moving code without removing the complexity finding does not fire extraction advice.
             (head / "cli/owner.py").write_text(large + "\ndef part(value):\n    return value\n")
             self.assertEqual([item["rule"] for item in review.change_questions(context)], ["state-lifetime"])

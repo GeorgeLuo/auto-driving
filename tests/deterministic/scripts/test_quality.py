@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from qca.evaluation import SCHEMA, finding, location, validate_finding
-from scripts.validation.check import exit_status, render_summary
+from scripts.validation.check import exit_status
 from scripts.validation.evaluators import (
     basedpyright_findings,
     import_contract_findings,
@@ -16,6 +16,7 @@ from scripts.validation.evaluators import (
     vocabulary,
 )
 from scripts.validation.plugin_state import main as plugin_state_main, retained_state
+from scripts.validation.summary import render_summary
 
 RETIRED = "snap" + "shot"
 
@@ -139,6 +140,47 @@ class Helper:
 
 
 class PluginStateTests(unittest.TestCase):
+    def test_cyclic_helpers_report_the_first_write_in_breadth_first_order(self) -> None:
+        source = """
+class Plugin:
+    plugin_id: str
+
+    async def update(self, context):
+        self.current = context
+        self.first()
+        self.second()
+
+    def status(self):
+        self.current = None
+        self.last = 0
+
+    def first(self):
+        self.deeper()
+        self.last = 1
+
+    def second(self):
+        self.count += 1
+
+    def deeper(self):
+        self.first()
+        self.count = 0
+        self.cache.clear()
+
+class StatusOnly:
+    plugin_id = "other"
+
+    def status(self):
+        self.value = 1
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "plugin.py").write_text(source)
+            findings = retained_state(root, ["plugin.py"])
+        self.assertEqual(
+            [(item["evidence"]["method"], item["evidence"]["attribute"]) for item in findings],
+            [("update", "current"), ("status", "last"), ("second", "count"), ("deeper", "cache")],
+        )
+
     def test_writes_to_self_reached_from_a_step_method_are_found_once_per_attribute(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -195,6 +237,22 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("| File | Complexity | Runtime type checks |", summary)
         self.assertIn("| `cli/a.py` | 12 → 14 | 3 → 1 |", summary)
         self.assertEqual(exit_status(document), 0)
+
+    def test_summary_shows_the_measure_and_evidence_for_the_nearest_peer_and_extraction(self) -> None:
+        place = location("cli/a.py", 4, symbol="choose")
+        items = [
+            finding("qca", "structure.complexity.cyclomatic_complexity", place, "Simplify?",
+                    measure={"value": 12, "limit": 10}),
+            finding("inspection", "related-functions", place, "Share code?",
+                    related=[location("cli/b.py", 2, symbol="pick")],
+                    evidence={"matches": [{"symbol": "pick", "shared_calls": ["parse", "sort"]}]}),
+            finding("review", "complexity-extraction", place, "Ownership?", evidence={"new_functions": ["read"]}),
+        ]
+        summary = render_summary(self.document(items, []))
+        self.assertIn("`cli/a.py:4` `choose` qca", summary)
+        self.assertIn("Simplify? (12 > 10)", summary)
+        self.assertIn("See `cli/b.py:2`. Calls shared with `pick` include `parse`, `sort`.", summary)
+        self.assertIn("Ownership? (base location, added `read`)", summary)
 
     def test_summary_reports_acceptance_changes_by_document(self) -> None:
         summary = render_summary(self.document([], []), shifts={"cli.doc.Doc": [2, 0, 1, 3]})

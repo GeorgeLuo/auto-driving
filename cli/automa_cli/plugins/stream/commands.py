@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable
 from typing import TextIO
 
 from ...shared.command_result import CommandResult
@@ -66,21 +65,23 @@ def stream_host_step(
 ) -> CommandResult:
     """Stream ``step`` and return the exit code and any message still to print.
 
-    JSON and ``--once`` do not serve a local view. Text, including one shot,
-    reads the publication details that screen shows. Only a continuous text
-    stream clears the terminal, and only unless ``--no-clear``.
+    Only a continuous text stream serves the local view and clears the
+    terminal. ``--no-clear`` keeps earlier frames in scrollback.
     """
 
     continuous_text = not json_output and not once
-    return _present(
-        lambda emit: stream_host(
-            step, host_name=host_name, refresh_s=refresh_s, once=once, timeout_s=timeout_s,
-            serve_view=continuous_text,
-            include_publication=not json_output,
-            emit=emit,
-        ),
-        output=output, json_output=json_output, clear=continuous_text and not no_clear,
+    rendered_line = ""
+
+    def emit(event: StreamEvent) -> None:
+        nonlocal rendered_line
+        rendered_line = render_stream(event, json_output=json_output)
+        write_stream_frame(output, rendered_line, clear=continuous_text and not no_clear)
+
+    result = stream_host(
+        step, host_name=host_name, refresh_s=refresh_s, once=once, timeout_s=timeout_s,
+        serve_view=continuous_text, emit=emit,
     )
+    return _command_result(result, output=output, json_output=json_output, rendered_line=rendered_line)
 
 
 def _handle_plugins_stream(args: argparse.Namespace) -> int:
@@ -93,26 +94,8 @@ def _handle_plugins_stream(args: argparse.Namespace) -> int:
     return result.exit_code
 
 
-def _present(
-    operation: Callable[[Callable[[StreamEvent], None]], StreamResult],
-    *,
-    output: TextIO | None,
-    json_output: bool,
-    clear: bool,
-) -> CommandResult:
-    delivered: dict[str, str | None] = {"line": None}
-
-    def emit(event: StreamEvent) -> None:
-        line = render_stream(event, json_output=json_output)
-        delivered["line"] = line
-        write_stream_frame(output, line, clear=clear)
-
-    result = operation(emit)
-    return _command_result(result, output=output, json_output=json_output, rendered_line=delivered["line"])
-
-
 def _command_result(
-    result: StreamResult, *, output: TextIO | None, json_output: bool, rendered_line: str | None,
+    result: StreamResult, *, output: TextIO | None, json_output: bool, rendered_line: str,
 ) -> CommandResult:
     """Map a stream result to the message the CLI handler prints.
 
@@ -126,12 +109,10 @@ def _command_result(
     if result.preflight:
         if not json_output:
             return CommandResult(result.exit_code, result.message)
-        line = json.dumps(result.live, sort_keys=True)
-        if output is not None:
-            print(line, file=output, flush=True)
-        return CommandResult(result.exit_code, "" if output is not None else line)
+        rendered_line = json.dumps(result.live, sort_keys=True)
+        write_stream_frame(output, rendered_line, clear=False)
     if output is not None:
         return CommandResult(result.exit_code, "")
     if result.exit_code == 0:
-        return CommandResult(0, rendered_line or "")
+        return CommandResult(0, rendered_line)
     return CommandResult(result.exit_code, rendered_line or result.message)

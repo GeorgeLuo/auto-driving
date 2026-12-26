@@ -12,7 +12,7 @@ from autonomy.runtime.session import RunConfiguration
 from cli.automa_cli.releases.paths import controller_bundle_paths
 from cli.automa_cli.shared.paths import ROOT
 from cli.automa_cli.hosts.step_activations import bundle_activation_path
-from cli.automa_cli.plugins.stream.memory import probe_live_memory
+from cli.automa_cli.plugins.stream.service import stream_host
 from implementations.decision_cycle.catalog import packaged_activation
 from tests.shared.cli.automation_pipeline.pipeline_fixtures import (
     HOST_NAME,
@@ -61,10 +61,12 @@ class LiveHostTestCase(unittest.TestCase):
     def observe(self) -> None:
         self.client.start(RunConfiguration(mode="observe_only", num_decisions=None))
         self.addCleanup(self.client.stop)
-        wait_until(
-            lambda: any(
-                plugin["record_count"]
-                for plugin in probe_live_memory(host_name=HOST_NAME).get("plugins", [])
-            ),
-            message="the session never filled memory",
-        )
+
+        def has_records() -> bool:
+            result = stream_host(
+                "memory", host_name=HOST_NAME, refresh_s=0, once=True, timeout_s=3.0,
+                serve_view=False, emit=lambda event: None,
+            )
+            return any(plugin["record_count"] for plugin in (result.live or {}).get("plugins", []))
+
+        wait_until(has_records, message="the session never filled memory")

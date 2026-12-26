@@ -847,17 +847,17 @@ layers before using the shared commands on PiCar:
 
 `AutonomyCycleHost` runs the six steps, then passes their result to
 `ControlExecution`. A `ControlTarget` provides only `acquire`, `write`, and
-`release`. Chase's `ChaseControlTarget` pushes each command to the simulator;
-Donkey's `DonkeyControlTarget` leaves it for the drivetrain loop to pull. Vehicle
-code cannot introduce a second launch command, partial-autonomy mode, or
-throttle multiplier.
+`release`. `VehicleControlTarget` sends commands to Chase over WebSocket or to
+a remote PiCar over HTTP. Onboard, `DonkeyControlTarget` leaves each command
+for the drivetrain loop to pull. Vehicle code cannot introduce a second
+launch command, partial-autonomy mode, or throttle multiplier.
 
 The local host and `OnboardRuntimeClient` accept the same `RunConfiguration`
 through `start(configuration)` and expose `stop()`. The CLI supplies these
 operations for either hosting location. Implementers using the vehicle boundary
 can use `implementations.vehicle.access.create_vehicle_access(vehicle, timeout_s=...)`
-with the discovered vehicle descriptor; transport preparation belongs to
-`ChaseControlTarget`, not plugin code.
+with the discovered vehicle descriptor. `VehicleControlTarget.acquire` asks
+the car to prepare its external input.
 
 The shared runtime rejects results from before a mode transition or from an
 invalidated in-flight cycle. Commands expire two seconds after their source

@@ -8,6 +8,7 @@ from autonomy.runtime.frame_loop import FramePublication
 
 from ...frontend.server import RuntimeViewServer
 from .decision_live import DecisionViewAdapter
+from .models import ViewState
 from .observation import ObservationPublisher
 from ..publications.frame_publication import health_error
 from ..publications.host_publications import TransactionCache, fetch_frame_sample
@@ -57,17 +58,14 @@ class ViewFeed:
     def url(self) -> str | None:
         return self.server.url if self.server is not None else None
 
-    def state(self) -> tuple[str | None, str | None, str | None, str | None]:
-        """This view's URL, error, decision page path, and decision error.
+    def state(self) -> ViewState:
+        """Return the view's current addresses and errors without a host request."""
 
-        Reading these starts no request. A stream copies them before its
-        renderer runs.
-        """
-
-        page = None
-        if self.server is not None and self.url is not None:
-            page = "/decision"
-        return self.url, self.error, page, self.decision_error
+        return ViewState(
+            url=self.url, error=self.error,
+            decision_page="/decision" if self.url is not None else None,
+            decision_error=self.decision_error,
+        )
 
     def read_observation(self) -> tuple[FramePublication | None, str | None]:
         try:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -206,14 +207,10 @@ def staged_activation(
     when the bundle is not repackaged.
     """
 
-    metadata = {**dict(activation.metadata), **staging_metadata(
-        host_name=host_name, bundle=bundle, release=release, vehicle=vehicle,
-    )}
+    provenance = staging_metadata(host_name=host_name, bundle=bundle, release=release, vehicle=vehicle)
     if release is None and release_summary is not None:
-        controller_bundle = dict(metadata.get("controller_bundle") or {})
-        controller_bundle["release"] = deepcopy(release_summary)
-        metadata["controller_bundle"] = controller_bundle
-    return replace_metadata(activation, metadata)
+        provenance["controller_bundle"]["release"] = release_summary
+    return replace(activation, metadata={**activation.metadata, **provenance})
 
 
 def stage_activation(
@@ -237,17 +234,6 @@ def stage_activation(
             vehicle=vehicle,
             release_summary=release_summary,
         ),
-    )
-
-
-def replace_metadata(activation: StepActivation, metadata: dict[str, Any]) -> StepActivation:
-    return StepActivation(
-        step=activation.step,
-        plugins=activation.plugins,
-        plugin_specs=activation.plugin_specs,
-        plugin_configs=activation.plugin_configs,
-        metadata=metadata,
-        source_path=activation.source_path,
     )
 
 
@@ -278,7 +264,7 @@ def startup_activations(bundle: dict[str, str], host_name: str) -> dict[str, Ste
                 "Change them on the running host with plugins arm or disarm, then save them again: "
                 + automa_command("plugins", "save", "--host-name", host_name, "--step", step),
             ])) from exc
-        activations[step] = replace_metadata(rebuilt, {**rebuilt.metadata, "saved": True})
+        activations[step] = replace(rebuilt, metadata={**rebuilt.metadata, "saved": True})
     return activations
 
 
@@ -343,12 +329,9 @@ def save_selections(
                 ]))
         ids = tuple(plugin["id"] for plugin in plugins)
         metadata: dict[str, Any] = {"preset": plugin_list_preset(step, ids)} if step in PRESET_STEPS else {}
-        if ids != tuple(DEFAULT_STEP_PLUGINS[step]):
+        if ids != DEFAULT_STEP_PLUGINS[step]:
             metadata["saved"] = True
-        selection = StepActivation(
-            step=step, plugins=ids, plugin_specs=staged.plugin_specs,
-            plugin_configs=staged.plugin_configs, metadata=metadata,
-        )
+        selection = replace(staged, plugins=ids, metadata=metadata, source_path=None)
         saved[step] = staged_activation(
             bundle, selection, host_name=host_name, vehicle=vehicle,
             release_summary=(staged.metadata.get("controller_bundle") or {}).get("release"),
@@ -421,14 +404,6 @@ def decision_identity(bundle: dict[str, str], *, host_name: str) -> dict[str, An
     }
 
 
-def proposal_plugin_ids(steps: dict[str, Any]) -> list[str]:
-    """Selected proposal plugin IDs from a decision identity's step payloads."""
-
-    payload = steps.get("proposal") if isinstance(steps, dict) else None
-    plugins = payload.get("plugins") if isinstance(payload, dict) else None
-    return list(plugins) if isinstance(plugins, list) else []
-
-
 __all__ = [
     "absent_step_error",
     "bundle_activation_path",
@@ -436,10 +411,8 @@ __all__ = [
     "decision_generation_id",
     "decision_identity",
     "ensure_step_activations",
-    "proposal_plugin_ids",
     "CONTROLLER_BUNDLE_KEYS",
     "read_bundle_activation",
-    "replace_metadata",
     "save_selections",
     "stage_activation",
     "staged_activation",

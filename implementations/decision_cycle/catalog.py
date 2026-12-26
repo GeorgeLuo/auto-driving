@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -109,18 +108,16 @@ def packaged_activation(
 
     catalog = step_plugins(step)
     selected = list(DEFAULT_STEP_PLUGINS[step] if plugins is None else plugins)
-    unknown = [plugin_id for plugin_id in selected if plugin_id not in catalog]
-    overrides = dict(config_overrides or {})
-    unknown += [plugin_id for plugin_id in overrides if plugin_id not in catalog]
+    overrides = config_overrides or {}
+    unknown = set(selected).union(overrides).difference(catalog)
     if unknown:
         known = ", ".join(sorted(catalog)) or "(none)"
         raise ValueError(
-            f"unknown {step} plugin(s) {', '.join(sorted(set(unknown)))}; known: {known}"
+            f"unknown {step} plugin(s) {', '.join(sorted(unknown))}; known: {known}"
         )
     configs: dict[str, dict[str, Any]] = {}
     for plugin_id, entry in catalog.items():
-        config = deepcopy(dict(entry["default_config"]))
-        config.update(deepcopy(dict(overrides.get(plugin_id, {}))))
+        config = {**entry["default_config"], **overrides.get(plugin_id, {})}
         if config:
             configs[plugin_id] = config
     return step_activation(
@@ -164,14 +161,11 @@ def preset_activation(step: str, preset: str) -> StepActivation:
 def plugin_list_preset(step: str, plugins: Sequence[str]) -> str:
     """The preset of ``step`` whose plugins are exactly ``plugins``, else ``custom``."""
 
-    return next(
-        (
-            name
-            for name, entry in step_presets(step).items()
-            if list(entry["plugins"]) == list(plugins) and not entry.get("plugin_configs")
-        ),
-        CUSTOM_PRESET,
-    )
+    selected = list(plugins)
+    for name, entry in step_presets(step).items():
+        if entry["plugins"] == selected and not entry.get("plugin_configs"):
+            return name
+    return CUSTOM_PRESET
 
 
 def selection_activation(

@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from autonomy.runtime.client import RuntimeClient
 from autonomy.runtime.session import RunConfiguration
+from implementations.vehicle.access import create_vehicle_access
 
 from ...providers.registry import PROVIDERS
 from ...providers.models import DEFAULT_READINESS_TIMEOUT_S
@@ -25,7 +26,6 @@ from ..step_activations import (
     decision_identity,
     staged_selections,
 )
-from ..vehicle_access import create_vehicle_access
 from .lifecycle import Claim, keep, section
 from .models import RestartResult, RunResult, RunState, StartResult, StopResult
 from .monitor import monitor_runtime

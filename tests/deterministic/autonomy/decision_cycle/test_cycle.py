@@ -181,6 +181,18 @@ class DecisionCycleTests(unittest.TestCase):
                 else:
                     self.assertIs(caught.exception.__cause__, failure)
 
+    def test_invalid_memory_return_leaves_a_partial_cycle_and_idles(self) -> None:
+        cycle = DecisionCycle(DecisionSteps(memory=lambda context: {}), idle_reason="no-control")
+        with self.assertRaises(MemoryUpdateError) as raised:
+            cycle.run(self.context())
+
+        self.assertIsInstance(raised.exception.__cause__, TypeError)
+        partial = raised.exception.cycle_result
+        self.assertIsNone(partial.memory)
+        self.assertEqual(partial.control.reason, "no-control")
+        memory = next(entry for entry in partial.timing["steps"] if entry["step"] == "memory")
+        self.assertIsNone(memory["duration_ms"])
+
     def test_a_later_raise_keeps_finished_outputs_on_the_report(self) -> None:
         first = self.perception()
         second = PerceptionText(

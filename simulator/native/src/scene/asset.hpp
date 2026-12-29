@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace sim {
-enum class TextureKind { none, grain, carpet, cardboard, leather, wood, fabric, patterned_rug, image };
+enum class TextureKind { none, grain, carpet, cardboard, leather, wood, fabric, patterned_rug, image, floorboards };
 enum class TextureWrap { repeat, clamp, mirror };
 
 struct TextureImage {

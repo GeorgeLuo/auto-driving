@@ -95,6 +95,19 @@ std::array<double,3> texture_color(const Material& material, const std::array<in
             variation = .93-.30*crease+.13*random_cell(u*120,v*120,texture.seed)+sheen;
             break;
         }
+        case TextureKind::floorboards: {
+            // Stagger the ends by row. Change tone and grain at board joints,
+            // keeping the pattern fixed in world coordinates across frames.
+            double row = u*6+.5;
+            double board = v+random_cell(row,0,texture.seed);
+            auto seed = texture.seed+cell_noise(row,board,texture.seed+1);
+            double bend = mottling(u*9,v*2,seed);
+            double grain = mottling(u*90+bend*4,v*5,seed+1);
+            double joint = std::min(wave(row),6*wave(board));
+            variation = .72+.23*random_cell(row,board,texture.seed+2)+.24*grain+.10*bend;
+            variation *= .64+.36*smooth(std::min(1.,joint*24));
+            break;
+        }
         case TextureKind::wood: {
             double growth = wave(u*25+2.1*mottling(u*5,v*1.9,texture.seed)+phase);
             variation = .70+.33*growth+.16*mottling(u*35,v*3,texture.seed+1);

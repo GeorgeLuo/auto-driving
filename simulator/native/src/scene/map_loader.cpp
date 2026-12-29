@@ -1,5 +1,7 @@
 #include "scene/map_loader.hpp"
 #include "scene/material.hpp"
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <utility>
 
@@ -111,5 +113,70 @@ void apply_legacy_materials(Map& map, const Json& materials) {
         texture.seed = seed;
         texture.scale = scale;
     }
+}
+
+void set_floor_texture(Map& map, TextureKind kind) {
+    const auto& floor = map.materials.at("floor");
+    Material material{floor.base_color,{}};
+    if (kind == TextureKind::floorboards) material.base_color = {186,131,84};
+    if (kind == TextureKind::carpet) material.base_color = {128,143,153};
+    material.texture.kind = kind;
+    material.texture.seed = floor.texture.seed;
+    material.texture.scale = floor.texture.scale*(kind == TextureKind::carpet ? .26 : 1.);
+    // An instance can use the original floor material too. Override only the plane.
+    map.floor_material = "fidelity-floor";
+    while (map.materials.count(map.floor_material)) map.floor_material += '-';
+    map.materials.emplace(map.floor_material,std::move(material));
+}
+
+void add_raised_floor(Map& map, Vec spawn, double heading) {
+    double scale = std::min({1.,map.columns/5,map.rows/5});
+    Vec center{spawn.x+.75*scale*std::cos(heading),spawn.z+.75*scale*std::sin(heading)};
+    RaisedFloor floor{{center,-pi/2-heading},.40*scale,.20*scale,.06*scale};
+    map.raised_floor = floor;
+
+    // Inlaid safety stripe. All rings lie on the same four sloping planes.
+    TriangleMesh rubber, stripe;
+    auto ring = [&](TriangleMesh& mesh, double t) {
+        double r = floor.half_extent-t*floor.bevel;
+        for (Vec p : {Vec{-r,-r},{r,-r},{r,r},{-r,r}}) {
+            mesh.positions.push_back({p.x,t*floor.height,p.z});
+            mesh.uv.push_back({p.x,p.z});
+        }
+    };
+    auto band = [&](TriangleMesh& mesh, double from, double to) {
+        auto first = uint32_t(mesh.positions.size());
+        ring(mesh,from);
+        ring(mesh,to);
+        for (uint32_t i=0;i<4;++i) {
+            auto a = first+i, b = first+(i+1)%4;
+            mesh.triangles.push_back({a,a+4,b+4});
+            mesh.triangles.push_back({a,b+4,b});
+        }
+    };
+    band(rubber,0,.18);
+    band(stripe,.18,.40);
+    band(rubber,.40,1);
+    auto top = uint32_t(rubber.positions.size()-4);
+    rubber.triangles.push_back({top,top+2,top+1});
+    rubber.triangles.push_back({top,top+3,top+2});
+
+    auto asset = std::make_shared<Asset>();
+    auto surface = [&](TriangleMesh mesh, std::array<int,3> color) {
+        VisualPart part;
+        part.shape = Shape::mesh;
+        part.mesh = std::make_shared<const TriangleMesh>(std::move(mesh));
+        part.embedded_material = Material{color,{}};
+        auto& texture = part.embedded_material->texture;
+        texture.kind = TextureKind::grain;
+        texture.seed = map.materials.at("floor").texture.seed;
+        texture.scale = .45;
+        asset->visuals.push_back(std::move(part));
+    };
+    surface(std::move(rubber),{64,72,77});
+    surface(std::move(stripe),{241,180,48});
+    // No collision box. The vehicle follows the surface, retaining its swept
+    // collision tests against all pre-existing objects.
+    map.objects.push_back({"raised-floor",floor.pose,std::move(asset),{},{}});
 }
 }

@@ -15,8 +15,27 @@ std::string new_epoch() {
     static std::atomic<uint64_t> sequence{0};
     return "native-" + std::to_string(monotonic_us()) + "-" + std::to_string(++sequence);
 }
+FidelitySettings read_fidelity(const Json& settings) {
+    require_keys(settings,{"floorTexture","raisedFloor","startupLagMs"});
+    FidelitySettings result;
+    if (settings.contains("floorTexture")) {
+        const auto& texture = settings.at("floorTexture");
+        if (texture != "map" && texture != "plain" && texture != "wood" && texture != "carpet")
+            throw std::invalid_argument("Invalid floorTexture");
+        result.floor_texture = texture.get<std::string>();
+    }
+    if (settings.contains("raisedFloor")) {
+        if (!settings.at("raisedFloor").is_boolean())
+            throw std::invalid_argument("raisedFloor must be a boolean");
+        result.raised_floor = settings.at("raisedFloor").get<bool>();
+    }
+    if (settings.contains("startupLagMs"))
+        result.startup_lag_ms = number(settings,"startupLagMs",0,5000);
+    return result;
+}
+
 static Configuration load_configuration(const Json& c, const AssetCatalog& assets) {
-    require_keys(c, {"scenarioId", "map", "spawn", "tour", "vehicle", "camera", "materials", "fps"});
+    require_keys(c, {"scenarioId", "map", "spawn", "tour", "vehicle", "camera", "materials", "fps", "fidelity"});
     if (!c.at("scenarioId").is_string() || c.at("scenarioId").get<std::string>().empty())
         throw std::invalid_argument("scenarioId must be nonempty");
     double fps = number(c,"fps",1,1000);
@@ -38,8 +57,20 @@ static Configuration load_configuration(const Json& c, const AssetCatalog& asset
                           number(camera,"barrelDistortion",0,.5)};
     CameraEffects effects{projection.barrel_distortion,number(camera,"vignette",0,1)};
     apply_legacy_materials(map,c.at("materials"));
+    FidelitySettings fidelity;
+    if (c.contains("fidelity")) fidelity = read_fidelity(c.at("fidelity"));
+    if (fidelity.floor_texture != "map") {
+        auto kind = fidelity.floor_texture == "wood" ? TextureKind::floorboards :
+                    fidelity.floor_texture == "carpet" ? TextureKind::carpet : TextureKind::none;
+        set_floor_texture(map,kind);
+    }
+    if (fidelity.raised_floor) {
+        const auto& spawn = c.at("spawn");
+        add_raised_floor(map,{number(spawn,"x",-1000,1000),number(spawn,"z",-1000,1000)},
+                         number(spawn,"headingRadians",-2*pi,2*pi));
+    }
     return {c,std::make_shared<const Map>(std::move(map)),vehicle,projection,
-            std::make_shared<const CameraSampler>(effects),height,fps};
+            std::make_shared<const CameraSampler>(effects),height,fps,std::move(fidelity)};
 }
 
 static VehiclePose read_start_pose(const Json& start, const Configuration& configuration) {
@@ -76,20 +107,52 @@ void World::start_tour(const Json& overrides) {
     pose = tour_pose;
     last_step = {pose,0,0,0,1,false};
     input = {true,false,steering,1};
+    drive_direction_ = 0;
+    lag_remaining_ms_ = applied_speed_ = 0;
 }
 
 double World::next_step_interval() const {
     return 1/(pending_ ? pending_->fps : configuration.fps);
 }
 
+void World::apply_configuration(Configuration next) {
+    if (next.vehicle.speed == 0) {
+        drive_direction_ = 0;
+        lag_remaining_ms_ = 0;
+    } else if (lag_remaining_ms_ > 0) {
+        double elapsed = configuration.fidelity.startup_lag_ms-lag_remaining_ms_;
+        lag_remaining_ms_ = std::max(0.,next.fidelity.startup_lag_ms-elapsed);
+    }
+    configuration = std::move(next);
+    pending_.reset();
+    ++revision;
+}
+
+Input World::drive_input(double interval) {
+    int direction = input.forward ? 1 : input.reverse ? -1 : 0;
+    if (input.throttle == 0 || configuration.vehicle.speed == 0) direction = 0;
+    if (direction != drive_direction_) {
+        drive_direction_ = direction;
+        lag_remaining_ms_ = direction ? configuration.fidelity.startup_lag_ms : 0;
+    }
+    // Delay engagement, never queue inputs. Use the latest controls for the
+    // fraction of this simulation tick left after the delay.
+    Input applied = input;
+    if (lag_remaining_ms_ > 0) {
+        double dt = interval*1000;
+        double active = dt-lag_remaining_ms_;
+        if (std::abs(active) < 1e-9) active = 0; // Round-off at a tick boundary.
+        lag_remaining_ms_ = std::max(0.,-active);
+        applied.throttle *= std::max(0.,active)/dt;
+    }
+    return applied;
+}
+
 void World::step() {
     const double interval = next_step_interval();
-    if (pending_) {
-        configuration = std::move(*pending_);
-        pending_.reset();
-        ++revision;
-    }
-    last_step = step_vehicle_detailed(pose,input,configuration.vehicle,*configuration.map);
+    if (pending_) apply_configuration(std::move(*pending_));
+    last_step = step_vehicle_detailed(pose,drive_input(interval),configuration.vehicle,*configuration.map);
+    applied_speed_ = last_step.signed_distance*configuration.fps;
     pose = last_step.pose;
     ++frame;
     applied_command_sequence = command_sequence;
@@ -97,23 +160,34 @@ void World::step() {
 }
 
 Json World::configure(const Json& patch) {
-    require_keys(patch,{"vehicle","camera","materials","fps"});
+    require_keys(patch,{"vehicle","camera","materials","fps","fidelity"});
+    // Validate before merge_patch can erase an invalid null or unknown key.
+    if (patch.contains("fidelity")) read_fidelity(patch.at("fidelity"));
     Json next = pending_ ? pending_->document : configuration.document;
     next.merge_patch(patch);
     auto candidate = load_configuration(next,*assets);
     if (candidate.vehicle.radius > configuration.vehicle.radius) validate_start_poses(candidate);
     validate_vehicle_pose(pose.position,candidate.vehicle.radius,*candidate.map);
     if (playing) pending_ = std::move(candidate);
-    else {
-        configuration = std::move(candidate);
-        pending_.reset();
-        ++revision;
-    }
+    else apply_configuration(std::move(candidate));
     return {{"configurationRevision",revision+(playing ? 1 : 0)}, {"effectiveFrameIndex",frame+(playing ? 1 : 0)}};
 }
 
+FidelityState World::fidelity_state() const {
+    GroundContact ground{};
+    if (const auto& floor = configuration.map->raised_floor)
+        ground = ground_contact(pose,configuration.vehicle.wheelbase,*floor);
+    return {ground.lift,ground.pitch_up,lag_remaining_ms_,applied_speed_};
+}
+
 CameraPose World::camera_pose() const {
-    return {{pose.position.x,configuration.camera_height,pose.position.z},pose.direction,configuration.projection};
+    CameraPose camera{{pose.position.x,configuration.camera_height,pose.position.z},pose.direction,configuration.projection};
+    if (configuration.map->raised_floor) {
+        auto state = fidelity_state();
+        camera.position.y += state.lift;
+        camera.projection.pitch_down -= state.pitch_up;
+    }
+    return camera;
 }
 
 Json World::input_json() const {
@@ -140,10 +214,16 @@ Json World::debug() const {
     return result;
 }
 Json World::native_state() const {
-    return {{"classification","non-sensor"},{"pose",{{"x",pose.position.x},{"z",pose.position.z},
+    Json result = {{"classification","non-sensor"},{"pose",{{"x",pose.position.x},{"z",pose.position.z},
             {"directionX",pose.direction.x},{"directionZ",pose.direction.z}}},
         {"settings",configuration.document},{"configurationRevision",revision},{"pendingConfiguration",pending_ ? pending_->document : Json(nullptr)},
         {"frameIdentity",identity()},{"simulationTimeSeconds",simulation_time},{"playing",playing},
         {"acceptedCommandSequence",command_sequence},{"appliedCommandSequence",applied_command_sequence}};
+    if (configuration.document.contains("fidelity")) {
+        auto state = fidelity_state();
+        result["fidelity"] = {{"lift",state.lift},{"pitchUpRadians",state.pitch_up},
+                              {"lagRemainingMs",state.lag_remaining_ms},{"appliedSpeedUnitsPerSecond",state.applied_speed}};
+    }
+    return result;
 }
 }

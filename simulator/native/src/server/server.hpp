@@ -13,6 +13,8 @@ public:
     Server(int port, World world, std::unique_ptr<Renderer> renderer);
     ~Server();
     void start();
+    // Read-only observers get a value copy, never command authority.
+    World copy_world();
 private:
     struct Client {
         std::weak_ptr<ix::WebSocket> socket;
@@ -31,7 +33,6 @@ private:
     std::unordered_map<ix::WebSocket*,std::shared_ptr<Client>> clients_;
     std::atomic<bool> stopped_{false};
     std::thread simulation_, camera_;
-    World copy_world();
     void handle(const std::shared_ptr<Client>& client, ix::WebSocket& socket, const Json& request);
     void subscribe(Client& client, ix::WebSocket& socket, const Json& request);
     Json query(const Json& request);

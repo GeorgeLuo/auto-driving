@@ -25,7 +25,41 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev
-      - run: cmake -S simulator/native -B simulator/native/build -DCMAKE_BUILD_TYPE=Release
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev libsdl2-dev
+      - run: cmake -S simulator/native -B simulator/native/build -DCMAKE_BUILD_TYPE=Release -DNATIVE_SIM_LAB=ON
       - run: cmake --build simulator/native/build --parallel 2
       - run: ctest --test-dir simulator/native/build --output-on-failure
+
+  macos:
+    name: Chase Lab for macOS
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: brew install jpeg-turbo sdl2
+      - name: Build the app
+        run: |
+          cmake -S simulator/native -B build -DCMAKE_BUILD_TYPE=Release \
+            -DNATIVE_SIM_LAB=ON \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo);$(brew --prefix sdl2)"
+          cmake --build build --target chase-lab --parallel 2
+      - name: Launch a relocated copy from the archive
+        env:
+          SDL_VIDEODRIVER: dummy
+        run: |
+          ditto -c -k --keepParent "build/Chase Lab.app" "$RUNNER_TEMP/Chase-Lab.zip"
+          cd "$RUNNER_TEMP"
+          ditto -x -k Chase-Lab.zip "Desktop test"
+          app="Desktop test/Chase Lab.app"
+          codesign --verify --strict --deep "$app"
+          "$app/Contents/MacOS/Chase Lab" --smoke-test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Chase-Lab-macOS-${{ runner.arch }}
+          path: ${{ runner.temp }}/Chase-Lab.zip
+          if-no-files-found: error
+          retention-days: 14

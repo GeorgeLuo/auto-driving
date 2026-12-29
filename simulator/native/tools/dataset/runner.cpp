@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace sim::dataset {
 namespace {
@@ -61,7 +62,8 @@ Json resolve_map_document(const Json& map_field, const std::filesystem::path& ba
 }
 
 void apply_overrides(Json& document, const Json& overrides) {
-    require_keys(overrides, {"spawn", "vehicle", "camera", "materials", "fps"});
+    require_keys(overrides, {"spawn", "vehicle", "camera", "materials", "fps", "fidelity"});
+    if (overrides.contains("fidelity")) read_fidelity(overrides.at("fidelity"));
     for (const auto* key : {"spawn", "vehicle", "camera", "materials"}) {
         if (overrides.contains(key) && !overrides.at(key).is_object())
             throw std::invalid_argument(std::string("overrides.") + key + " must be an object");
@@ -162,6 +164,19 @@ Json transition_json(const StepOutcome& step, double dt_s) {
         {"travel_fraction", step.travel_fraction},
         {"contact_limited", step.contact_limited},
     };
+}
+
+Json evaluate(const World& world, Json transition) {
+    Json record = {{"classification", "non-sensor"}, {"pose", pose_json(world.pose)},
+                   {"transition", std::move(transition)}};
+    if (world.configuration.document.contains("fidelity")) {
+        const auto f = world.fidelity_state();
+        record["fidelity"] = {
+            {"lift", f.lift}, {"pitch_up_radians", f.pitch_up},
+            {"lag_remaining_ms", f.lag_remaining_ms}, {"applied_speed_units_per_second", f.applied_speed},
+        };
+    }
+    return record;
 }
 
 void write_bytes(const std::filesystem::path& path, const std::vector<unsigned char>& bytes) {
@@ -291,11 +306,7 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
                 {"image_path", image_path},
                 {"applied_control", nullptr},
             }},
-            {"evaluator", {
-                {"classification", "non-sensor"},
-                {"pose", pose_json(world.pose)},
-                {"transition", nullptr},
-            }},
+            {"evaluator", evaluate(world, nullptr)},
         };
         trajectory << record.dump() << '\n';
     }
@@ -360,11 +371,7 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
                     {"image_path", image_path},
                     {"applied_control", applied_control_json(world.input)},
                 }},
-                {"evaluator", {
-                    {"classification", "non-sensor"},
-                    {"pose", pose_json(world.pose)},
-                    {"transition", transition_json(outcome, dt_s)},
-                }},
+                {"evaluator", evaluate(world, transition_json(outcome, dt_s))},
             };
             trajectory << record.dump() << '\n';
         }
@@ -404,9 +411,14 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
     const bool any_excessive_yaw = excessive_step_yaw_steps > 0;
     const bool zero_displacement = total_abs_displacement <= 1e-9;
     const bool low_yaw_excitation = total_abs_yaw < spec.validation.min_excitation_yaw_radians;
-    const bool valid_for_turn_id = !any_contact && !any_excessive_yaw && !zero_displacement && !low_yaw_excitation;
+    // Turn identification assumes a constant speed for each throttle. A
+    // delay or slope breaks that assumption even without a collision.
+    const auto& f = world.configuration.fidelity;
+    const bool variable_speed = f.raised_floor || f.startup_lag_ms > 0;
+    const bool valid_for_turn_id = !variable_speed && !any_contact && !any_excessive_yaw &&
+                                   !zero_displacement && !low_yaw_excitation;
 
-    const Json config = {
+    Json config = {
         {"schema_version", 1},
         {"episode_id", spec.episode_id},
         {"epoch", world.epoch},
@@ -480,6 +492,13 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
         }},
     };
 
+    if (doc.contains("fidelity")) {
+        config["evaluator_metadata"]["fidelity"] = {
+            {"floor_texture", f.floor_texture}, {"raised_floor", f.raised_floor},
+            {"startup_lag_ms", f.startup_lag_ms}, {"materials", doc.at("materials")},
+        };
+        config["summary"]["variable_speed_model"] = variable_speed;
+    }
     write_text(output_root / "config.json", config.dump(2) + '\n');
     return {spec.episode_id, total_steps, captured_frames, valid_for_turn_id, config};
 }

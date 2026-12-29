@@ -4,6 +4,34 @@ A C++17 simulator for Automa's existing `chase-sim` vehicle adapter. It runs
 without Chrome, Node, or a Metrics UI checkout. Select it with
 `--backend native`. The default backend is Metrics UI.
 
+## Chase Lab desktop
+
+[Chase Lab](docs/lab.md) is an optional desktop app built on this simulator.
+Drive with WASD, try a 45-second survey sprint or replay the same inputs
+with different [motor lag and floor settings](docs/fidelity.md). Watch a
+loopback host with a read-only HUD. The default server build runs without SDL.
+
+On macOS, use the **Chase-Lab-macOS** artifact for your architecture from
+the native simulator workflow. Extract the download and `Chase-Lab.zip`, then
+open **Chase Lab.app**. Keep the app intact when moving it. The build has
+an ad-hoc signature for local use and has no Apple notarization. If macOS
+blocks a downloaded app, build locally from the repository root.
+
+```sh
+brew install cmake jpeg-turbo sdl2
+cmake -S simulator/native -B simulator/native/build -DCMAKE_BUILD_TYPE=Release \
+  -DNATIVE_SIM_LAB=ON -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo);$(brew --prefix sdl2)"
+cmake --build simulator/native/build --target chase-lab --parallel 2
+open "simulator/native/build/Chase Lab.app"
+```
+
+On Linux, install `libsdl2-dev` (SDL 2.0.18+) alongside the build dependencies
+below. Enable `-DNATIVE_SIM_LAB=ON`, build `chase-lab` and launch
+`simulator/native/build/chase-lab`. The [desktop guide](docs/lab.md)
+covers controls, portability, [replay](docs/replay.md) and [survey
+measurements](docs/survey.md). You can build and run the app without
+Python.
+
 ## Build and run
 
 Complete the [Python setup](../../README.md#setup) for the CLI. Building
@@ -74,6 +102,7 @@ contact. Boxes marked `boundary` supply the visuals.
 | --- | --- |
 | `map.instances` | Place an [object](assets/objects/) by `id`, `asset` (filename stem), `x`, `z` and `rotationRadians`. Use up to 1,000 instances and obstacles combined. |
 | `material` or `color` on an instance | Apply one named material to every part, or replace the base RGB color and retain the texture. |
+| `fidelity` | Set [floor texture, raised floor and startup lag](docs/fidelity.md) for a map or a `configure` patch. |
 | `map.floorMaterial` | Select a named floor material. |
 | `materials` | Override `floor`, `obstacle` and `wall` RGB triples. Use `seed` and `textureScale` for floor and obstacle grain. |
 | `map.light` | Set `ambient` (0–4) and 1–8 `directionals`. Each takes a direction with positive Y, intensity (0–4), shadow strength and softness (both 0–1). |
@@ -147,7 +176,8 @@ because `speedUnitsPerFrame` is measured per step.
 CTest checks the [include rules](tests/include-graph.cmake).
 Shared math and JSON types live in `src/core/`. Asset loaders belong in
 `src/scene/`, vehicle dynamics in `src/physics/`, camera effects and JPEG
-encoding in `src/sensor/`, and protocol changes in `src/server/`.
+encoding in `src/sensor/`, and protocol changes in `src/server/`. Display,
+survey and input replay live above those layers in `src/lab/`.
 
 - **Materials.** Give each [material](assets/materials.json) a unique name,
   RGB `baseColor` and `texture`. Choose `none`, `grain`, `carpet`, `cardboard`,
@@ -227,6 +257,16 @@ simulator/native/build/native-sim-dataset \
   `any_excessive_step_yaw` (inter-capture yaw exceeds
   `validation.maxStepYawRadians`), `zero_displacement`, `low_yaw_excitation`
   and `valid_for_turn_id`.
+
+The map or `overrides.fidelity` can enable a [delay or raised
+floor](docs/fidelity.md). With `fidelity` present, the effective settings and
+materials appear in `evaluator_metadata.fidelity`. Each `evaluator.fidelity`
+gives lift, pitch, remaining delay and actual speed for that frame. Add
+`lift` to nominal camera height and subtract `pitch_up_radians` from nominal
+pitch down. The sensor control is the sampled **command**, including during
+a delay. Any enabled pad or positive lag sets `summary.variable_speed_model`
+and excludes the episode from constant-speed turn identification. Changing
+appearance alone leaves the validity criteria unchanged.
 
 ### Renderer benchmark
 

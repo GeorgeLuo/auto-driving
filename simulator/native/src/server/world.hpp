@@ -5,6 +5,19 @@
 #include "sensor/camera.hpp"
 
 namespace sim {
+struct FidelitySettings {
+    std::string floor_texture = "map";
+    bool raised_floor = false;
+    double startup_lag_ms = 0;
+};
+
+FidelitySettings read_fidelity(const Json& settings);
+
+struct FidelityState {
+    double lift = 0, pitch_up = 0; // Map units and radians relative to level.
+    double lag_remaining_ms = 0, applied_speed = 0; // Signed map units per simulated second.
+};
+
 struct Configuration {
     Json document;
     std::shared_ptr<const Map> map;
@@ -12,6 +25,7 @@ struct Configuration {
     Projection projection;
     std::shared_ptr<const CameraSampler> camera_sampler;
     double camera_height, fps;
+    FidelitySettings fidelity{};
 };
 
 struct World {
@@ -31,6 +45,7 @@ struct World {
     double next_step_interval() const;
     void step();
     Json configure(const Json& patch);
+    FidelityState fidelity_state() const;
     CameraPose camera_pose() const;
     Json state() const;
     Json debug() const;
@@ -40,6 +55,10 @@ struct World {
     Json native_state() const;
 private:
     std::optional<Configuration> pending_;
+    int drive_direction_ = 0;
+    double lag_remaining_ms_ = 0, applied_speed_ = 0;
+    void apply_configuration(Configuration next);
+    Input drive_input(double interval);
 };
 
 uint64_t monotonic_us();

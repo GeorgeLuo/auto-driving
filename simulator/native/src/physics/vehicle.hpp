@@ -15,6 +15,12 @@ struct VehiclePose {
     Vec position, direction;
 };
 
+struct GroundContact {
+    double lift, pitch_up;
+};
+
+GroundContact ground_contact(VehiclePose pose, double wheelbase, const RaisedFloor& floor);
+
 struct StepOutcome {
     VehiclePose pose;
     double intended_distance = 0;

@@ -1,0 +1,141 @@
+#include "lab/drive.hpp"
+#include "lab/views.hpp"
+#include "scene/asset_loader.hpp"
+#include "server/protocol.hpp"
+#include "server/renderers.hpp"
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace sim;
+using namespace sim::lab;
+
+void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+CameraFrame wait(Views& views, const World& world, View view) {
+    auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    do {
+        auto result = views.take();
+        if (result && result->matches(world,view) && result->step == world.frame)
+            return std::move(*result);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (std::chrono::steady_clock::now() < deadline);
+    throw std::runtime_error("Missing view");
+}
+
+void views(World world) {
+    auto renderer = make_renderer("software",1);
+    Views views(make_renderer("software",2));
+    world.input = {true,false,.1,1};
+    for (int i=0;i<26;++i) world.step();
+    auto before = world.native_state();
+    auto rgb = render_rgb(world,*renderer,160,120);
+    for (auto angle : {View::front,View::follow,View::overhead,View::rear,View::preview}) {
+        views.request(world,angle,160);
+        auto frame = wait(views,world,angle);
+        check(frame.rgb.size() == rgb.size(),"Unexpected observer frame dimensions");
+        check((frame.rgb == rgb) == (angle == View::front),"Front RGB must match sensor exclusively");
+    }
+    check(world.native_state() == before && rgb == render_rgb(world,*renderer,160,120),
+          "Observer changed sensor or World");
+    for (int i=0;i<50;++i) {
+        world.step();
+        views.request(world,View::follow,160);
+    }
+    views.request(world,View::rear,160);
+    check(wait(views,world,View::rear).step == world.frame,"Display fell behind");
+    views.request(world,View::overhead,320); // destruction joins even with pending work
+}
+
+void controls(World initial) {
+    const double dt = initial.next_step_interval();
+    Drive run(initial,Mode::drive);
+    Keys keys;
+    keys.forward = keys.left = true;
+    run.advance(dt*.5,keys);
+    check(run.world().frame == 0,"Partial time advanced physics");
+    run.advance(dt*.5,keys);
+    check(run.world().frame == 1 && run.world().input.steering > 0,"Forward / left");
+    run.advance(1,keys);
+    check(run.world().frame == 9,"Catch-up limit");
+    run.pause(true);
+    run.advance(1,keys);
+    check(run.world().frame == 9 && !run.world().input.forward,"Pause clears actuation");
+    keys.reverse = true;
+    run.single_step(keys);
+    check(run.world().frame == 10 && run.world().last_step.signed_distance == 0,
+          "Conflicting directions drive the vehicle");
+    keys.forward = keys.left = false;
+    keys.precision = keys.right = true;
+    run.single_step(keys);
+    check(run.world().input.reverse && run.world().input.steering <= 0 &&
+          run.world().input.throttle == .32,"Precision reverse / right");
+    keys.brake = true;
+    run.single_step(keys);
+    check(run.world().last_step.signed_distance == 0,"Brake");
+    run.pause(false);
+    for (int i=0;i<100;++i) run.advance(dt,{true});
+    check(run.metrics().contacts == 1,"Sustained contact counted repeatedly");
+    auto tape = run.last_run();
+    Drive replay(initial,Mode::replay,tape);
+    Json changed = {{"startupLagMs",200},{"raisedFloor",true}};
+    replay.compare(changed);
+    for (size_t i=0;i<tape->size()+5;++i) replay.advance(dt,{false,true,true});
+    check(replay.verified() && replay.world().frame == tape->size(),"Live input changed replay");
+    check(run.metrics().survey.cells() == replay.metrics().survey.cells(),"Replay changed discovery");
+    check(run.metrics().distance == replay.metrics().distance,"Replay changed path length");
+    auto report = sim::lab::replay(*tape,initial.assets,changed);
+    const auto& trial = *replay.comparison();
+    check(trial.world.frame == replay.world().frame && trial.gap.peak > .1,"Comparison timing");
+    check(trial.gap.peak == report.at("separation").at("max") &&
+          trial.gap.current == report.at("separation").at("final") &&
+          trial.gap.rms() == report.at("separation").at("rms"),"Desktop vs offline comparison");
+
+    Drive sprint(initial,Mode::sprint);
+    while (!sprint.finished()) sprint.advance(dt,{true});
+    check(sprint.world().frame == 2700 && sprint.metrics().contacts == 1,"Sprint duration or contact");
+    check(sprint.score() == sprint.metrics().survey.free_area()-2,"Sprint score");
+    auto& history = sprint.metrics().history;
+    check(history.size() >= 240 && history.size() <= 241,"History window");
+    check(history.back().command == 1 && history.back().speed == 0 && history.back().contact,
+          "Command, applied speed and contact traces");
+    sprint.single_step({});
+    check(sprint.world().frame == 2700,"Finished sprint advanced");
+}
+
+void watch(World world) {
+    Drive watcher(world,Mode::watch);
+    auto before = watcher.world().native_state();
+    watcher.pause(true);
+    watcher.advance(1,{true});
+    watcher.single_step({true});
+    check(!watcher.tape() && before == watcher.world().native_state(),"Player input reached watch");
+    auto initial = watcher.metrics().survey.cells();
+    world.input = {true,false,0,1};
+    for (int i=0;i<30;++i) world.step();
+    watcher.observe(world);
+    check(watcher.world().frame == 30 && watcher.metrics().survey.cells() != initial,"Missed new pose");
+    command(world,"reset",{});
+    watcher.observe(world);
+    check(watcher.metrics().survey.cells() == initial && watcher.metrics().trail.size()==1,"Stale discovery");
+}
+}
+
+int main(int argc, char** argv) {
+    try {
+        check(argc == 3,"Expected map and assets");
+        auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(argv[2]));
+        auto config = read_json(argv[1]);
+        controls(World(config,assets));
+        watch(World(config,assets));
+        config["fidelity"] = {{"raisedFloor",true},{"startupLagMs",100},{"floorTexture","carpet"}};
+        views(World(config,assets));
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

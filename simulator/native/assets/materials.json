@@ -15,6 +15,14 @@
     "baseColor": [216, 214, 207],
     "texture": {"kind": "none"}
   },
+  "course-blue": {
+    "baseColor": [26, 64, 89],
+    "texture": {"kind": "none"}
+  },
+  "course-yellow": {
+    "baseColor": [249, 186, 48],
+    "texture": {"kind": "none"}
+  },
   "room-carpet": {
     "baseColor": [155, 145, 133],
     "texture": {"kind": "carpet", "seed": 113, "scale": 1.05}

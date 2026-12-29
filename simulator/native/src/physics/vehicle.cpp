@@ -29,6 +29,62 @@ static Vec local(Vec p, const Pose2& pose) {
     double c = std::cos(pose.rotation), s = std::sin(pose.rotation);
     return {x*c-z*s, x*s+z*c};
 }
+static double floor_height(Vec point, const RaisedFloor& floor) {
+    double inset = floor.half_extent-std::max(std::abs(point.x),std::abs(point.z));
+    return floor.height*std::clamp(inset/floor.bevel,0.,1.);
+}
+
+GroundContact ground_contact(VehiclePose pose, double wheelbase, const RaisedFloor& floor) {
+    auto sample = [&](double offset) {
+        Vec point{pose.position.x+offset*pose.direction.x,pose.position.z+offset*pose.direction.z};
+        return floor_height(local(point,floor.pose),floor);
+    };
+    return {sample(0),std::atan2(sample(wheelbase/2)-sample(-wheelbase/2),wheelbase)};
+}
+
+// Spend wheel travel along the surface. Split the nominal horizontal sweep at
+// the four outer edges, four top edges and two diagonals where bevels meet.
+// Between cuts the height is linear, even when crossing the whole mat in one tick.
+static double projected_distance(Vec position, Vec intended, double distance, const RaisedFloor& floor) {
+    Vec start = local(position,floor.pose), end = local(intended,floor.pose);
+    double outer = floor.half_extent, inner = outer-floor.bevel;
+    if (std::min(start.x,end.x) >= outer || std::max(start.x,end.x) <= -outer ||
+        std::min(start.z,end.z) >= outer || std::max(start.z,end.z) <= -outer)
+        return distance;
+    Vec delta{end.x-start.x,end.z-start.z};
+    std::array<double,12> cuts{0,1};
+    size_t count = 2;
+    auto cut = [&](double at, double change) {
+        if (change == 0) return;
+        double t = at/change;
+        if (t > 0 && t < 1) cuts[count++] = t;
+    };
+    for (double edge : {-outer,-inner,inner,outer}) {
+        cut(edge-start.x,delta.x);
+        cut(edge-start.z,delta.z);
+    }
+    cut(start.z-start.x,delta.x-delta.z);
+    cut(-start.z-start.x,delta.x+delta.z);
+    std::sort(cuts.begin(),cuts.begin()+count);
+
+    double length = std::abs(distance), available = length;
+    double height = floor_height(start,floor);
+    for (size_t i=1;i<count;++i) {
+        double t = cuts[i];
+        double next = floor_height({start.x+t*delta.x,start.z+t*delta.z},floor);
+        if (next != height) {
+            double from = cuts[i-1]*length, span = (t-cuts[i-1])*length;
+            if (available <= from) break; // Earlier slopes can leave this one out of reach.
+            double surface = std::hypot(span,next-height);
+            if (available <= from+surface)
+                return std::copysign(from+(available-from)*span/surface,distance);
+            available -= surface-span;
+        }
+        height = next;
+    }
+    return std::copysign(available,distance);
+}
+
 static double entry_fraction(Vec start, Vec end, double width, double depth) {
     double entry = -INFINITY, exit = INFINITY;
     for (auto axis : {std::array<double,3>{start.x, end.x-start.x, width/2},
@@ -53,11 +109,20 @@ static double contact_fraction(Vec end, Vec start, double radius, const Map& map
         if (b < -half && b < a) fraction = std::min(fraction,(-half-a)/(b-a));
         else if (b > half && b > a) fraction = std::min(fraction,(half-a)/(b-a));
     }
+    const Vec low{std::min(start.x,end.x),std::min(start.z,end.z)};
+    const Vec high{std::max(start.x,end.x),std::max(start.z,end.z)};
     for (const auto& object : map.objects) {
         const auto& shape = object.asset->collision;
         if (!shape) continue;
+        // Either rotated half-extent is bounded by the sum of the two
+        // expanded half-extents. Reject only boxes clear of the whole sweep.
+        double bound = (shape->width+shape->depth)/2 + 2*radius;
+        Vec center = object.pose.position;
+        if (center.x+bound < low.x || center.x-bound > high.x ||
+            center.z+bound < low.z || center.z-bound > high.z) continue;
         fraction = std::min(fraction,entry_fraction(local(start,object.pose),local(end,object.pose),
                                                     shape->width+2*radius,shape->depth+2*radius));
+        if (fraction <= 0) return 0;
     }
     return std::max(0.0,fraction);
 }
@@ -79,9 +144,19 @@ StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const Ve
     auto [position,direction] = pose;
     double sign = input.forward ? 1 : input.reverse ? -1 : 0;
     double distance = vehicle.speed * input.throttle * sign;
+    // Idle and delayed starts have no sweep. Avoid scanning the scene.
+    if (distance == 0) return {pose,distance};
     Vec next_direction;
     Vec intended = vehicle_motion(position,direction,distance,input.steering,
                                   vehicle.max_steering_angle,vehicle.wheelbase,next_direction);
+    if (map.raised_floor) {
+        double projected = projected_distance(position,intended,distance,*map.raised_floor);
+        if (projected != distance) {
+            distance = projected;
+            intended = vehicle_motion(position,direction,distance,input.steering,
+                                      vehicle.max_steering_angle,vehicle.wheelbase,next_direction);
+        }
+    }
     double swept_fraction = contact_fraction(intended,position,vehicle.radius,map);
     Vec next{position.x+(intended.x-position.x)*swept_fraction,
              position.z+(intended.z-position.z)*swept_fraction};

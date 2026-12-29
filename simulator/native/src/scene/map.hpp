@@ -22,11 +22,18 @@ struct Lighting {
     std::optional<double> ambient;
 };
 
+// A square platform with the same linear bevel on every edge.
+struct RaisedFloor {
+    Pose2 pose;
+    double half_extent, bevel, height;
+};
+
 struct Map {
     double columns, rows;
     std::vector<ObjectInstance> objects;
     Materials materials;
     std::string floor_material = "floor";
     Lighting light;
+    std::optional<RaisedFloor> raised_floor{};
 };
 }

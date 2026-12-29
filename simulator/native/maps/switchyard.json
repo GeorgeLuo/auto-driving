@@ -1,0 +1,38 @@
+{
+  "scenarioId": "switchyard",
+  "map": {
+    "columns": 9, "rows": 9,
+    "light": {
+      "ambient": 0.72,
+      "directionals": [
+        {"direction":{"x":-0.7,"y":1.3,"z":0.55}, "intensity":0.56, "shadowStrength":0.95, "shadowSoftness":0}
+      ]
+    },
+    "instances": [
+      {"id":"north", "asset":"pit-wall", "x":0, "z":-4.5, "rotationRadians":0},
+      {"id":"east", "asset":"pit-wall", "x":4.5, "z":0, "rotationRadians":-1.5707963267948966},
+      {"id":"south", "asset":"pit-wall", "x":0, "z":4.5, "rotationRadians":3.141592653589793},
+      {"id":"west", "asset":"pit-wall", "x":-4.5, "z":0, "rotationRadians":1.5707963267948966},
+
+      {"id":"gate-west", "asset":"slalom", "x":-0.92, "z":1.46, "rotationRadians":0},
+      {"id":"gate-east", "asset":"slalom", "x":0.92, "z":1.46, "rotationRadians":0},
+      {"id":"split", "asset":"split-barrier", "x":0, "z":-0.86, "rotationRadians":-0.22},
+      {"id":"east-rail", "asset":"split-barrier", "x":2.56, "z":0.18, "rotationRadians":1.23},
+      {"id":"west-rail", "asset":"split-barrier", "x":-2.56, "z":-0.24, "rotationRadians":1.23},
+      {"id":"north-west", "asset":"slalom", "x":-2.62, "z":-2.91, "rotationRadians":0},
+      {"id":"north-east", "asset":"slalom", "x":2.62, "z":-2.91, "rotationRadians":0},
+      {"id":"south-west", "asset":"printed-carton", "x":-2.52, "z":2.72, "rotationRadians":0.46},
+      {"id":"south-east", "asset":"tool-case", "x":2.54, "z":2.76, "rotationRadians":-0.64},
+
+      {"id":"start", "asset":"chevrons", "x":0, "z":1.53, "rotationRadians":0},
+      {"id":"west-turn", "asset":"chevrons", "x":-1.62, "z":-1.42, "rotationRadians":0.23},
+      {"id":"east-turn", "asset":"chevrons", "x":1.52, "z":-1.32, "rotationRadians":-0.23}
+    ]
+  },
+  "spawn": {"x":0, "z":3.08, "headingRadians":-1.5707963267948966},
+  "vehicle": {"speedUnitsPerFrame":0.037, "wheelbase":0.46, "radius":0.259422435421457, "maxSteeringAngleRadians":0.6457718232379019},
+  "fps": 60,
+  "camera": {"height":0.16, "pitchDownRadians":0.048869219055841226, "verticalFovDegrees":69.93683003268463,
+             "near":0.04, "far":14, "barrelDistortion":0.12, "vignette":0.1},
+  "materials": {"floor":[161,165,164], "obstacle":[247,88,34], "wall":[169,191,189], "seed":7, "textureScale":0.65}
+}

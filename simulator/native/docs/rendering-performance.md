@@ -1,5 +1,117 @@
 # Native simulator rendering performance
 
+## Chase Lab and optional fidelity
+
+Compare the simulator with `6b6d1030` using Release builds, GCC 14.2
+on x86-64 Linux, four hardware threads and the same JPEG library. The
+unattended executable links no SDL, desktop, recording or survey code.
+The extra rendering and measurements are opt-in.
+
+### Headless defaults
+
+Six pairs of `automa-native-sim --benchmark`, alternating which version
+ran first, gave the following medians. The default worker count was four.
+The benchmark warms up for 1,000 steps with forward throttle and 0.35
+steering. Most of the timed steps are in sustained contact.
+
+| Workload | Before | With lab changes |
+| --- | ---: | ---: |
+| 100,000 physics steps | 23.63 ms | 20.65 ms |
+| 30 camera frames at 640×480 including JPEG | 1,671.98 ms | 1,704.33 ms |
+| Total JPEG bytes | 831,960 | 831,960 |
+
+The median camera total was about 2% higher. The ranges overlapped
+(1,627–1,727 ms and 1,594–1,966 ms). Scheduling and CPU load affect
+wall times. Treat these as local observations.
+
+### Moving vehicle
+
+To measure motion separately, start the default map at spawn. Alternate
+50 full forward and 50 full reverse steps at zero steering. Time
+`World::step()` and the input assignments for 500,000 steps after 1,000
+warmup steps. These shuttles have no contacts. The table gives median
+process CPU time per tick over nine runs in alternating order. The last
+row uses `lab::Drive::advance(1./60, keys)` with the same inputs for
+100,000 timed ticks, including recording, history and a scan every sixth
+tick, without rendering.
+
+| Configuration | ns / step |
+| --- | ---: |
+| Before | 167 |
+| Default | 122 |
+| Empty fidelity object | 124 |
+| 200 ms startup lag | 97 |
+| Raised floor | 167 |
+| Wood, pad and 200 ms lag | 143 |
+| Desktop drive logic at defaults | 8,248 |
+
+Distant boxes can now be rejected before transforming the sweep into
+object space. A delayed reversal skips the sweep during its first 12
+ticks. It also travels less far. With optional fidelity off, 800,000
+steps on the four existing scenes matched the original pose, intended and signed
+distances, yaw, travel fraction and contact flag byte for byte. This
+included long steps, mixed throttle and steering and 115,618
+contact-limited transitions.
+
+### Camera cost
+
+Build `native-sim-bench` for both revisions. Run the following from the
+repository root with each build, first before, then twice with the changes,
+then once more before. Each tour samples 35 evenly spaced poses from all
+140 and measures RGB rendering, lens resampling and JPEG. Both RGB and
+JPEG hashes matched between revisions on all five tours.
+
+```sh
+export AUTOMA_NATIVE_RENDER_WORKERS=4
+simulator/native/build/native-sim-bench --full-only --hash --frames 35 --warmup 8 --width 640 --height 480
+```
+
+Each cell gives median / p90 milliseconds per frame.
+
+| Tour | Before 1 | After 1 | After 2 | Before 2 |
+| --- | ---: | ---: | ---: | ---: |
+| chaser-depth-obstacles | 67.69 / 77.48 | 52.26 / 55.60 | 52.64 / 63.89 | 56.93 / 69.28 |
+| showcase-boxes | 56.47 / 60.73 | 63.79 / 73.27 | 56.21 / 61.50 | 60.33 / 69.59 |
+| showcase | 72.99 / 86.64 | 77.43 / 92.60 | 81.45 / 99.43 | 78.23 / 90.72 |
+| stress | 84.76 / 103.78 | 84.37 / 96.80 | 81.58 / 98.56 | 83.66 / 94.19 |
+| room-run6 | 95.78 / 115.16 | 94.00 / 114.74 | 100.49 / 121.72 | 91.54 / 111.16 |
+
+As a separate check, `--frames 140 --warmup 12` visited every tour pose.
+All five RGB and JPEG hashes again matched the original build. Default
+scene median / p90 was 51.08 / 52.22 ms before and 51.97 / 55.30 ms after.
+The four original regression hashes are also listed under
+[lens overscan](#lens-overscan).
+
+For the following runs with 35 frames and eight warmups, append
+`--map FILE` using a copy of
+`chaser-depth-obstacles.json` with the indicated [fidelity](fidelity.md)
+settings. Run in table order and then reverse order. Lag and the pad can
+change the sampled poses. Only the texture-only comparison holds poses
+fixed. The default and empty-object hashes also matched.
+
+| Selection | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Empty fidelity object | 52.11 / 57.33 | 57.60 / 62.90 |
+| Wood | 60.71 / 68.55 | 65.13 / 83.30 |
+| 200 ms startup lag | 54.81 / 64.91 | 55.78 / 59.74 |
+| Raised floor | 72.77 / 75.55 | 82.39 / 97.53 |
+| Wood, pad and 200 ms lag | 78.31 / 86.80 | 82.40 / 92.59 |
+
+### Desktop refresh
+
+In a 1280×800 Linux window on a virtual display with software graphics
+and three renderer workers, drive a continuous full-left circle from
+Switchyard spawn in follow view. After about half a second, sample a
+moving strip of the presented camera image for six seconds. Counting
+distinct changes gave approximately 37, 27 and 8 updates/s at 240×180,
+320×240 and 640×480 respectively. At 320×240 with wood, pad and 200 ms
+lag the result was about 28 updates/s. The runs each accumulated
+400–401 physics steps in about 6.7 seconds including control setup.
+These approximate display rates apply to one course. Measure camera-stream
+delivery and driver decision latency separately. The render thread
+keeps only the newest pending pose. Reduce **Render size** for a faster
+preview at the same simulation speed.
+
 ## Lens overscan
 
 The lens now samples scene content across the full distorted frame. Each

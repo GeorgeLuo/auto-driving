@@ -91,3 +91,37 @@ add_test(NAME native_sim_dataset COMMAND native_sim_dataset_tests
 add_executable(native-fit-motion EXCLUDE_FROM_ALL tools/fit/motion.cpp)
 target_link_libraries(native-fit-motion PRIVATE sim_protocol)
 target_compile_definitions(native-fit-motion PRIVATE SIM_ASSETS="${asset_directory}")
+
+# Offline lab tools and desktop share the simulator and run format. The
+# unattended targets have no dependency on the desktop or its event loop.
+add_library(sim_lab src/lab/survey.cpp src/lab/tape.cpp src/lab/drive.cpp src/lab/views.cpp)
+target_link_libraries(sim_lab PUBLIC sim_protocol PRIVATE Threads::Threads)
+target_compile_options(sim_lab PRIVATE -Wall -Wextra -Wpedantic)
+
+function(lab_test name)
+  add_executable(native_sim_${name} tests/${name}.cpp)
+  target_link_libraries(native_sim_${name} PRIVATE sim_lab)
+  target_compile_options(native_sim_${name} PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME native_sim_${name} COMMAND native_sim_${name} ${default_map} ${asset_directory})
+endfunction()
+lab_test(survey)
+lab_test(fidelity)
+lab_test(tape)
+lab_test(drive)
+
+add_executable(native-sim-replay tools/replay.cpp)
+target_link_libraries(native-sim-replay PRIVATE sim_lab)
+target_compile_definitions(native-sim-replay PRIVATE SIM_ASSETS="${asset_directory}")
+target_compile_options(native-sim-replay PRIVATE -Wall -Wextra -Wpedantic)
+
+option(NATIVE_SIM_LAB "Build the interactive Chase Lab desktop app" OFF)
+if(NATIVE_SIM_LAB)
+  find_package(SDL2 2.0.18 CONFIG REQUIRED)
+  add_executable(chase-lab MACOSX_BUNDLE src/lab/desktop/main.cpp src/server/server.cpp
+    src/lab/desktop/application.cpp src/lab/desktop/canvas.cpp src/lab/desktop/display.cpp)
+  target_compile_options(chase-lab PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_libraries(chase-lab PRIVATE sim_lab SDL2::SDL2 ixwebsocket Threads::Threads)
+  include(cmake/desktop.cmake)
+  add_test(NAME native_sim_desktop COMMAND chase-lab --smoke-test)
+  set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 45 ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+endif()

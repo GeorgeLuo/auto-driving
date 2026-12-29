@@ -15,9 +15,10 @@ struct CameraFrame {
     View view;
     ImageSize size;
     std::vector<unsigned char> rgb;
+    uint64_t available_us = 0;
 
-    bool matches(const World& world, View angle) const {
-        return world.configuration.map == map && view == angle;
+    bool matches(const World& world, View angle, int width, int height) const {
+        return world.configuration.map == map && view == angle && size.width == width && size.height == height;
     }
 };
 
@@ -27,7 +28,7 @@ class Views {
 public:
     explicit Views(std::unique_ptr<Renderer> renderer);
     ~Views();
-    void request(const World& world, View view, int width);
+    void request(const World& world, View view, int width, int height = 0, uint64_t available_us = 0);
     std::optional<CameraFrame> take();
 private:
     struct Job {

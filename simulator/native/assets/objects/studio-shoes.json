@@ -1,0 +1,31 @@
+{
+  "visuals": [
+    {"type":"box", "x":-0.097, "y":0.003, "z":0.0, "width":0.114, "height":0.033, "depth":0.291, "rotationRadians":-0.21, "material":"baseboard", "edgeRadius":0.016},
+    {"type":"box", "x":-0.097, "y":0.022, "z":0.0, "width":0.115, "height":0.006, "depth":0.292, "rotationRadians":-0.21, "material":"ink"},
+    {"type":"box", "x":-0.082616, "y":0.033, "z":-0.067484, "width":0.109, "height":0.134, "depth":0.148, "rotationRadians":-0.21, "material":"blue-canvas", "edgeRadius":0.021},
+    {"type":"ellipsoid", "x":-0.082825, "y":0.161, "z":-0.066506, "width":0.091, "height":0.012, "depth":0.113, "rotationRadians":-0.21, "material":"ink"},
+    {"type":"box", "x":-0.106589, "y":0.034, "z":0.044989, "width":0.108, "height":0.072, "depth":0.165, "rotationRadians":-0.21, "material":"blue-canvas", "edgeRadius":0.025},
+    {"type":"ellipsoid", "x":-0.119305, "y":0.01, "z":0.104649, "width":0.112, "height":0.077, "depth":0.095, "rotationRadians":-0.21, "material":"enamel"},
+    {"type":"box", "x":-0.108048, "y":0.111, "z":0.051836, "width":0.06, "height":0.013, "depth":0.102, "rotationRadians":-0.21, "material":"chair-black", "pitchRadians":0.58},
+    {"type":"box", "x":-0.098042, "y":0.15575, "z":0.00489, "width":0.076, "height":0.009, "depth":0.01, "rotationRadians":-0.21, "material":"linen", "pitchRadians":0.58},
+    {"type":"box", "x":-0.102628, "y":0.14145, "z":0.026407, "width":0.076, "height":0.009, "depth":0.01, "rotationRadians":-0.21, "material":"linen", "pitchRadians":0.58},
+    {"type":"box", "x":-0.107215, "y":0.12715, "z":0.047924, "width":0.076, "height":0.009, "depth":0.01, "rotationRadians":-0.21, "material":"linen", "pitchRadians":0.58},
+    {"type":"box", "x":-0.111801, "y":0.11285, "z":0.06944, "width":0.076, "height":0.009, "depth":0.01, "rotationRadians":-0.21, "material":"linen", "pitchRadians":0.58},
+    {"type":"box", "x":-0.135366, "y":0.069, "z":-0.08384, "width":0.003, "height":0.02, "depth":0.067, "rotationRadians":-0.21, "material":"paper"},
+    {"type":"box", "x":-0.027782, "y":0.069, "z":-0.060909, "width":0.003, "height":0.02, "depth":0.067, "rotationRadians":-0.21, "material":"paper"},
+    {"type":"box", "x":0.097, "y":0.003, "z":0.0, "width":0.114, "height":0.033, "depth":0.291, "rotationRadians":0.21, "material":"baseboard", "edgeRadius":0.016},
+    {"type":"box", "x":0.097, "y":0.022, "z":0.0, "width":0.115, "height":0.006, "depth":0.292, "rotationRadians":0.21, "material":"ink"},
+    {"type":"box", "x":0.082616, "y":0.033, "z":-0.067484, "width":0.109, "height":0.134, "depth":0.148, "rotationRadians":0.21, "material":"blue-canvas", "edgeRadius":0.021},
+    {"type":"ellipsoid", "x":0.082825, "y":0.161, "z":-0.066506, "width":0.091, "height":0.012, "depth":0.113, "rotationRadians":0.21, "material":"ink"},
+    {"type":"box", "x":0.106589, "y":0.034, "z":0.044989, "width":0.108, "height":0.072, "depth":0.165, "rotationRadians":0.21, "material":"blue-canvas", "edgeRadius":0.025},
+    {"type":"ellipsoid", "x":0.119305, "y":0.01, "z":0.104649, "width":0.112, "height":0.077, "depth":0.095, "rotationRadians":0.21, "material":"enamel"},
+    {"type":"box", "x":0.108048, "y":0.111, "z":0.051836, "width":0.06, "height":0.013, "depth":0.102, "rotationRadians":0.21, "material":"chair-black", "pitchRadians":0.58},
+    {"type":"box", "x":0.098042, "y":0.15575, "z":0.00489, "width":0.076, "height":0.009, "depth":0.01, "rotationRadians":0.21, "material":"linen", "pitchRadians":0.58},
+    {"type":"box", "x":0.102628, "y":0.14145, "z":0.026407, "width":0.076, "height":0.009, "depth":0.01, "rotationRadians":0.21, "material":"linen", "pitchRadians":0.58},
+    {"type":"box", "x":0.107215, "y":0.12715, "z":0.047924, "width":0.076, "height":0.009, "depth":0.01, "rotationRadians":0.21, "material":"linen", "pitchRadians":0.58},
+    {"type":"box", "x":0.111801, "y":0.11285, "z":0.06944, "width":0.076, "height":0.009, "depth":0.01, "rotationRadians":0.21, "material":"linen", "pitchRadians":0.58},
+    {"type":"box", "x":0.027782, "y":0.069, "z":-0.060909, "width":0.003, "height":0.02, "depth":0.067, "rotationRadians":0.21, "material":"paper"},
+    {"type":"box", "x":0.135366, "y":0.069, "z":-0.08384, "width":0.003, "height":0.02, "depth":0.067, "rotationRadians":0.21, "material":"paper"}
+  ],
+  "collision": {"type":"box", "width":0.33, "depth":0.31}
+}

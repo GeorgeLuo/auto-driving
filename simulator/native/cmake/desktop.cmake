@@ -28,6 +28,7 @@ set(notices
 set(notice_file "${CMAKE_CURRENT_BINARY_DIR}/ThirdParty.txt")
 file(WRITE "${notice_file}" "Chase Lab uses SDL 2 (zlib license) and libjpeg-turbo.\n"
   "This software is based in part on the work of the Independent JPEG Group.\n")
+file(APPEND "${notice_file}" "\n${ix_transport_notice}\n")
 foreach(file IN LISTS notices)
   file(READ "${file}" license)
   file(APPEND "${notice_file}" "\n${license}\n")

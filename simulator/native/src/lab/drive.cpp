@@ -31,7 +31,9 @@ void Metrics::observe(const World& world) {
     // Never interpolate missing server observations or infer actuation from
     // the requested input. Compare it with the motion that actually occurred.
     const auto& input = world.input;
-    double max_step = world.configuration.vehicle.speed;
+    const auto& f = world.configuration.fidelity;
+    double max_step = f.drive_model == "rc" ? f.rc.full_speed/world.configuration.fps
+                                             : world.configuration.vehicle.speed;
     double command = input.throttle * (int(input.forward) - int(input.reverse));
     double speed = max_step ? world.last_step.signed_distance/max_step : 0;
     history.push_back({world.simulation_time,command,speed,world.last_step.contact_limited});
@@ -56,14 +58,14 @@ Drive::Drive(World initial, Mode mode, std::shared_ptr<const Tape> source)
 void Drive::compare(const Json& fidelity) {
     if (mode_ != Mode::replay || world_.frame != 0)
         throw std::logic_error("Compare from replay spawn only");
-    auto config = source_->configuration();
-    config["fidelity"].update(fidelity);
+    auto config = source_->comparison_configuration(fidelity);
     comparison_.emplace(Comparison{World(config,world_.assets),{},{}});
     comparison_->metrics.observe(comparison_->world);
 }
 
-void Drive::step(Keys keys) {
-    if (mode_ == Mode::watch || finished_) return;
+bool Drive::step(Keys keys) {
+    if (mode_ == Mode::watch || finished_) return false;
+    if (mode_ != Mode::replay && before_step && !before_step(world_)) return false;
     if (mode_ == Mode::replay) world_.input = source_->input_at(world_.frame);
     else world_.input = manual(keys, world_.input.steering, world_.next_step_interval());
     world_.step();
@@ -81,6 +83,7 @@ void Drive::step(Keys keys) {
                 world_.frame >= Tape::max_steps;
     if (finished_) world_.playing = false;
     if (comparison_) comparison_->world.playing = world_.playing;
+    return true;
 }
 
 void Drive::advance(double elapsed, Keys keys) {
@@ -88,7 +91,10 @@ void Drive::advance(double elapsed, Keys keys) {
     const double dt = world_.next_step_interval();
     accumulated_ = std::min(8 * dt, accumulated_ + elapsed);
     while (accumulated_ >= dt && !paused()) {
-        step(keys);
+        if (!step(keys)) {
+            accumulated_ = dt;
+            break;
+        }
         accumulated_ -= dt;
     }
 }

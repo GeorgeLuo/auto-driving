@@ -1,4 +1,6 @@
 #include "lab/tape.hpp"
+#include "lab/files.hpp"
+#include "server/protocol.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -29,24 +31,7 @@ Json read_tape(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file.read(bytes.data(), bytes.size()) || file.peek() != std::char_traits<char>::eof() || file.bad())
         throw std::runtime_error("Cannot read complete tape");
-    if (bytes.find('\0') != std::string::npos) throw std::invalid_argument("NUL in tape");
-
-    // Bound allocation even for densely packed invalid input. JSON's usual
-    // last-key-wins behavior would make a drive ambiguous across readers.
-    std::size_t events = 0;
-    std::vector<std::size_t> fields;
-    return Json::parse(bytes, [&](int depth, Json::parse_event_t event, Json& value) {
-        using Event = Json::parse_event_t;
-        if (depth > 32 || ++events > 6 * Tape::max_steps + 100000)
-            throw std::invalid_argument("Tape exceeds JSON complexity limit");
-        if (event == Event::object_start) fields.push_back(0);
-        if (event == Event::key) ++fields.back();
-        if (event == Event::object_end) {
-            if (fields.back() != value.size()) throw std::invalid_argument("Duplicate tape key");
-            fields.pop_back();
-        }
-        return true;
-    });
+    return recording_json(bytes,32,6*Tape::max_steps+100000);
 }
 
 void write_tape(const std::filesystem::path& path, const std::string& bytes) {
@@ -124,6 +109,14 @@ Tape::Tape(Json configuration) : configuration_(std::move(configuration)) {
     for (unsigned char byte : bytes) mix(trace_, byte);
 }
 
+Json Tape::comparison_configuration(const Json& fidelity_overrides) const {
+    // Check the overrides before merge_patch can silently erase a null.
+    read_fidelity(fidelity_overrides);
+    auto changed = configuration_;
+    changed["fidelity"].merge_patch(fidelity_overrides);
+    return changed;
+}
+
 Input Tape::input_at(std::size_t step) const {
     if (step >= size()) throw std::out_of_range("Step outside tape");
     return std::upper_bound(runs_.begin(), runs_.end(), step,
@@ -156,14 +149,18 @@ void Tape::append(const World& world) {
                      pose_.direction.x, pose_.direction.z, state.lift, state.pitch_up,
                      state.lag_remaining_ms, state.applied_speed})
         mix_number(trace_, v);
+    if (world.configuration.fidelity.drive_model == "rc") {
+        auto applied = world.applied_input();
+        mix(trace_,direction(applied)+1);
+        for (double v : {state.motor_speed,applied.steering,applied.throttle}) mix_number(trace_,v);
+    }
 }
 
 Json Tape::evaluator() const {
     return {{"classification","non-sensor"}, {"contactLimitedSteps",contacts_},
             {"peakLift",peak_lift_}, {"peakAbsPitchRadians",peak_pitch_},
             {"pathLength",length_}, {"simulationTimeSeconds",seconds_}, {"trace32",trace_},
-            {"finalPose",{{"x",pose_.position.x},{"z",pose_.position.z},
-                          {"directionX",pose_.direction.x},{"directionZ",pose_.direction.z}}}};
+            {"finalPose",vehicle_pose_json(pose_)}};
 }
 
 void Tape::save(const std::filesystem::path& path) const {
@@ -238,8 +235,12 @@ struct Trial {
 
     Json summary() const {
         const auto& f = world.configuration.fidelity;
-        return {{"fidelity",{{"floorTexture",f.floor_texture},{"raisedFloor",f.raised_floor},
-                             {"startupLagMs",f.startup_lag_ms}}},
+        Json settings = {{"floorTexture",f.floor_texture},{"raisedFloor",f.raised_floor},{"startupLagMs",f.startup_lag_ms}};
+        if (f.drive_model == "rc") {
+            settings["driveModel"] = "rc";
+            settings["rc"] = world.configuration.document.at("fidelity").value("rc",Json::object());
+        }
+        return {{"fidelity",settings},
                 {"displacement",distance(spawn, world.pose.position)}, {"evaluator",measured.evaluator()}};
     }
 };
@@ -258,15 +259,11 @@ double Separation::rms() const {
 
 Json replay(const Tape& tape, std::shared_ptr<const AssetCatalog> assets, const Json& fidelity_overrides) {
     if (!assets) throw std::invalid_argument("Replay requires an asset catalog");
-    require_keys(fidelity_overrides, {"floorTexture","raisedFloor","startupLagMs"});
     const auto& config = tape.configuration();
     Trial baseline(config, assets);
     std::optional<Trial> trial;
-    if (!fidelity_overrides.empty()) {
-        Json changed = config;
-        changed["fidelity"].update(fidelity_overrides);
-        trial.emplace(changed, assets);
-    }
+    if (fidelity_overrides != Json::object())
+        trial.emplace(tape.comparison_configuration(fidelity_overrides), assets);
 
     Separation gap;
     for (std::size_t i = 0; i < tape.size(); ++i) {

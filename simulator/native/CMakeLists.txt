@@ -13,6 +13,7 @@ FetchContent_Declare(json
   URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.11.3
   URL_HASH SHA256=0d8ef5af7f9794e3263480193c491549b2ba6cc74bb018906202ada498a79406)
 FetchContent_MakeAvailable(ixwebsocket json)
+include(cmake/websocket.cmake)
 find_package(JPEG REQUIRED)
 find_package(Threads REQUIRED)
 add_library(sim_core src/core/json.cpp)
@@ -32,16 +33,19 @@ file(GLOB renderer_sources CONFIGURE_DEPENDS "src/render/*/*.cpp")
 add_library(sim_render ${renderer_sources})
 target_link_libraries(sim_render PUBLIC sim_scene sim_core PRIVATE Threads::Threads)
 
-add_library(sim_sensor src/sensor/camera.cpp src/sensor/jpeg.cpp)
+add_library(sim_sensor src/sensor/camera.cpp src/sensor/jpeg.cpp src/sensor/profile.cpp)
 target_link_libraries(sim_sensor PUBLIC sim_core PRIVATE JPEG::JPEG)
 
-add_library(sim_protocol src/server/world.cpp src/server/protocol.cpp src/server/renderers.cpp)
+add_library(sim_protocol src/server/world.cpp src/server/observer.cpp src/server/protocol.cpp src/server/renderers.cpp)
 target_link_libraries(sim_protocol PUBLIC sim_physics sim_render sim_sensor sim_scene)
 
 set(default_map "${CMAKE_CURRENT_SOURCE_DIR}/maps/chaser-depth-obstacles.json")
 set(asset_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets")
-add_executable(automa-native-sim src/server/main.cpp src/server/server.cpp)
-target_link_libraries(automa-native-sim PRIVATE sim_protocol ixwebsocket Threads::Threads)
+add_library(sim_server src/server/server.cpp)
+target_link_libraries(sim_server PUBLIC sim_protocol ixwebsocket Threads::Threads)
+target_compile_options(sim_server PRIVATE -Wall -Wextra -Wpedantic)
+add_executable(automa-native-sim src/server/main.cpp)
+target_link_libraries(automa-native-sim PRIVATE sim_server)
 target_compile_definitions(automa-native-sim PRIVATE
   DEFAULT_CONFIG="${default_map}" DEFAULT_ASSETS="${asset_directory}")
 
@@ -80,6 +84,15 @@ add_test(NAME native_sim_scene COMMAND native_sim_scene ${default_map} ${asset_d
   ${CMAKE_CURRENT_SOURCE_DIR}/maps/room-run6.json)
 add_test(NAME native_sim_include_graph COMMAND ${CMAKE_COMMAND}
   -Dsource_dir=${CMAKE_CURRENT_SOURCE_DIR}/src -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/include-graph.cmake)
+# Exercise the existing Automa wire reader when Python is available. The
+# native application and offline tools require no Python environment.
+find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME native_sim_stream COMMAND Python3::Interpreter -I -S -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/stream.py" "$<TARGET_FILE:automa-native-sim>")
+  set_tests_properties(native_sim_stream PROPERTIES TIMEOUT 40)
+endif()
+
 add_executable(native_sim_dataset_tests tests/dataset.cpp tools/dataset/runner.cpp)
 target_include_directories(native_sim_dataset_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(native_sim_dataset_tests PRIVATE sim_protocol)
@@ -94,8 +107,9 @@ target_compile_definitions(native-fit-motion PRIVATE SIM_ASSETS="${asset_directo
 
 # Offline lab tools and desktop share the simulator and run format. The
 # unattended targets have no dependency on the desktop or its event loop.
-add_library(sim_lab src/lab/survey.cpp src/lab/tape.cpp src/lab/drive.cpp src/lab/views.cpp)
-target_link_libraries(sim_lab PUBLIC sim_protocol PRIVATE Threads::Threads)
+add_library(sim_lab src/lab/files.cpp src/lab/survey.cpp src/lab/tape.cpp src/lab/drive.cpp src/lab/views.cpp
+  src/lab/images.cpp src/lab/trial.cpp src/lab/recording.cpp src/lab/slice.cpp src/lab/ghost.cpp)
+target_link_libraries(sim_lab PUBLIC sim_protocol PRIVATE Threads::Threads JPEG::JPEG)
 target_compile_options(sim_lab PRIVATE -Wall -Wextra -Wpedantic)
 
 function(lab_test name)
@@ -108,23 +122,34 @@ lab_test(survey)
 lab_test(fidelity)
 lab_test(tape)
 lab_test(drive)
+lab_test(observer)
+lab_test(profile)
+lab_test(recording)
+lab_test(rc)
+lab_test(studio)
+lab_test(trial)
+lab_test(ghost)
+lab_test(slice)
 
-add_executable(native-sim-replay tools/replay.cpp)
-target_link_libraries(native-sim-replay PRIVATE sim_lab)
-target_compile_definitions(native-sim-replay PRIVATE SIM_ASSETS="${asset_directory}")
-target_compile_options(native-sim-replay PRIVATE -Wall -Wextra -Wpedantic)
+function(lab_tool name)
+  add_executable(native-sim-${name} tools/${name}.cpp)
+  target_link_libraries(native-sim-${name} PRIVATE sim_lab)
+  target_compile_definitions(native-sim-${name} PRIVATE SIM_ASSETS="${asset_directory}")
+  target_compile_options(native-sim-${name} PRIVATE -Wall -Wextra -Wpedantic)
+endfunction()
+lab_tool(replay)
+lab_tool(trial)
+lab_tool(ghost)
 
 option(NATIVE_SIM_LAB "Build the interactive Chase Lab desktop app" OFF)
 if(NATIVE_SIM_LAB)
   find_package(SDL2 2.0.18 CONFIG REQUIRED)
-  add_executable(chase-lab MACOSX_BUNDLE src/lab/desktop/main.cpp src/server/server.cpp
-    src/lab/desktop/application.cpp src/lab/desktop/canvas.cpp src/lab/desktop/display.cpp)
+  add_executable(chase-lab MACOSX_BUNDLE src/lab/desktop/main.cpp src/lab/desktop/remote.cpp
+    src/lab/desktop/application.cpp src/lab/desktop/canvas.cpp src/lab/desktop/display.cpp
+    src/lab/desktop/inspect.cpp)
   target_compile_options(chase-lab PRIVATE -Wall -Wextra -Wpedantic)
-  target_link_libraries(chase-lab PRIVATE sim_lab SDL2::SDL2 ixwebsocket Threads::Threads)
+  target_link_libraries(chase-lab PRIVATE sim_lab sim_server SDL2::SDL2)
   include(cmake/desktop.cmake)
   add_test(NAME native_sim_desktop COMMAND chase-lab --smoke-test)
   set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 45)
-  if(NOT APPLE)
-    set_tests_properties(native_sim_desktop PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
-  endif()
 endif()

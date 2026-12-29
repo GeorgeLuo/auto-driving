@@ -1,6 +1,8 @@
 #include "lab/views.hpp"
+#include "server/protocol.hpp"
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 
 namespace sim::lab {
@@ -87,7 +89,10 @@ CameraPose spectator(const Map& map, VehiclePose pose, View view, double scale, 
 }
 
 Views::Views(std::unique_ptr<Renderer> renderer)
-    : renderer_(std::move(renderer)), thread_(&Views::run,this) {}
+    : renderer_(std::move(renderer)) {
+    if (!renderer_) throw std::invalid_argument("Views require a renderer");
+    thread_ = std::thread(&Views::run,this);
+}
 
 Views::~Views() {
     {
@@ -98,12 +103,13 @@ Views::~Views() {
     thread_.join();
 }
 
-void Views::request(const World& world, View view, int width) {
+void Views::request(const World& world, View view, int width, int height, uint64_t available_us) {
     const auto& config = world.configuration;
     auto state = world.fidelity_state();
-    Job job{{config.map,world.frame,view,{width,width*3/4},{}},world.camera_pose(),world.pose,
-            config.vehicle.radius,world.input.steering*config.vehicle.max_steering_angle,
-            state.lift,state.pitch_up,world.input.reverse,config.camera_sampler};
+    auto applied = world.applied_input();
+    Job job{{config.map,world.frame,view,{width,height ? height : width*3/4},{},available_us},world.camera_pose(),world.pose,
+            config.vehicle.radius,applied.steering*config.vehicle.max_steering_angle,
+            state.lift,state.pitch_up,applied.reverse,config.camera_sampler};
     {
         std::lock_guard<std::mutex> guard(mutex_);
         pending_ = std::move(job);
@@ -158,7 +164,7 @@ CameraFrame Views::render(Job job) const {
     }
     const auto& sampler = frame.view == View::front || frame.view == View::rear
                         ? *job.sampler : observer_;
-    frame.rgb = sampler.apply(renderer_->render(scene,job.camera,frame.size));
+    frame.rgb = render_rgb(*renderer_,scene,job.camera,frame.size,sampler);
     return std::move(frame);
 }
 }

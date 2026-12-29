@@ -8,8 +8,19 @@ without Chrome, Node, or a Metrics UI checkout. Select it with
 
 [Chase Lab](docs/lab.md) is an optional desktop app built on this simulator.
 Drive with WASD, try a 45-second survey sprint or replay the same inputs
-with different [motor lag and floor settings](docs/fidelity.md). Watch a
-loopback host with a read-only HUD. The default server build runs without SDL.
+with different [motor lag and floor settings](docs/fidelity.md).
+Press Tab in Options for the drivetrain, lighting, video and recording
+controls. The default server build runs without SDL.
+
+| Experiment | Starting point |
+| --- | --- |
+| Compare acceleration, coasting, braking and steering response | [RC dynamics](docs/rc.md) and [repeatable drives](docs/replay.md) |
+| Measure point lights, occlusion and materials in a furnished room | [Studio](docs/studio.md) |
+| Vary front resolution and estimated Pi 4 capture latency | [Camera profiles](docs/camera.md) |
+| Run a separate host, render locally or control the car from a program | [Remote view and Automa](docs/remote.md) |
+| Record player examples or compare two policies at a moving decision | [Episodes and forks](docs/trial.md) |
+| Play a bounded interval of a recorded drive or Automa run | [Decision inspector](docs/inspect.md) |
+| Replay timestamped PiRacer commands and compare held-out observations | [Ghost replay](docs/ghost.md) |
 
 On macOS, use the **Chase-Lab-macOS** artifact for your architecture from
 the native simulator workflow. Extract the download and `Chase-Lab.zip`, then
@@ -181,7 +192,9 @@ survey and input replay live above those layers in `src/lab/`.
 
 - **Materials.** Give each [material](assets/materials.json) a unique name,
   RGB `baseColor` and `texture`. Choose `none`, `grain`, `carpet`, `cardboard`,
-  `leather`, `wood`, `fabric` or `patterned_rug`. Procedural textures accept
+  `leather`, `wood`, `fabric` or `patterned_rug`. See [Studio](docs/studio.md)
+  for the additional surface textures, lights and optical properties.
+  Procedural textures accept
   a 32-bit unsigned `seed` and `scale` (0.01–100). For an image, use
   `{"kind":"image","file":"textures/label.png"}` relative to `assets/`.
 - **Objects.** Create `assets/objects/NAME.json` with a `visuals` array of
@@ -264,9 +277,14 @@ materials appear in `evaluator_metadata.fidelity`. Each `evaluator.fidelity`
 gives lift, pitch, remaining delay and actual speed for that frame. Add
 `lift` to nominal camera height and subtract `pitch_up_radians` from nominal
 pitch down. The sensor control is the sampled **command**, including during
-a delay. Any enabled pad or positive lag sets `summary.variable_speed_model`
-and excludes the episode from constant-speed turn identification. Changing
-appearance alone leaves the validity criteria unchanged.
+a delay. After each step the evaluator also reports `actuator`. In the
+[RC model](docs/rc.md), it contains the simulated servo position and
+mean signed motor duty expressed as direction and throttle magnitude.
+The evaluator also includes `motor_speed_units_per_second` and records
+the RC overrides in its configuration metadata. RC drive, a raised pad
+or positive lag sets `summary.variable_speed_model` and excludes the
+episode from constant-speed turn identification. Changing appearance
+alone leaves the validity criteria unchanged.
 
 ### Renderer benchmark
 

@@ -73,6 +73,46 @@ std::array<double,3> texture_color(const Material& material, const std::array<in
         double phase = random_cell(0,0,texture.seed);
         double variation = 1;
         switch (texture.kind) {
+        case TextureKind::oak: {
+            // Rift-sawn planks. Offset the end joints, tone and grain drift
+            // independently on each board so the seams stay fixed in the room.
+            double row = u*5.6;
+            double cut = v*.61+random_cell(row,0,texture.seed);
+            auto seed = texture.seed+cell_noise(row,cut,texture.seed+1);
+            double bend = mottling(u*10,v*2.8,seed);
+            double grain = mottling(u*190+9*bend,v*5,seed+1);
+            double ring = wave(52*u+3*bend+.25*grain);
+            double joint = std::min(wave(row),9*wave(cut));
+            variation = .66+.23*random_cell(row,cut,texture.seed+2)+.16*grain+.12*bend+.11*ring;
+            variation *= .42+.58*smooth(std::min(1.,joint*24));
+            variation += .072*(random_cell(380*u+bend,75*v,seed+3)-.5);
+            break;
+        }
+        case TextureKind::plaster:
+            variation = .89+.12*mottling(u*2,v*2,texture.seed)+.10*random_cell(u*210,v*210,texture.seed+1);
+            break;
+        case TextureKind::brick: {
+            double course = v*12.5;
+            double brick = u*4.25+.5*std::floor(course);
+            double joint = std::min(wave(course),3*wave(brick));
+            double grit = random_cell(u*125,v*125,texture.seed+2);
+            double face = smooth(std::clamp((joint+.08*grit-.09)*9,0.,1.));
+            for (double& channel : color) channel = mix(170.,channel,face);
+            variation = .62+.26*random_cell(brick,course,texture.seed)+.17*grit+
+                        .25*mottling(u*24,v*24,texture.seed+1);
+            break;
+        }
+        case TextureKind::kilim: {
+            double x = std::abs(surface.uv.u-.5), y = std::abs(surface.uv.v-.5);
+            double edge = .5-std::max(x,y);
+            double cross = std::floor(wave(u*2.2)*6)+std::floor(wave(v*1.7)*6);
+            double band = edge < .018 ? 1 : edge < .035 ? 0 : edge < .08 ? (cross >= 7 ? 0 : 1) :
+                          edge < .09 ? 1 : cross == 5 || cross >= 9 ? .95 : cross == 4 ? .48 : 0;
+            constexpr std::array<double,3> yarn{239,202,147};
+            for (int i=0;i<3;++i) color[i] = mix(color[i],yarn[i],band);
+            variation = .77+.31*random_cell(u*235,v*235,texture.seed)+.13*wave(v*175);
+            break;
+        }
         case TextureKind::carpet:
             variation = .67+.40*mottling(u*3.5,v*3.5,texture.seed)+.25*random_cell(u*145,v*145,texture.seed+1);
             break;

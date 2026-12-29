@@ -19,6 +19,7 @@ run=runs/drive.json
 "$replay" "$run" --startup-lag-ms 100
 "$replay" "$run" --raised-floor true
 "$replay" "$run" --floor-texture wood
+"$replay" "$run" --drive-model rc
 ```
 
 The first invocation verifies the drive. Each subsequent invocation also
@@ -30,6 +31,7 @@ Omitted options retain the recorded settings.
 | --- | --- | --- |
 | `--startup-lag-ms` | 0 through 5000 simulated milliseconds, including fractional values | 0 |
 | `--raised-floor` | `true` or `false` | `false` |
+| `--drive-model` | `ideal` or [`rc`](rc.md) | `ideal` |
 | `--floor-texture` | `map`, `plain`, `wood` or `carpet` | `map` |
 
 The command writes a JSON report to stdout. Exit **0** means the baseline
@@ -151,6 +153,7 @@ Version 1 is compact JSON with five fields.
 - `evaluator` holds the recorded non-sensor results, including `trace32`.
   This 32-bit FNV-1a checksum covers the compact configuration, commands
   and per-step outcomes including pose, contact and fidelity state.
+  RC also includes the final motor speed, effective duty and servo position.
   It can catch changes hidden by matching endpoints. Collisions are
   possible and it provides no authentication.
 

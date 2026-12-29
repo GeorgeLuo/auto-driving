@@ -21,6 +21,8 @@ private:
 
     const CameraEffects effects_;
     mutable std::mutex mutex_;
-    mutable std::shared_ptr<const SamplingMap> samples_;
+    // Keep the last two sizes for mixed streams. A single-size run
+    // allocates just one grid, as before.
+    mutable std::shared_ptr<const SamplingMap> samples_, previous_;
 };
 }

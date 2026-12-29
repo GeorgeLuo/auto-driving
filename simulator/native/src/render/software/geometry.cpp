@@ -40,6 +40,13 @@ bool box_hit(const VisualPart& box, const Ray& ray, double near, double far, Sur
     } else {
         fill_surface(*surface,entry,{0,0,sign},{p.x,p.y},{p.x/box.width+.5,1-p.y/box.height},false);
     }
+    // Smooth the shading normal near edges while retaining the analytical
+    // box silhouette and the same intersections for camera and shadow rays.
+    if (double r = box.edge_radius; r > 0) {
+        Vec3 core{std::clamp(p.x,mins[0]+r,maxs[0]-r),std::clamp(p.y,r,box.height-r),
+                  std::clamp(p.z,mins[2]+r,maxs[2]-r)};
+        surface->normal = unit(p-core);
+    }
     // Legacy grain is projected along the X+Z diagonal on every box face.
     surface->grain_uv = {ray.origin.x+entry*ray.direction.x+ray.origin.z+entry*ray.direction.z,p.y};
     return true;

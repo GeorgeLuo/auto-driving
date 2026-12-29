@@ -30,6 +30,8 @@ Texture read_texture(const Json& json, const std::filesystem::path& directory) {
         {"cardboard",TextureKind::cardboard}, {"leather",TextureKind::leather},
         {"wood",TextureKind::wood}, {"fabric",TextureKind::fabric},
         {"patterned_rug",TextureKind::patterned_rug},
+        {"oak",TextureKind::oak}, {"brick",TextureKind::brick},
+        {"plaster",TextureKind::plaster}, {"kilim",TextureKind::kilim},
     };
     auto found = kinds.find(kind);
     if (found == kinds.end()) throw std::invalid_argument("Unknown texture kind: " + kind);

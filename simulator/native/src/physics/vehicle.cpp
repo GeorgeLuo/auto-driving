@@ -181,4 +181,152 @@ StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const Ve
 VehiclePose step_vehicle(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map) {
     return step_vehicle_detailed(pose,input,vehicle,map).pose;
 }
+
+namespace {
+// Closed-form position of a first-order servo with a rate limit. Large
+// deflections slew at constant rate before settling exponentially.
+double servo_at(double start, double target, const RcSettings& rc, double time) {
+    double error = target-start, threshold = rc.servo_rate*rc.servo_time_seconds;
+    double slew = std::max(0.,(std::abs(error)-threshold)/rc.servo_rate);
+    if (time < slew) return start+std::copysign(rc.servo_rate*time,error);
+    if (rc.servo_time_seconds == 0) return target;
+    double tail = std::min(std::abs(error),threshold)*std::exp(-(time-slew)/rc.servo_time_seconds);
+    return target-std::copysign(tail,error);
+}
+
+// Integrate dv/dt = force - loss*v over one interval, returning surface
+// travel. The series avoids cancellation in the integral for small losses.
+double motor_travel(double& speed, double force, double loss, double dt) {
+    double initial = speed, acceleration = force-loss*speed;
+    double x = loss*dt;
+    double response = x < 1e-5 ? dt*(1-x/2+x*x/6) : -std::expm1(-x)/loss;
+    double integral = x < 1e-5 ? dt*dt*(.5-x/6+x*x/24) : (dt-response)/loss;
+    speed += acceleration*response;
+    return initial*dt+acceleration*integral;
+}
+
+// RC substeps can be much shorter than the ideal model's .001 steering
+// cutoff. Integrate curvature even at crawl speeds, keeping the same Chase
+// sign, floor projection and swept contacts as the ideal bicycle.
+StepOutcome rc_sweep(VehiclePose pose, const Map& map, double radius, double distance, double curvature) {
+    auto endpoint = [&](double travel) {
+        double half = curvature*travel/2;
+        auto heading = rotate(pose.direction,std::cos(half),std::sin(half));
+        return Vec{pose.position.x+heading.x*travel,pose.position.z+heading.z*travel};
+    };
+    Vec end = endpoint(distance);
+    if (map.raised_floor) {
+        distance = projected_distance(pose.position,end,distance,*map.raised_floor);
+        end = endpoint(distance);
+    }
+    double fraction = contact_fraction(end,pose.position,radius,map);
+    Vec next{pose.position.x+fraction*(end.x-pose.position.x),
+             pose.position.z+fraction*(end.z-pose.position.z)};
+    double moved = distance*fraction, turn = curvature*moved;
+    Vec heading = rotate(pose.direction,std::cos(turn),std::sin(turn));
+    return {{next,heading},distance,moved,-turn,fraction,fraction<1};
+}
+
+// A delay ending on the tick boundary must not produce a pulse of drive.
+void wait(double& available, double& timer) {
+    double rest = available-timer;
+    if (std::abs(rest)<1e-12) rest = 0;
+    available = std::max(0.,rest);
+    timer = std::max(0.,-rest);
+}
+}
+
+StepOutcome step_rc(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map,
+                    const RcSettings& rc, double startup_seconds, double dt, RcState& state, Input& applied) {
+    double duty = std::max(0.,input.throttle-rc.deadband)/(1-rc.deadband);
+    int direction = duty>0 && rc.full_speed>0 ? int(input.forward)-int(input.reverse) : 0;
+    if (state.request != direction) {
+        state.request = direction;
+        state.lag_remaining = direction && state.speed==0 ? startup_seconds : 0;
+    }
+    state.braking = state.traction_limited = false;
+    StepOutcome total{pose};
+    double elapsed = 0, attempted = 0, traveled = 0;
+    auto servo = [&](double time) { return servo_at(state.servo,input.steering,rc,time); };
+    auto stop = [&](int previous) {
+        state.speed = 0;
+        state.blocked_direction = -previous;
+        state.reverse_remaining = rc.reverse_delay_seconds;
+    };
+
+    // Sample servo and traction along the tick, not just at its end. Since
+    // |yaw rate| <= min(v*k, lateralAcceleration/v), this also bounds each
+    // chord to at most 0.1 rad even for very short wheelbases.
+    double max_curvature = std::tan(vehicle.max_steering_angle)/vehicle.wheelbase;
+    double hz = std::max(240.,10*std::sqrt(rc.lateral_acceleration*max_curvature));
+    auto advance = [&](double duration, double force, double loss) {
+        int count = std::max(1,int(std::ceil(duration*hz)));
+        double h = duration/count;
+        for (int i=0;i<count;++i) {
+            double distance = motor_travel(state.speed,force,loss,h);
+            double steer = servo(elapsed+h/2);
+            double curvature = std::tan(steer*vehicle.max_steering_angle)/vehicle.wheelbase;
+            double speed = distance/h;
+            if (std::abs(curvature)*speed*speed > rc.lateral_acceleration) {
+                curvature = std::copysign(rc.lateral_acceleration/(speed*speed),curvature);
+                state.traction_limited = true;
+            }
+            auto sweep = rc_sweep(total.pose,map,vehicle.radius,distance,curvature);
+            elapsed += h;
+            total.pose = sweep.pose;
+            total.intended_distance += sweep.intended_distance;
+            total.signed_distance += sweep.signed_distance;
+            total.yaw_delta += sweep.yaw_delta;
+            attempted += std::abs(sweep.intended_distance);
+            traveled += std::abs(sweep.signed_distance);
+            if (sweep.contact_limited) {
+                total.contact_limited = true;
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // Neutral coasts. Opposite demand adds braking until the exact stop,
+    // after which the ESC interlock and startup lag run in sequence.
+    if (state.speed != 0 && direction*state.speed <= 0) {
+        int previous = state.speed > 0 ? 1 : -1;
+        state.braking = direction != 0;
+        double resistance = rc.coast_deceleration+(state.braking ? duty*rc.brake_deceleration : 0);
+        double linear_time = std::abs(state.speed)/resistance;
+        double x = rc.drag*linear_time;
+        double stop_time = x < 1e-8 ? linear_time*(1-x/2) : std::log1p(x)/rc.drag;
+        bool clear = stop_time > 0 && advance(std::min(dt,stop_time),-previous*resistance,rc.drag);
+        if (!clear || stop_time <= dt+1e-12) {
+            stop(previous);
+            if (direction) state.lag_remaining = startup_seconds;
+        }
+    }
+
+    double available = std::max(0.,dt-elapsed);
+    if (direction == state.blocked_direction) wait(available,state.reverse_remaining);
+    else state.reverse_remaining = std::max(0.,state.reverse_remaining-available);
+    wait(available,state.lag_remaining);
+    applied = {false,false,servo(dt),0};
+    if (direction && available > 0) {
+        state.reverse_remaining = 0;
+        state.blocked_direction = 0;
+        applied = {direction>0,direction<0,applied.steering,duty*(available/dt)};
+        elapsed = dt-available;
+        // Net torque decreases linearly with motor speed (back EMF).
+        // At full forward duty the steady speed is exactly rc.full_speed.
+        double drive = direction > 0 ? duty : -duty*rc.reverse_ratio;
+        if (!advance(available,rc.acceleration*drive,rc.acceleration/rc.full_speed)) stop(direction);
+    }
+    state.servo = applied.steering;
+    // Repeated incremental rotations must keep the heading on the unit
+    // circle, including near cardinal directions in long recorded drives.
+    if (total.yaw_delta != 0) {
+        auto& d = total.pose.direction;
+        double norm = std::hypot(d.x,d.z);
+        d = {d.x/norm,d.z/norm};
+    }
+    if (attempted > 0) total.travel_fraction = traveled/attempted;
+    return total;
+}
 }

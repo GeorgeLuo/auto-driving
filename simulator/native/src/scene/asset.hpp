@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace sim {
-enum class TextureKind { none, grain, carpet, cardboard, leather, wood, fabric, patterned_rug, image, floorboards };
+enum class TextureKind { none, grain, carpet, cardboard, leather, wood, fabric, patterned_rug, image, floorboards, oak, brick, plaster, kilim };
 enum class TextureWrap { repeat, clamp, mirror };
 
 struct TextureImage {
@@ -30,6 +30,7 @@ struct Texture {
 struct Material {
     std::array<int,3> base_color;
     Texture texture;
+    double specular = 0, emission = 0;
 };
 
 struct UV { double u = 0, v = 0; };
@@ -50,6 +51,7 @@ struct VisualPart {
     double pitch = 0, roll = 0;
     std::shared_ptr<const TriangleMesh> mesh;
     std::optional<Material> embedded_material;
+    double edge_radius = 0; // Box normal bevel in world units.
 };
 
 struct CollisionBox {

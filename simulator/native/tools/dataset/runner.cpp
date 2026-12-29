@@ -175,6 +175,9 @@ Json evaluate(const World& world, Json transition) {
             {"lift", f.lift}, {"pitch_up_radians", f.pitch_up},
             {"lag_remaining_ms", f.lag_remaining_ms}, {"applied_speed_units_per_second", f.applied_speed},
         };
+        if (world.configuration.fidelity.drive_model == "rc")
+            record["fidelity"]["motor_speed_units_per_second"] = f.motor_speed;
+        if (world.frame) record["fidelity"]["actuator"] = applied_control_json(world.applied_input());
     }
     return record;
 }
@@ -414,7 +417,7 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
     // Turn identification assumes a constant speed for each throttle. A
     // delay or slope breaks that assumption even without a collision.
     const auto& f = world.configuration.fidelity;
-    const bool variable_speed = f.raised_floor || f.startup_lag_ms > 0;
+    const bool variable_speed = f.raised_floor || f.startup_lag_ms > 0 || f.drive_model == "rc";
     const bool valid_for_turn_id = !variable_speed && !any_contact && !any_excessive_yaw &&
                                    !zero_displacement && !low_yaw_excitation;
 
@@ -497,6 +500,15 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
             {"floor_texture", f.floor_texture}, {"raised_floor", f.raised_floor},
             {"startup_lag_ms", f.startup_lag_ms}, {"materials", doc.at("materials")},
         };
+        if (f.drive_model == "rc") {
+            auto& evaluator = config["evaluator_metadata"];
+            evaluator["fidelity"]["drive_model"] = "rc";
+            evaluator["fidelity"]["rc_overrides"] = doc.at("fidelity").value("rc",Json::object());
+            auto& vehicle = evaluator["vehicle"];
+            vehicle["speed_units_per_second"] = f.rc.full_speed;
+            vehicle["speed_units_per_frame"] = f.rc.full_speed/world.configuration.fps;
+            vehicle["v_over_wheelbase_per_s"] = f.rc.full_speed/veh.wheelbase;
+        }
         config["summary"]["variable_speed_model"] = variable_speed;
     }
     write_text(output_root / "config.json", config.dump(2) + '\n');

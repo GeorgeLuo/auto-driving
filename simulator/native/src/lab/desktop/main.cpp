@@ -1,4 +1,6 @@
 #include "lab/desktop/application.hpp"
+#include "lab/desktop/remote.hpp"
+#include "lab/desktop/inspect.hpp"
 #include "server/arguments.hpp"
 #include "server/renderers.hpp"
 #include "server/server.hpp"
@@ -15,12 +17,15 @@ using namespace sim;
 using namespace sim::lab;
 namespace fs = std::filesystem;
 constexpr auto usage =
-    "Chase Lab [--runs-dir DIR] [--replay FILE | --listen PORT [--config FILE] | --smoke-test]\n"
-    "Open the drive menu, replay commands, or watch a loopback Chase server.\n";
+    "Chase Lab [--runs-dir DIR] [--replay FILE | --connect PORT | --listen PORT [--config FILE] | --smoke-test]\n"
+    "Chase Lab --inspect DIR [--from N] [--count N] [--compare DIR]\n"
+    "Open the drive menu, inspect a recording, replay commands or watch a Chase server.\n";
 
 struct Arguments {
-    fs::path replay, saves, config;
-    int port = 0;
+    fs::path replay, saves, config, inspection, compare;
+    int first = 0, count = 180;
+    bool slice = false;
+    int port = 0, connect = 0;
     bool smoke = false;
 };
 
@@ -33,19 +38,27 @@ Arguments parse(int argc, char** argv) {
         if (++i == argc || !*argv[i]) throw std::invalid_argument("Missing value for "+flag);
         if (flag == "--runs-dir") args.saves = argv[i];
         else if (flag == "--replay") args.replay = argv[i];
+        else if (flag == "--inspect") args.inspection = argv[i];
+        else if (flag == "--compare") args.compare = argv[i];
+        else if (flag == "--from") { args.first = integer_argument(argv[i],0,2147483647); args.slice = true; }
+        else if (flag == "--count") { args.count = integer_argument(argv[i],1,2000); args.slice = true; }
+        else if (flag == "--connect") args.connect = integer_argument(argv[i],1,65535);
         else if (flag == "--listen") args.port = integer_argument(argv[i],1,65535);
         else if (flag == "--config") args.config = argv[i];
         else throw std::invalid_argument("Unknown option "+flag);
     }
     if ((!args.config.empty() && !args.port) ||
-        int(args.port!=0)+int(!args.replay.empty())+int(args.smoke) > 1)
+        ((args.slice || !args.compare.empty()) && args.inspection.empty()) ||
+        int(args.port!=0)+int(args.connect!=0)+int(!args.replay.empty())+int(args.smoke)+
+        int(!args.inspection.empty()) > 1)
         throw std::invalid_argument(usage);
     return args;
 }
 
 struct Video {
-    Video() {
-        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) throw std::runtime_error(SDL_GetError());
+    explicit Video(bool offscreen) {
+        Uint32 flags = SDL_INIT_TIMER | (offscreen ? SDL_INIT_EVENTS : SDL_INIT_VIDEO);
+        if (SDL_Init(flags) < 0) throw std::runtime_error(SDL_GetError());
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
     }
     ~Video() { SDL_Quit(); }
@@ -128,6 +141,16 @@ void smoke(Application& app) {
     for (int i=0;i<30;++i) app.update(1./60);
     show();
     check(app.drive()->verified(),"replay");
+    std::cerr << "Smoke checking the Studio RC camera preview\n";
+    key(SDL_SCANCODE_ESCAPE);
+    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RETURN);
+    key(SDL_SCANCODE_LEFT); // Studio
+    key(SDL_SCANCODE_TAB); key(SDL_SCANCODE_RIGHT); // RC drivetrain
+    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); // wide camera
+    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); // Pi 4
+    show();
+    check(app.world().configuration.document.at("scenarioId") == "studio" &&
+          app.world().configuration.fidelity.drive_model == "rc","car and video options");
     SDL_Event quit{};
     quit.type = SDL_QUIT;
     check(SDL_PushEvent(&quit) == 1,"quit request");
@@ -137,30 +160,36 @@ void smoke(Application& app) {
 }
 
 void run(const Arguments& args) {
+    if (args.smoke) std::cerr << "Smoke initializing SDL\n";
+    Video video(args.smoke);
+    std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(nullptr,SDL_DestroyWindow);
+    std::unique_ptr<SDL_Surface,decltype(&SDL_FreeSurface)> screen(nullptr,SDL_FreeSurface);
+    std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> display(nullptr,SDL_DestroyRenderer);
     if (args.smoke) {
-        std::cerr << "Smoke initializing SDL\n";
-        // A hidden software window needs no GPU-backed framebuffer.
-        SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION,"0");
+        // Exercise the same UI and textures without requiring a window
+        // server, a GPU or a logged-in desktop on the build machine.
+        std::cerr << "Smoke creating software renderer\n";
+        screen.reset(SDL_CreateRGBSurfaceWithFormat(0,Canvas::width,Canvas::height,32,SDL_PIXELFORMAT_RGBA32));
+        if (!screen) throw std::runtime_error(SDL_GetError());
+        display.reset(SDL_CreateSoftwareRenderer(screen.get()));
+    } else {
+        SDL_Rect area{};
+        int width = Canvas::width;
+        if (SDL_GetDisplayUsableBounds(0,&area) == 0)
+            width = std::clamp(std::min(area.w-40,(area.h-60)*8/5),800,width);
+        window.reset(SDL_CreateWindow("Chase Lab",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
+            width,width*5/8,SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE));
+        if (!window) throw std::runtime_error(SDL_GetError());
+        SDL_SetWindowMinimumSize(window.get(),800,500);
+        display.reset(SDL_CreateRenderer(window.get(),-1,SDL_RENDERER_ACCELERATED));
+        if (!display) display.reset(SDL_CreateRenderer(window.get(),-1,SDL_RENDERER_SOFTWARE));
     }
-    Video video;
-    if (args.smoke) std::cerr << "Smoke creating window with " << SDL_GetCurrentVideoDriver() << '\n';
-    SDL_Rect area{};
-    int width = 1280;
-    if (!args.smoke && SDL_GetDisplayUsableBounds(0,&area) == 0)
-        width = std::clamp(std::min(area.w-40,(area.h-60)*8/5),800,width);
-    std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow(
-        "Chase Lab",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,width,width*5/8,
-        SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE | (args.smoke ? SDL_WINDOW_HIDDEN : 0)),
-        SDL_DestroyWindow);
-    if (!window) throw std::runtime_error(SDL_GetError());
-    SDL_SetWindowMinimumSize(window.get(),800,500);
-    if (args.smoke) std::cerr << "Smoke creating software renderer\n";
-    std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> display(
-        SDL_CreateRenderer(window.get(),-1,args.smoke ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED),
-        SDL_DestroyRenderer);
-    if (!display) display.reset(SDL_CreateRenderer(window.get(),-1,SDL_RENDERER_SOFTWARE));
     if (!display) throw std::runtime_error(SDL_GetError());
 
+    if (!args.inspection.empty()) {
+        inspect(display.get(),args.inspection,args.first,args.count,args.compare);
+        return;
+    }
     if (args.smoke) std::cerr << "Smoke loading app resources\n";
     auto root = resources();
     unsigned workers = std::clamp(std::thread::hardware_concurrency(),1u,args.port ? 2u : 4u);
@@ -172,6 +201,7 @@ void run(const Arguments& args) {
         return;
     }
     std::unique_ptr<Server> server;
+    std::unique_ptr<RemoteView> remote;
     if (args.port) {
         auto config = args.config.empty() ? root/"maps/chaser-depth-obstacles.json" : args.config;
         World world(read_json(config),app.assets());
@@ -179,6 +209,9 @@ void run(const Arguments& args) {
         server->start();
         app.watch(server->copy_world());
         std::cout << "CHASE_UI_WS_URL=ws://127.0.0.1:" << args.port << "/ws/control" << std::endl;
+    } else if (args.connect) {
+        app.set_remote_rtt(0);
+        remote = std::make_unique<RemoteView>(args.connect);
     } else if (!args.replay.empty()) app.replay_file(args.replay);
 
     auto last = monotonic_us();
@@ -187,12 +220,13 @@ void run(const Arguments& args) {
         events(app);
         if (!app.running()) break;
         if (server) app.watch(server->copy_world());
+        if (remote) remote->poll(app);
         app.update(double(now-last)/1000000);
         last = now;
         app.draw();
         // A static menu or paused drive can wait for input. Never charge
         // that idle time to the first tick of a new or resumed drive.
-        if (!server && app.idle()) {
+        if (!server && !remote && app.idle()) {
             SDL_Event event;
             if (SDL_WaitEventTimeout(&event,1000)) app.handle(event);
             last = monotonic_us();

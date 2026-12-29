@@ -15,6 +15,7 @@ public:
 
     explicit Tape(Json configuration);
     const Json& configuration() const { return configuration_; }
+    Json comparison_configuration(const Json& fidelity_overrides) const;
     std::size_t size() const { return runs_.empty() ? 0 : runs_.back().end; }
     Input input_at(std::size_t step) const; // command for frame step -> step + 1
     void append(const World& world); // immediately after each step(), including idle

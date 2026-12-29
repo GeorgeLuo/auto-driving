@@ -1,0 +1,59 @@
+{
+  "scenarioId": "studio",
+  "map": {
+    "columns": 7.6, "rows": 7, "floorMaterial": "oiled-oak",
+    "light": {
+      "contactStrength": 0.92,
+      "ambient": 0.485,
+      "directionals": [{"direction":{"x":-2.12, "y":1, "z":-0.63}, "intensity":1.088, "shadowStrength":0.99, "shadowSoftness":0}],
+      "points": [
+        {"position":{"x":-3.42, "y":1.776, "z":-0.142}, "color":[155, 207, 255], "intensity":5.7, "range":4.95, "shadowStrength":0.92, "shadowSoftness":0},
+        {"position":{"x":3.063, "y":1.516, "z":-2.48}, "color":[255, 148, 58], "intensity":3.45, "range":3.87, "shadowStrength":0.92, "shadowSoftness":0.11},
+        {"position":{"x":-1.38, "y":1.184, "z":-2.83}, "color":[255, 172, 83], "intensity":1.8, "range":2.28, "shadowStrength":0.92, "shadowSoftness":0},
+        {"position":{"x":-3.07, "y":1.517, "z":2.41}, "color":[255, 151, 67], "intensity":3.28, "range":3.8, "shadowStrength":0.92, "shadowSoftness":0}
+      ]
+    },
+    "instances": [
+      {"id":"brick", "asset":"studio-brick", "x":0, "z":-3.5, "rotationRadians":0},
+      {"id":"cream", "asset":"studio-cream", "x":0, "z":3.5, "rotationRadians":3.141593},
+      {"id":"teal", "asset":"studio-teal", "x":3.8, "z":0, "rotationRadians":-1.570796},
+      {"id":"window", "asset":"studio-window", "x":-3.8, "z":0, "rotationRadians":1.570796},
+      {"id":"entry", "asset":"studio-entry", "x":1.43, "z":3.49, "rotationRadians":3.141593},
+      {"id":"sofa", "asset":"studio-sofa", "x":3.18, "z":-0.57, "rotationRadians":-1.570796},
+      {"id":"kilim", "asset":"studio-kilim", "x":2.12, "z":-0.39, "rotationRadians":-0.06},
+      {"id":"coffee", "asset":"studio-coffee", "x":1.92, "z":-0.46, "rotationRadians":-0.12},
+      {"id":"desk", "asset":"studio-desk", "x":-0.72, "z":-2.96, "rotationRadians":0},
+      {"id":"office-chair", "asset":"office-chair", "x":-0.22, "z":-2.075, "rotationRadians":0.51},
+      {"id":"shelf", "asset":"studio-shelf", "x":1.74, "z":-3.209, "rotationRadians":0},
+      {"id":"lamp", "asset":"studio-lamp", "x":3.063, "z":-2.48, "rotationRadians":0.72},
+      {"id":"reading-lamp", "asset":"studio-lamp", "x":-3.07, "z":2.41, "rotationRadians":0.18},
+      {"id":"sun", "asset":"studio-sun", "x":-2.43, "z":-3.46, "rotationRadians":0},
+      {"id":"sea", "asset":"studio-sea", "x":3.76, "z":-0.07, "rotationRadians":-1.570796},
+      {"id":"sun-east", "asset":"studio-sun", "x":3.76, "z":-1.14, "rotationRadians":-1.570796},
+      {"id":"sea-south", "asset":"studio-sea", "x":-0.56, "z":3.46, "rotationRadians":3.141593},
+      {"id":"plant", "asset":"studio-plant", "x":-2.77, "z":-2.27, "rotationRadians":0},
+      {"id":"door-plant", "asset":"studio-plant", "x":1.51, "z":1.346, "rotationRadians":0.64},
+      {"id":"bench", "asset":"studio-bench", "x":-3.29, "z":0.58, "rotationRadians":1.570796},
+      {"id":"south-bench", "asset":"studio-bench", "x":-1.77, "z":3.11, "rotationRadians":3.141593},
+      {"id":"books", "asset":"studio-books", "x":1.245, "z":0.866, "rotationRadians":0.67},
+      {"id":"art-books", "asset":"studio-books", "x":-2.4, "z":0.06, "rotationRadians":-0.43},
+      {"id":"ball", "asset":"studio-ball", "x":-0.965, "z":-1.24, "rotationRadians":0},
+      {"id":"loose-ball", "asset":"studio-ball", "x":0.533, "z":1.557, "rotationRadians":0.3},
+      {"id":"slumped-backpack", "asset":"slumped-backpack", "x":3.205, "z":2.984, "rotationRadians":0.37},
+      {"id":"printed-carton", "asset":"printed-carton", "x":-1.84, "z":0.664, "rotationRadians":0.413},
+      {"id":"tool-case", "asset":"tool-case", "x":-2.18, "z":-1.51, "rotationRadians":-0.24},
+      {"id":"daypack", "asset":"daypack", "x":2.31, "z":2.598, "rotationRadians":2.9},
+      {"id":"taped-carton", "asset":"taped-carton", "x":2.843, "z":1.852, "rotationRadians":0.57},
+      {"id":"amp", "asset":"studio-amp", "x":0.786, "z":-2.46, "rotationRadians":-0.21},
+      {"id":"portable-stereo", "asset":"studio-amp", "x":-2.429, "z":1.622, "rotationRadians":0.692},
+      {"id":"shoes", "asset":"studio-shoes", "x":-0.809, "z":1.535, "rotationRadians":0.69},
+      {"id":"clock", "asset":"studio-clock", "x":-0.741, "z":-3.487, "rotationRadians":0}
+    ]
+  },
+  "spawn": {"x":0.06, "z":2.51, "headingRadians":-1.603},
+  "tour": {"x":0.92, "z":0.122, "headingRadians":-1.5707963267948966, "steering":0.742},
+  "vehicle": {"speedUnitsPerFrame":0.037, "wheelbase":0.46, "radius":0.259422435421457, "maxSteeringAngleRadians":0.6457718232379019},
+  "fps": 60,
+  "camera": {"height":0.206, "pitchDownRadians":0.025, "verticalFovDegrees":61, "near":0.04, "far":14, "barrelDistortion":0.083, "vignette":0.159},
+  "materials": {"floor":[166, 128, 92], "obstacle":[247, 88, 34], "wall":[169, 191, 189], "seed":7, "textureScale":1}
+}

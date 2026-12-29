@@ -16,13 +16,13 @@ steering. Most of the timed steps are in sustained contact.
 
 | Workload | Before | With lab changes |
 | --- | ---: | ---: |
-| 100,000 physics steps | 23.63 ms | 20.65 ms |
-| 30 camera frames at 640×480 including JPEG | 1,671.98 ms | 1,704.33 ms |
+| 100,000 physics steps | 22.79 ms | 18.95 ms |
+| 30 camera frames at 640×480 including JPEG | 1,593.22 ms | 1,621.12 ms |
 | Total JPEG bytes | 831,960 | 831,960 |
 
-The median camera total was about 2% higher. The ranges overlapped
-(1,627–1,727 ms and 1,594–1,966 ms). Scheduling and CPU load affect
-wall times. Treat these as local observations.
+The median camera total was 1.8% higher. The six runs took
+1,585–1,601 ms before and 1,615–1,627 ms after. Scheduling and CPU load
+affect wall times. Treat these as local observations.
 
 ### Moving vehicle
 
@@ -37,21 +37,27 @@ tick, without rendering.
 
 | Configuration | ns / step |
 | --- | ---: |
-| Before | 167 |
-| Default | 122 |
-| Empty fidelity object | 124 |
-| 200 ms startup lag | 97 |
-| Raised floor | 167 |
-| Wood, pad and 200 ms lag | 143 |
-| Desktop drive logic at defaults | 8,248 |
+| Before | 153 |
+| Default | 120 |
+| Empty fidelity object | 120 |
+| 200 ms startup lag | 94 |
+| Raised floor | 169 |
+| Wood, pad and 200 ms lag | 139 |
+| RC with reverse ratio 1 | 523 |
+| RC with reverse ratio 1 and raised floor | 739 |
+| Desktop drive logic at defaults | 7,773 |
 
 Distant boxes can now be rejected before transforming the sweep into
 object space. A delayed reversal skips the sweep during its first 12
-ticks. It also travels less far. With optional fidelity off, 800,000
-steps on the four existing scenes matched the original pose, intended and signed
+ticks. It also travels less far. For the [RC model](rc.md) use
+`"driveModel":"rc","rc":{"reverseRatio":1}` under `fidelity` to keep the
+shuttle away from the walls. The inputs match but the trajectories differ.
+With optional fidelity off, 800,000 steps on the four existing scenes matched the
+original pose, intended and signed
 distances, yaw, travel fraction and contact flag byte for byte. This
-included long steps, mixed throttle and steering and 115,618
-contact-limited transitions.
+included long steps, mixed throttle and steering and 116,217
+contact-limited transitions. The 38 files in the example dataset matched
+byte for byte as well.
 
 ### Camera cost
 
@@ -70,17 +76,32 @@ Each cell gives median / p90 milliseconds per frame.
 
 | Tour | Before 1 | After 1 | After 2 | Before 2 |
 | --- | ---: | ---: | ---: | ---: |
-| chaser-depth-obstacles | 67.69 / 77.48 | 52.26 / 55.60 | 52.64 / 63.89 | 56.93 / 69.28 |
-| showcase-boxes | 56.47 / 60.73 | 63.79 / 73.27 | 56.21 / 61.50 | 60.33 / 69.59 |
-| showcase | 72.99 / 86.64 | 77.43 / 92.60 | 81.45 / 99.43 | 78.23 / 90.72 |
-| stress | 84.76 / 103.78 | 84.37 / 96.80 | 81.58 / 98.56 | 83.66 / 94.19 |
-| room-run6 | 95.78 / 115.16 | 94.00 / 114.74 | 100.49 / 121.72 | 91.54 / 111.16 |
+| chaser-depth-obstacles | 51.03 / 53.20 | 51.69 / 61.16 | 52.00 / 53.74 | 51.64 / 53.07 |
+| showcase-boxes | 55.35 / 60.61 | 58.19 / 67.27 | 56.37 / 60.19 | 54.99 / 57.95 |
+| showcase | 71.02 / 83.94 | 74.91 / 87.48 | 74.47 / 87.25 | 74.11 / 88.85 |
+| stress | 81.66 / 94.84 | 53.82 / 60.05 | 55.80 / 69.25 | 97.01 / 114.26 |
+| room-run6 | 88.80 / 109.10 | 72.55 / 89.76 | 68.43 / 75.95 | 99.25 / 111.70 |
 
 As a separate check, `--frames 140 --warmup 12` visited every tour pose.
-All five RGB and JPEG hashes again matched the original build. Default
-scene median / p90 was 51.08 / 52.22 ms before and 51.97 / 55.30 ms after.
-The four original regression hashes are also listed under
-[lens overscan](#lens-overscan).
+All five RGB and JPEG hashes again matched the original build. The four
+original regression hashes are also listed under [lens overscan](#lens-overscan).
+
+| Tour | Before, median / p90 ms | After, median / p90 ms |
+| --- | ---: | ---: |
+| chaser-depth-obstacles | 51.08 / 52.22 | 62.37 / 63.64 |
+| showcase-boxes | 55.92 / 59.32 | 56.81 / 66.12 |
+| showcase | 73.44 / 86.13 | 84.92 / 104.59 |
+| stress | 82.41 / 93.12 | 66.84 / 76.37 |
+| room-run6 | 99.47 / 115.28 | 83.55 / 94.12 |
+
+The default tour had substantial wall-time variation. Four more pairs
+with just this tour, alternating which version ran first, gave medians
+of 53.63–64.70 ms before and 52.01–92.54 ms after. Across those runs,
+median process CPU time for the whole command including startup and warmup
+was 25.56 s before and 25.35 s after. With one worker, two 35-pose runs
+per build gave medians of 90.78 and 91.07 ms before, 91.87 and 91.54 ms after.
+Treat speed differences on short tours with caution. Complex scenes with
+at least 64 parts can now use an angular index to reduce candidate tests.
 
 For the following runs with 35 frames and eight warmups, append
 `--map FILE` using a copy of
@@ -91,11 +112,83 @@ fixed. The default and empty-object hashes also matched.
 
 | Selection | Run 1 | Run 2 |
 | --- | ---: | ---: |
-| Empty fidelity object | 52.11 / 57.33 | 57.60 / 62.90 |
-| Wood | 60.71 / 68.55 | 65.13 / 83.30 |
-| 200 ms startup lag | 54.81 / 64.91 | 55.78 / 59.74 |
-| Raised floor | 72.77 / 75.55 | 82.39 / 97.53 |
-| Wood, pad and 200 ms lag | 78.31 / 86.80 | 82.40 / 92.59 |
+| Empty fidelity object | 52.00 / 59.54 | 61.63 / 64.69 |
+| Wood | 55.87 / 57.76 | 67.52 / 74.36 |
+| 200 ms startup lag | 51.40 / 52.13 | 51.20 / 52.28 |
+| Raised floor | 72.88 / 75.16 | 71.46 / 73.16 |
+| Wood, pad and 200 ms lag | 74.16 / 77.84 | 74.14 / 75.73 |
+
+### Studio and capture profiles
+
+Use the same 35-pose command with `--map studio`, changing width and
+height as shown. Run the configurations in table order and again in reverse.
+For **Fast** use a copy of the Studio map with `light.points` removed and
+all `light.directionals[].shadowStrength` values set to zero, retaining
+contact shading. Each configuration reproduced its own RGB and JPEG hashes.
+
+| Studio configuration | Median / p90 ms, run 1 | Median / p90 ms, run 2 |
+| --- | ---: | ---: |
+| Fast, 320×240 | 12.94 / 16.70 | 12.11 / 13.72 |
+| Scene, 160×120 | 6.43 / 8.78 | 6.54 / 9.19 |
+| Scene, 320×240 | 21.05 / 29.32 | 20.51 / 29.63 |
+| Scene, 640×360 | 58.60 / 81.16 | 58.41 / 82.25 |
+| Scene, 640×480 | 81.63 / 111.31 | 78.66 / 109.85 |
+
+A separate 320×240 pass without `--full-only` measured the median
+shadow delta at 7.02 ms. This includes point and directional shadows
+and contact shading. The texture delta was 2.52 ms. The full frame took
+20.42 ms including 2.61 ms of lens sampling and 0.43 ms of JPEG encoding.
+These host costs are independent of the [modeled device budget](camera.md).
+Use smaller frames to increase throughput when rendering limits the stream.
+
+### Repeated work
+
+These comparisons isolate changes within the new lab and streaming
+paths. They use the same inputs on either side of each change.
+
+- Alternating QQVGA and VGA images through one camera sampler for 120
+  frames including a byte sum took 8.65 ms per frame with one cached
+  grid and 6.14 ms with the last two sizes cached. The output checksum matched. At fixed VGA
+  the times stayed within 11.6–11.8 ms. Only a second size allocates
+  a second grid.
+- With one paused QQVGA Pi 4 subscription, hold for 1.6 seconds, issue
+  50 profile queries during that pause, step, reset and shut down. Avoiding a world copy
+  on every stream poll reduced median server CPU time over three runs
+  from 0.269 to 0.200 s for Studio and 1.000 to 0.170 s with 1,000
+  obstacles. The figures include startup.
+- Five alternating runs of a sparse 20,000-step fork took a median
+  788 ms before and 524 ms after comparing unsampled rows directly
+  with canonical bytes. Reusing an unchanged camera view for 80
+  stationary ghost captures reduced median time from 921 to 375 ms.
+  For a moving camera the corresponding times were 928 and 926 ms.
+  Ghost artifacts matched byte for byte. Callback timings vary in
+  fork reports. These measurements isolate the individual optimizations.
+
+### Local stream measurements
+
+With separate host and viewer processes, 100 loopback observer polls
+on Studio took 0.173 ms median and 0.299 ms p95 round trip excluding
+rendering. Re-serializing the scene payload as JSON used about 5.2 kB.
+The subsequent compact JSON pose payloads were about 432 bytes. These
+figures do not predict WAN latency.
+
+A separate front stream trial used 16 image-based steering decisions
+on Switchyard at quality 0.8 with three renderer workers. Request 30 Hz
+and step a paused server by four 60 Hz ticks between decisions. The first two timing columns
+measure source to publication on the same monotonic clock. A separate
+eight-frame live segment measured the peak rate from the shortest
+interval between source timestamps.
+
+| Mode and model | Median ms | p95 ms | Scheduled Hz | Peak Hz |
+| --- | ---: | ---: | ---: | ---: |
+| 160×120 native | 2.78 | 3.38 | 30 | 29.68 |
+| 320×240 Pi 4 busy | 47.20 | 47.82 | 15 | 14.93 |
+| 640×360 Pi 4 | 59.20 | 59.57 | 15 | 14.98 |
+| 640×480 Pi 4 busy | 169.17 | 169.62 | 5 | 4.99 |
+
+The service time can exceed the modeled delay. The stream also pays for
+host rendering and scheduling. These short local runs exercise the
+[protocol](remote.md) and timing model. They do not benchmark a Pi.
 
 ### Desktop refresh
 
@@ -103,13 +196,13 @@ In a 1280×800 Linux window on a virtual display with software graphics
 and three renderer workers, drive a continuous full-left circle from
 Switchyard spawn in follow view. After about half a second, sample a
 moving strip of the presented camera image for six seconds. Counting
-distinct changes gave approximately 37, 27 and 8 updates/s at 240×180,
+distinct changes gave approximately 60, 45 and 19 updates/s at 240×180,
 320×240 and 640×480 respectively. At 320×240 with wood, pad and 200 ms
-lag the result was about 28 updates/s. The runs each accumulated
-400–401 physics steps in about 6.7 seconds including control setup.
+lag the result was about 44 updates/s. The runs each accumulated
+410–411 physics steps in about 6.8 seconds including control setup.
 These approximate display rates apply to one course. Measure camera-stream
 delivery and driver decision latency separately. The render thread
-keeps only the newest pending pose. Reduce **Render size** for a faster
+keeps only the newest pending pose. Reduce **View size** for a faster
 preview at the same simulation speed.
 
 ## Lens overscan

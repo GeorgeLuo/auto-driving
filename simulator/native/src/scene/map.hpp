@@ -17,9 +17,20 @@ struct DirectionalLight {
     double intensity = 1;
 };
 
+struct PointLight {
+    Vec3 position;
+    std::array<int,3> color{255,255,255};
+    double intensity = 1;
+    double range = 4; // World units, measured from position.
+    double shadow_strength = 1;
+    double shadow_softness = 0; // Emitter half-width in world units.
+};
+
 struct Lighting {
     std::vector<DirectionalLight> directionals{DirectionalLight{}};
     std::optional<double> ambient;
+    std::vector<PointLight> points{};
+    double contact_strength = 0;
 };
 
 // A square platform with the same linear bevel on every edge.

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 using namespace sim;
@@ -19,11 +20,36 @@ CameraFrame wait(Views& views, const World& world, View view) {
     auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
     do {
         auto result = views.take();
-        if (result && result->matches(world,view) && result->step == world.frame)
+        if (result && result->matches(world,view,160,120) && result->step == world.frame)
             return std::move(*result);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     } while (std::chrono::steady_clock::now() < deadline);
     throw std::runtime_error("Missing view");
+}
+
+// A self-consistent RGB buffer can still disagree with the display texture.
+struct WrongSize final : Renderer {
+    std::string_view id() const override { return "wrong-size"; }
+    LinearRgbImage render(const std::shared_ptr<const Map>&, const CameraPose&, ImageSize) const override {
+        return {{1,1},{0,0,0}};
+    }
+};
+
+void invalid_view(const World& world) {
+    bool rejected = false;
+    try { Views missing(nullptr); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    check(rejected,"Started display worker without a renderer");
+
+    Views views(std::make_unique<WrongSize>());
+    views.request(world,View::front,160);
+    try {
+        wait(views,world,View::front);
+    } catch (const std::runtime_error& error) {
+        if (std::string_view(error.what()) == "Renderer returned unexpected image dimensions") return;
+        throw;
+    }
+    throw std::runtime_error("Mismatched display buffer accepted");
 }
 
 void views(World world) {
@@ -106,6 +132,22 @@ void controls(World initial) {
     check(sprint.world().frame == 2700,"Finished sprint advanced");
 }
 
+void comparison(Json config, const std::shared_ptr<const AssetCatalog>& assets) {
+    config["fidelity"] = {{"driveModel","rc"},{"rc",{{"drag",.4},{"fullSpeed",1.5}}}};
+    World world(config,assets);
+    Drive run(world,Mode::drive);
+    run.advance(world.next_step_interval(),{true});
+    auto tape = run.last_run();
+    Drive drive(world,Mode::replay,tape);
+    Json change = {{"rc",{{"drag",1.}}}};
+    drive.compare(change);
+    auto report = replay(*tape,assets,change);
+    const auto& rc = drive.comparison()->world.configuration.fidelity.rc;
+    check(rc.drag == 1. && rc.full_speed == 1.5 && tape->configuration() == config &&
+          report.at("counterfactual").at("fidelity").at("rc").at("fullSpeed") == 1.5,
+          "Comparison lost RC tuning or modified the recorded configuration");
+}
+
 void watch(World world) {
     Drive watcher(world,Mode::watch);
     auto before = watcher.world().native_state();
@@ -130,6 +172,8 @@ int main(int argc, char** argv) {
         auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(argv[2]));
         auto config = read_json(argv[1]);
         controls(World(config,assets));
+        invalid_view(World(config,assets));
+        comparison(config,assets);
         watch(World(config,assets));
         config["fidelity"] = {{"raisedFloor",true},{"startupLagMs",100},{"floorTexture","carpet"}};
         views(World(config,assets));

@@ -67,12 +67,27 @@ DirectionalLight read_directional(const Json& json) {
     return light;
 }
 
+PointLight read_point(const Json& json) {
+    require_keys(json,{"position","color","range","intensity","shadowStrength","shadowSoftness"});
+    const auto& p = json.at("position");
+    require_keys(p,{"x","y","z"});
+    PointLight light;
+    light.position = {number(p,"x",-1000,1000),number(p,"y",0,1000),number(p,"z",-1000,1000)};
+    if (json.contains("color")) light.color = rgb_color(json.at("color"));
+    if (json.contains("intensity")) light.intensity = number(json,"intensity",0,16);
+    if (json.contains("range")) light.range = number(json,"range",.01,100);
+    if (json.contains("shadowStrength")) light.shadow_strength = number(json,"shadowStrength",0,1);
+    if (json.contains("shadowSoftness")) light.shadow_softness = number(json,"shadowSoftness",0,1);
+    return light;
+}
+
 Lighting read_lighting(const Json& json) {
-    if (!json.contains("directionals") && !json.contains("ambient")) {
+    if (!json.contains("directionals") && !json.contains("ambient") &&
+        !json.contains("points") && !json.contains("contactStrength")) {
         require_keys(json,{"direction","shadowStrength","shadowSoftness"});
         return {{read_directional(json)},std::nullopt};
     }
-    require_keys(json,{"ambient","directionals"});
+    require_keys(json,{"ambient","directionals","points","contactStrength"});
     Lighting lighting;
     lighting.ambient = json.contains("ambient") ? number(json,"ambient",0,4) : .4;
     if (json.contains("directionals")) {
@@ -84,6 +99,14 @@ Lighting read_lighting(const Json& json) {
             require_keys(light,{"direction","shadowStrength","shadowSoftness","intensity"});
             lighting.directionals.push_back(read_directional(light));
         }
+    }
+    if (json.contains("contactStrength"))
+        lighting.contact_strength = number(json,"contactStrength",0,1);
+    if (json.contains("points")) {
+        const auto& lights = json.at("points");
+        if (!lights.is_array() || lights.size() > 8)
+            throw std::invalid_argument("Expected up to 8 point lights");
+        for (const auto& light : lights) lighting.points.push_back(read_point(light));
     }
     return lighting;
 }

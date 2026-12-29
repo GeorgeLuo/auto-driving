@@ -1,0 +1,26 @@
+{
+  "visuals": [
+    {"type":"box", "x":0, "y":0.019, "z":0, "width":0.528, "height":0.31, "depth":0.246, "rotationRadians":0, "material":"walnut", "edgeRadius":0.019},
+    {"type":"box", "x":0, "y":0.04, "z":0.122, "width":0.488, "height":0.266, "depth":0.017, "rotationRadians":0, "material":"ink", "edgeRadius":0.008},
+    {"type":"cylinder", "x":-0.12, "y":0, "z":-0.082, "width":0.042, "height":0.02, "depth":0.042, "rotationRadians":0, "material":"ink"},
+    {"type":"cylinder", "x":-0.12, "y":0, "z":0.082, "width":0.042, "height":0.02, "depth":0.042, "rotationRadians":0, "material":"ink"},
+    {"type":"cylinder", "x":-0.12, "y":0.154, "z":0.129, "width":0.191, "height":0.01, "depth":0.191, "rotationRadians":0, "material":"brass", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":-0.12, "y":0.154, "z":0.138, "width":0.179, "height":0.01, "depth":0.179, "rotationRadians":0, "material":"chair-black", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":-0.12, "y":0.154, "z":0.147, "width":0.072, "height":0.01, "depth":0.072, "rotationRadians":0, "material":"ink", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":0.12, "y":0, "z":-0.082, "width":0.042, "height":0.02, "depth":0.042, "rotationRadians":0, "material":"ink"},
+    {"type":"cylinder", "x":0.12, "y":0, "z":0.082, "width":0.042, "height":0.02, "depth":0.042, "rotationRadians":0, "material":"ink"},
+    {"type":"cylinder", "x":0.12, "y":0.154, "z":0.129, "width":0.191, "height":0.01, "depth":0.191, "rotationRadians":0, "material":"brass", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":0.12, "y":0.154, "z":0.138, "width":0.179, "height":0.01, "depth":0.179, "rotationRadians":0, "material":"chair-black", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":0.12, "y":0.154, "z":0.147, "width":0.072, "height":0.01, "depth":0.072, "rotationRadians":0, "material":"ink", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":-0.19, "y":0.276, "z":0.131, "width":0.019, "height":0.015, "depth":0.019, "rotationRadians":0, "material":"brass", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":-0.137, "y":0.276, "z":0.131, "width":0.019, "height":0.015, "depth":0.019, "rotationRadians":0, "material":"brass", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":-0.084, "y":0.276, "z":0.131, "width":0.019, "height":0.015, "depth":0.019, "rotationRadians":0, "material":"brass", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":-0.031, "y":0.276, "z":0.131, "width":0.019, "height":0.015, "depth":0.019, "rotationRadians":0, "material":"brass", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":0.022, "y":0.276, "z":0.131, "width":0.019, "height":0.015, "depth":0.019, "rotationRadians":0, "material":"brass", "pitchRadians":1.570796},
+    {"type":"cylinder", "x":0.075, "y":0.276, "z":0.131, "width":0.019, "height":0.015, "depth":0.019, "rotationRadians":0, "material":"brass", "pitchRadians":1.570796},
+    {"type":"box", "x":-0.111, "y":0.322, "z":0, "width":0.017, "height":0.053, "depth":0.034, "rotationRadians":0, "material":"black-wood"},
+    {"type":"box", "x":0.111, "y":0.322, "z":0, "width":0.017, "height":0.053, "depth":0.034, "rotationRadians":0, "material":"black-wood"},
+    {"type":"box", "x":0, "y":0.365, "z":0, "width":0.236, "height":0.022, "depth":0.034, "rotationRadians":0, "material":"black-wood", "edgeRadius":0.007}
+  ],
+  "collision": {"type":"box", "width":0.528, "depth":0.26}
+}

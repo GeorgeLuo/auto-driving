@@ -1,5 +1,6 @@
 #include "sensor/jpeg.hpp"
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <jpeglib.h>
@@ -26,6 +27,11 @@ static void jpeg_failure(j_common_ptr pointer) {
     longjmp(error->jump,1);
 }
 std::vector<unsigned char> encode_jpeg(const std::vector<unsigned char>& rgb, ImageSize size, double quality) {
+    if (size.width <= 0 || size.width > JPEG_MAX_DIMENSION ||
+        size.height <= 0 || size.height > JPEG_MAX_DIMENSION ||
+        std::uint64_t(size.width)*size.height*3 != rgb.size() ||
+        !(quality >= 0 && quality <= 1))
+        throw std::invalid_argument("Invalid packed RGB image or JPEG quality");
     // libjpeg changes the destination and compressor after setjmp. Keep them off
     // the stack so both remain valid if its error handler jumps back here.
     auto state = std::make_unique<JpegEncoder>();

@@ -15,8 +15,32 @@ std::string new_epoch() {
     static std::atomic<uint64_t> sequence{0};
     return "native-" + std::to_string(monotonic_us()) + "-" + std::to_string(++sequence);
 }
+
+static RcSettings read_rc(const Json& tuning) {
+    require_keys(tuning,{"fullSpeed","reverseRatio","acceleration","brakeDeceleration","coastDeceleration",
+                         "drag","deadband","reverseDelaySeconds","servoRate","servoTimeSeconds","lateralAcceleration"});
+    RcSettings rc;
+    auto read = [&](const char* key, double& field, double low, double high) {
+        if (tuning.contains(key)) field = number(tuning,key,low,high);
+    };
+    read("fullSpeed",rc.full_speed,0,25);
+    if (rc.full_speed > 0 && rc.full_speed < .01)
+        throw std::invalid_argument("fullSpeed must be zero or at least 0.01");
+    read("reverseRatio",rc.reverse_ratio,.05,1);
+    read("acceleration",rc.acceleration,.01,100);
+    read("brakeDeceleration",rc.brake_deceleration,0,100);
+    read("coastDeceleration",rc.coast_deceleration,.01,50);
+    read("drag",rc.drag,0,20);
+    read("deadband",rc.deadband,0,.9);
+    read("reverseDelaySeconds",rc.reverse_delay_seconds,0,5);
+    read("servoRate",rc.servo_rate,.01,100);
+    read("servoTimeSeconds",rc.servo_time_seconds,0,2);
+    read("lateralAcceleration",rc.lateral_acceleration,.01,100);
+    return rc;
+}
+
 FidelitySettings read_fidelity(const Json& settings) {
-    require_keys(settings,{"floorTexture","raisedFloor","startupLagMs"});
+    require_keys(settings,{"floorTexture","raisedFloor","startupLagMs","driveModel","rc"});
     FidelitySettings result;
     if (settings.contains("floorTexture")) {
         const auto& texture = settings.at("floorTexture");
@@ -31,6 +55,12 @@ FidelitySettings read_fidelity(const Json& settings) {
     }
     if (settings.contains("startupLagMs"))
         result.startup_lag_ms = number(settings,"startupLagMs",0,5000);
+    if (settings.contains("driveModel")) {
+        const auto& model = settings.at("driveModel");
+        if (model != "ideal" && model != "rc") throw std::invalid_argument("Invalid driveModel");
+        result.drive_model = model.get<std::string>();
+    }
+    if (settings.contains("rc")) result.rc = read_rc(settings.at("rc"));
     return result;
 }
 
@@ -107,6 +137,13 @@ void World::start_tour(const Json& overrides) {
     pose = tour_pose;
     last_step = {pose,0,0,0,1,false};
     input = {true,false,steering,1};
+    reset_drive();
+}
+
+void World::reset_drive() {
+    display_.reset();
+    rc_ = {};
+    applied_ = {false,false,0,0};
     drive_direction_ = 0;
     lag_remaining_ms_ = applied_speed_ = 0;
 }
@@ -116,7 +153,26 @@ double World::next_step_interval() const {
 }
 
 void World::apply_configuration(Configuration next) {
-    if (next.vehicle.speed == 0) {
+    const auto& old = configuration.fidelity;
+    const auto& updated = next.fidelity;
+    if (old.drive_model != updated.drive_model) {
+        reset_drive();
+    } else if (updated.drive_model == "rc") {
+        if (updated.rc.full_speed == 0) {
+            // Cut power and cancel the interlock. Steering has its own servo.
+            double servo = rc_.servo;
+            reset_drive();
+            rc_.servo = applied_.steering = servo;
+        } else {
+            // A patch preserves the time spent in an active wait. It cannot
+            // re-arm a timer that has already elapsed.
+            if (rc_.lag_remaining > 0)
+                rc_.lag_remaining = std::max(0.,rc_.lag_remaining+(updated.startup_lag_ms-old.startup_lag_ms)/1000);
+            if (rc_.reverse_remaining > 0)
+                rc_.reverse_remaining = std::max(0.,rc_.reverse_remaining+
+                    (updated.rc.reverse_delay_seconds-old.rc.reverse_delay_seconds));
+        }
+    } else if (next.vehicle.speed == 0) {
         drive_direction_ = 0;
         lag_remaining_ms_ = 0;
     } else if (lag_remaining_ms_ > 0) {
@@ -149,9 +205,19 @@ Input World::drive_input(double interval) {
 }
 
 void World::step() {
+    display_.reset();
     const double interval = next_step_interval();
     if (pending_) apply_configuration(std::move(*pending_));
-    last_step = step_vehicle_detailed(pose,drive_input(interval),configuration.vehicle,*configuration.map);
+    const auto& f = configuration.fidelity;
+    if (f.drive_model == "rc") {
+        last_step = step_rc(pose,input,configuration.vehicle,*configuration.map,f.rc,
+                            f.startup_lag_ms/1000,interval,rc_,applied_);
+    } else {
+        applied_ = drive_input(interval);
+        last_step = step_vehicle_detailed(pose,applied_,configuration.vehicle,*configuration.map);
+        if (drive_direction_ == 0 || applied_.throttle == 0)
+            applied_ = {false,false,input.steering,0};
+    }
     applied_speed_ = last_step.signed_distance*configuration.fps;
     pose = last_step.pose;
     ++frame;
@@ -177,7 +243,11 @@ FidelityState World::fidelity_state() const {
     GroundContact ground{};
     if (const auto& floor = configuration.map->raised_floor)
         ground = ground_contact(pose,configuration.vehicle.wheelbase,*floor);
-    return {ground.lift,ground.pitch_up,lag_remaining_ms_,applied_speed_};
+    if (display_)
+        return {ground.lift,ground.pitch_up,display_->lag_ms,applied_speed_,display_->motor_speed};
+    if (configuration.fidelity.drive_model == "rc")
+        return {ground.lift,ground.pitch_up,rc_.lag_remaining*1000,applied_speed_,rc_.speed};
+    return {ground.lift,ground.pitch_up,lag_remaining_ms_,applied_speed_,applied_speed_};
 }
 
 CameraPose World::camera_pose() const {
@@ -188,6 +258,11 @@ CameraPose World::camera_pose() const {
         camera.projection.pitch_down -= state.pitch_up;
     }
     return camera;
+}
+
+Json vehicle_pose_json(const VehiclePose& pose) {
+    return {{"x",pose.position.x},{"z",pose.position.z},
+            {"directionX",pose.direction.x},{"directionZ",pose.direction.z}};
 }
 
 Json World::input_json() const {
@@ -214,8 +289,7 @@ Json World::debug() const {
     return result;
 }
 Json World::native_state() const {
-    Json result = {{"classification","non-sensor"},{"pose",{{"x",pose.position.x},{"z",pose.position.z},
-            {"directionX",pose.direction.x},{"directionZ",pose.direction.z}}},
+    Json result = {{"classification","non-sensor"},{"pose",vehicle_pose_json(pose)},
         {"settings",configuration.document},{"configurationRevision",revision},{"pendingConfiguration",pending_ ? pending_->document : Json(nullptr)},
         {"frameIdentity",identity()},{"simulationTimeSeconds",simulation_time},{"playing",playing},
         {"acceptedCommandSequence",command_sequence},{"appliedCommandSequence",applied_command_sequence}};
@@ -223,6 +297,12 @@ Json World::native_state() const {
         auto state = fidelity_state();
         result["fidelity"] = {{"lift",state.lift},{"pitchUpRadians",state.pitch_up},
                               {"lagRemainingMs",state.lag_remaining_ms},{"appliedSpeedUnitsPerSecond",state.applied_speed}};
+        if (configuration.fidelity.drive_model == "rc") {
+            double duty = (int(applied_.forward)-int(applied_.reverse))*applied_.throttle;
+            result["fidelity"].update({{"motorSpeedUnitsPerSecond",state.motor_speed},{"appliedThrottle",duty},
+                {"appliedSteering",applied_.steering},{"braking",rc_.braking},
+                {"reverseDelayRemainingSeconds",rc_.reverse_remaining},{"tractionLimited",rc_.traction_limited}});
+        }
     }
     return result;
 }

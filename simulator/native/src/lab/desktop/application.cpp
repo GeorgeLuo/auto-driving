@@ -1,5 +1,6 @@
 #include "lab/desktop/application.hpp"
 #include "scene/asset_loader.hpp"
+#include "server/renderers.hpp"
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -14,7 +15,14 @@ constexpr int home_count = 4, options_count = 8;
 }
 
 Json Options::fidelity() const {
-    return {{"floorTexture",textures[texture]},{"raisedFloor",bool(raised)},{"startupLagMs",delays[lag]}};
+    Json settings = {{"floorTexture",textures[texture]},{"raisedFloor",bool(raised)},{"startupLagMs",delays[lag]}};
+    if (motor) settings["driveModel"] = "rc";
+    return settings;
+}
+
+CameraBudget Options::camera_budget() const {
+    auto preset = camera_modes[mode];
+    return sim::camera_budget({preset.width,preset.height,qualities[quality]/100.,Device(device)},rates[rate]);
 }
 
 void Options::adjust(int row, int delta) {
@@ -26,6 +34,13 @@ void Options::adjust(int row, int delta) {
     case 4: lag = cycle(lag,delta,std::size(delays)); break;
     case 5: width = cycle(width,delta,std::size(widths)); break;
     case 6: angle = cycle(angle,delta,std::size(angles)); break;
+    case 8: motor = !motor; break;
+    case 9: light = !light; break;
+    case 10: mode = cycle(mode,delta,std::size(camera_modes)); break;
+    case 11: device = cycle(device,delta,3); break;
+    case 12: rate = cycle(rate,delta,std::size(rates)); break;
+    case 13: quality = cycle(quality,delta,std::size(qualities)); break;
+    case 14: record = !record; break;
     }
 }
 
@@ -42,6 +57,13 @@ std::string Options::value(int row) const {
     case 4: return std::to_string(delays[lag]) + " MS";
     case 5: return std::to_string(widths[width]) + " X " + std::to_string(widths[width]*3/4);
     case 6: return angles[angle];
+    case 8: return motor ? "RC CAR" : "IDEAL";
+    case 9: return light ? "FAST" : "SCENE";
+    case 10: return std::to_string(camera_modes[mode].width)+" X "+std::to_string(camera_modes[mode].height);
+    case 11: return device == 0 ? "NATIVE" : device == 1 ? "PI 4" : "PI 4 BUSY";
+    case 12: return std::to_string(rates[rate])+" HZ";
+    case 13: return std::to_string(qualities[quality])+" / 100";
+    case 14: return record ? "ON" : "OFF";
     default: return "";
     }
 }
@@ -60,6 +82,13 @@ World Application::spawn() const {
     config["scenarioId"] = courses[options_.course].file;
     config["materials"]["seed"] = static_cast<unsigned>(options_.seed);
     config["fidelity"] = options_.fidelity();
+    if (options_.light) {
+        auto& light = config["map"]["light"];
+        if (light.contains("directionals")) {
+            light.erase("points");
+            for (auto& source : light["directionals"]) source["shadowStrength"] = 0;
+        } else light = {{"shadowStrength",0}};
+    }
     return World(config,assets_);
 }
 
@@ -97,14 +126,20 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
         notify("DRIVE FIRST OR DROP A RUN FILE HERE");
         return;
     }
+    queued_.clear();
+    resume_after_steps_ = false;
+    end_recording();
     // Keep the previous run available if a dropped file fails validation.
     drive_.emplace(replay ? World(replay->configuration(),assets_) : spawn(),mode,replay);
     alternate_ = false;
     if (replay) {
         const auto& a = drive_->world().configuration.fidelity;
         if (a.floor_texture != textures[options_.texture] || a.raised_floor != bool(options_.raised) ||
-            a.startup_lag_ms != delays[options_.lag])
-            drive_->compare(options_.fidelity());
+            a.startup_lag_ms != delays[options_.lag] || (a.drive_model == "rc") != bool(options_.motor)) {
+            auto settings = options_.fidelity();
+            settings["driveModel"] = options_.motor ? "rc" : "ideal";
+            drive_->compare(settings);
+        }
         last_ = std::move(replay);
     }
     keys_.fill(false);
@@ -113,9 +148,13 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
     trace_ = false;
     page_ = Page::run;
     flash_ = notice_seconds_ = 0;
+    if (options_.record && mode != Mode::replay) begin_recording();
 }
 
 void Application::home() {
+    queued_.clear();
+    resume_after_steps_ = false;
+    end_recording();
     remember();
     drive_.reset();
     alternate_ = false;
@@ -131,13 +170,13 @@ void Application::activate(int delta) {
         switch (selection_) {
         case 0: start(Mode::drive); break;
         case 1: start(Mode::sprint); break;
-        case 2: page_ = Page::options; selection_ = 0; notice_seconds_ = 0; break;
+        case 2: page_ = Page::options; equipment_ = false; selection_ = 0; notice_seconds_ = 0; break;
         case 3: start(Mode::replay); break;
         }
     } else if (selection_ == options_count-1) home();
     else {
-        options_.adjust(selection_,delta);
-        if (selection_ <= 4) preview_ = spawn();
+        options_.adjust(selection_+(equipment_ ? 8 : 0),delta);
+        if (selection_ <= (equipment_ ? 1 : 4)) preview_ = spawn();
     }
 }
 
@@ -146,17 +185,80 @@ void Application::notify(std::string message) {
     notice_seconds_ = 3.5;
 }
 
+fs::path Application::save_directory() {
+    if (saves_.empty()) {
+        std::unique_ptr<char,decltype(&SDL_free)> pref(SDL_GetPrefPath("Automa","Chase Lab"),SDL_free);
+        if (!pref) throw std::runtime_error(SDL_GetError());
+        saves_ = fs::path(pref.get())/"runs";
+    }
+    fs::create_directories(saves_);
+    return saves_;
+}
+
+Application::~Application() {
+    end_recording();
+    check_export(true);
+}
+
+void Application::begin_recording() {
+    try {
+        auto path = save_directory()/("episode-"+new_epoch());
+        recording_ = std::make_unique<Recording>(path,world(),options_.camera_budget(),make_renderer("software",1));
+        drive_->before_step = [this](const World& before) {
+            auto view = queued_.empty() ? view_ : queued_.front().view;
+            return recording_->sample(before,angles[int(view)]);
+        };
+    } catch (const std::exception& error) {
+        std::cerr << "Recording failed: " << error.what() << '\n';
+        notify("RECORDING FAILED  /  CHECK RUNS DIRECTORY");
+    }
+}
+
+// Keep the sampled key state for each paused tick. On a slow encoder a
+// later key-up must not change or discard a requested step.
+void Application::flush_steps() {
+    while (!queued_.empty()) {
+        auto old = drive_->world().frame;
+        auto step = queued_.front();
+        drive_->single_step(step.keys);
+        if (drive_->world().frame == old) return;
+        queued_.pop_front();
+        if (step.save) save();
+        if (step.finish) end_recording();
+        if (drive_->finished()) queued_.clear();
+    }
+    if (resume_after_steps_) drive_->pause(false);
+    resume_after_steps_ = false;
+}
+
+void Application::end_recording() {
+    if (!recording_) return;
+    drive_->before_step = {};
+    check_export(true);
+    recording_->finish(*drive_->tape());
+    exporting_ = std::move(recording_);
+}
+
+void Application::check_export(bool wait) {
+    if (!exporting_ || (!wait && !exporting_->done())) return;
+    try {
+        exporting_->join();
+        if (fs::exists(exporting_->path())) {
+            std::cout << "Saved episode " << exporting_->path() << std::endl;
+            notify("EPISODE SAVED  /  RUNS DIRECTORY");
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "Episode export failed: " << error.what() << '\n';
+        notify("EPISODE FAILED  /  K SAVES THE TAPE");
+    }
+    exporting_.reset();
+}
+
 void Application::save() {
     const Tape* tape = drive_ ? drive_->tape() : last_.get();
     if (!tape || !tape->size()) { notify("NO DRIVE TO SAVE"); return; }
     try {
-        if (saves_.empty()) {
-            std::unique_ptr<char,decltype(&SDL_free)> pref(SDL_GetPrefPath("Automa","Chase Lab"),SDL_free);
-            if (!pref) throw std::runtime_error(SDL_GetError());
-            saves_ = fs::path(pref.get())/"runs";
-        }
-        fs::create_directories(saves_);
-        auto path = saves_/("drive-"+std::to_string(monotonic_us())+".json");
+        auto path = save_directory()/("drive-"+std::to_string(monotonic_us())+".json");
         if (fs::exists(path)) throw std::runtime_error("Drive file already exists");
         tape->save(path);
         std::cout << "Saved " << path << std::endl;
@@ -177,7 +279,12 @@ Keys Application::keys() const {
 
 void Application::key(SDL_Scancode code) {
     if (page_ != Page::run) {
-        if (page_ == Page::options && selection_ == 2 && code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_0) {
+        if (page_ == Page::options && code == SDL_SCANCODE_TAB) {
+            equipment_ = !equipment_;
+            selection_ = seed_digits_ = 0;
+            return;
+        }
+        if (page_ == Page::options && !equipment_ && selection_ == 2 && code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_0) {
             int digit = (code-SDL_SCANCODE_1+1)%10;
             options_.seed = seed_digits_ ? 10*options_.seed+digit : digit;
             seed_digits_ = (seed_digits_+1)%3;
@@ -209,6 +316,7 @@ void Application::key(SDL_Scancode code) {
     if (code == SDL_SCANCODE_Z) zoom_ = !zoom_;
     if (code == SDL_SCANCODE_T && drive_->mode() != Mode::watch) trace_ = !trace_;
     if (drive_->mode() == Mode::watch) {
+        if (code == SDL_SCANCODE_V) options_.adjust(10,1);
         if (code == SDL_SCANCODE_ESCAPE) running_ = false;
         return;
     }
@@ -222,12 +330,28 @@ void Application::key(SDL_Scancode code) {
         break;
     case SDL_SCANCODE_ESCAPE: home(); break;
     case SDL_SCANCODE_P:
-        drive_->pause(!drive_->paused());
+        if (queued_.empty()) drive_->pause(!drive_->paused());
+        else resume_after_steps_ = !resume_after_steps_;
         keys_.fill(false);
         break;
-    case SDL_SCANCODE_PERIOD: drive_->single_step(keys()); break;
+    case SDL_SCANCODE_PERIOD:
+        if (drive_->paused() && !drive_->finished()) {
+            if (queued_.size() == 128) notify("STEP QUEUE FULL");
+            else {
+                queued_.push_back({keys(),view_});
+                flush_steps();
+            }
+        }
+        break;
     case SDL_SCANCODE_R: remember(); start(drive_->mode()); break;
-    case SDL_SCANCODE_K: save(); break;
+    case SDL_SCANCODE_K:
+        if (queued_.empty()) save();
+        else queued_.back().save = true;
+        break;
+    case SDL_SCANCODE_F:
+        if (queued_.empty()) end_recording();
+        else queued_.back().finish = true;
+        break;
     case SDL_SCANCODE_L: remember(); start(Mode::replay); break;
     default: break;
     }
@@ -250,6 +374,11 @@ void Application::click(SDL_Point point, bool pressed) {
             key(SDL_SCANCODE_C);
         return;
     }
+    if (page_ == Page::options && pressed && point.x >= 48 && point.x < 494 &&
+        point.y >= 90 && point.y < 145) {
+        if ((point.x >= 271) != equipment_) key(SDL_SCANCODE_TAB);
+        return;
+    }
     int y = page_ == Page::home ? 300 : 154;
     int stride = page_ == Page::home ? 78 : 63;
     if (point.x < 48 || point.x >= 494 || point.y < y ||
@@ -262,11 +391,17 @@ void Application::click(SDL_Point point, bool pressed) {
 }
 
 void Application::handle(const SDL_Event& event) {
+    if (remote_rtt_us_ && !drive_ && event.type != SDL_DROPFILE) {
+        if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN &&
+            event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)) running_ = false;
+        return;
+    }
     switch (event.type) {
     case SDL_QUIT: running_ = false; break;
     case SDL_WINDOWEVENT:
         if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
             keys_.fill(false);
+            resume_after_steps_ = false;
             if (drive_) drive_->pause(true);
         }
         break;
@@ -285,7 +420,7 @@ void Application::handle(const SDL_Event& event) {
         break;
     case SDL_DROPFILE: {
         std::unique_ptr<char,decltype(&SDL_free)> file(event.drop.file,SDL_free);
-        if (!file || page_ != Page::home) return;
+        if (!file || remote_rtt_us_ || page_ != Page::home) return;
         try { replay_file(file.get()); }
         catch (const std::exception& error) {
             std::cerr << "Replay failed: " << error.what() << '\n';
@@ -307,26 +442,50 @@ const Metrics& Application::metrics() const {
 
 View Application::angle() const {
     if (page_ == Page::home) return View::preview;
+    if (page_ == Page::options && equipment_) return selection_ >= 2 ? View::front : View::follow;
     if (page_ == Page::options)
         return selection_ == 6 ? static_cast<View>(options_.angle) : View::follow;
     return view_;
 }
 
+bool Application::visible_image() const {
+    return frame_ && frame_->matches(world(),angle(),requested_width_,requested_height_);
+}
+
 bool Application::current_image() const {
-    return frame_ && frame_->matches(world(),angle()) && frame_->step == requested_step_;
+    return !awaiting_exposure_ && visible_image() && frame_->step == requested_step_;
 }
 
 void Application::update(double elapsed) {
+    if (remote_rtt_us_ && !drive_) return;
     notice_seconds_ -= elapsed;
     flash_ -= elapsed;
+    check_export(false);
     if (drive_) {
         bool was_finished = drive_->finished();
-        drive_->advance(elapsed,keys());
+        if (!queued_.empty()) flush_steps();
+        else drive_->advance(elapsed,keys());
         if (drive_->finished() && !was_finished) trace_ = false;
+        if (recording_ && (drive_->finished() || recording_->done() || recording_->full(world().frame)))
+            end_recording();
         if (metrics().in_contact) flash_ = .25;
     }
+    update_camera();
+}
+
+void Application::update_camera() {
     const auto& w = world();
-    int width = page_ == Page::run ? widths[options_.width] : 640;
+    auto budget = options_.camera_budget();
+    bool front = angle() == View::front;
+    int width = front ? budget.image.width : page_ == Page::run ? widths[options_.width] : 640;
+    int height = front ? budget.image.height : width*3/4;
+    auto now = monotonic_us();
+    bool changed = w.configuration.map != requested_map_ || angle() != requested_view_ ||
+                   width != requested_width_ || height != requested_height_;
+    if (changed) {
+        delayed_.reset();
+        next_exposure_us_ = 0;
+    }
     // A frame counter alone cannot change the image. Reuse stationary
     // views (including a delayed start and sustained contact).
     bool moved = requested_pose_.position.x != w.pose.position.x ||
@@ -334,26 +493,31 @@ void Application::update(double elapsed) {
                  requested_pose_.direction.x != w.pose.direction.x ||
                  requested_pose_.direction.z != w.pose.direction.z;
     bool car = angle() == View::follow || angle() == View::overhead;
-    bool controls = car && (requested_steering_ != w.input.steering || requested_reverse_ != w.input.reverse);
-    if (w.configuration.map != requested_map_ || moved || controls ||
-        angle() != requested_view_ || width != requested_width_) {
-        views_.request(w,angle(),width);
+    auto applied = w.applied_input();
+    bool controls = car && (requested_steering_ != applied.steering || requested_reverse_ != applied.reverse);
+    awaiting_exposure_ = !changed && (moved || controls) && now < next_exposure_us_;
+    if (changed || ((moved || controls) && !awaiting_exposure_)) {
+        views_.request(w,angle(),width,height,now+(front ? budget.latency_us() : 0));
+        next_exposure_us_ = front ? now+budget.period_us*budget.slots : 0;
         requested_map_ = w.configuration.map;
         requested_pose_ = w.pose;
-        requested_steering_ = w.input.steering;
-        requested_reverse_ = w.input.reverse;
+        requested_steering_ = applied.steering;
+        requested_reverse_ = applied.reverse;
         requested_step_ = w.frame;
         requested_view_ = angle();
         requested_width_ = width;
+        requested_height_ = height;
     }
     auto result = views_.take();
-    if (result && result->matches(w,angle()) && result->size.width == width) {
-        if (!image_ || result->size.width != frame_->size.width)
-            image_ = canvas_.texture(width,result->size.height,SDL_PIXELFORMAT_RGB24);
-        if (SDL_UpdateTexture(image_.get(),nullptr,result->rgb.data(),width*3) < 0)
+    if (result && result->matches(w,angle(),width,height))
+        delayed_ = std::move(result);
+    if (delayed_ && now >= delayed_->available_us) {
+        if (!image_ || width != frame_->size.width || height != frame_->size.height)
+            image_ = canvas_.texture(width,height,SDL_PIXELFORMAT_RGB24);
+        if (SDL_UpdateTexture(image_.get(),nullptr,delayed_->rgb.data(),width*3) < 0)
             throw std::runtime_error(SDL_GetError());
-        result->rgb.clear();
-        frame_ = std::move(result);
+        delayed_->rgb.clear();
+        frame_ = std::exchange(delayed_,std::nullopt);
     }
 }
 }

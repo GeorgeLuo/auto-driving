@@ -2,6 +2,7 @@
 #include "lab/survey.hpp"
 #include "lab/tape.hpp"
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -46,6 +47,9 @@ public:
     static constexpr double sprint_seconds = 45;
 
     Drive(World initial, Mode mode, std::shared_ptr<const Tape> source = {});
+    // Only for a local recording. Return false to hold a tick until
+    // acquisition can accept the complete pre-command observation.
+    std::function<bool(const World&)> before_step;
     void advance(double elapsed_seconds, Keys keys);
     void single_step(Keys keys);
     void pause(bool paused);
@@ -73,6 +77,6 @@ private:
     double accumulated_ = 0;
     bool finished_ = false;
 
-    void step(Keys keys);
+    bool step(Keys keys);
 };
 }

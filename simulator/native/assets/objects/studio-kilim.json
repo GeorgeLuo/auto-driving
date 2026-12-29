@@ -1,0 +1,8 @@
+{
+  "visuals": [
+    {"type":"box", "x":0, "y":0, "z":0, "width":1.94, "height":0.009, "depth":2.86, "rotationRadians":0, "material":"tile-kilim"},
+    {"type":"box", "x":0, "y":0.001, "z":-1.44, "width":1.93, "height":0.005, "depth":0.022, "rotationRadians":0, "material":"linen"},
+    {"type":"box", "x":0, "y":0.001, "z":1.44, "width":1.93, "height":0.005, "depth":0.022, "rotationRadians":0, "material":"linen"}
+  ],
+  "collision": null
+}

@@ -276,6 +276,20 @@ void test_fidelity(const std::filesystem::path& default_map,
           "Floor appearance alone preserves turn validity");
     check(texture.config.at("sensor_metadata") == result.config.at("sensor_metadata"),
           "Changing camera pose preserves sensor intrinsics");
+    TempDir rc("rc");
+    f["driveModel"] = "rc";
+    f["rc"] = {{"fullSpeed",3.2}};
+    auto motor = generate(rc);
+    auto frames = read_jsonl(rc.path / "trajectory.jsonl");
+    check(!motor.valid_for_turn_id && motor.config["summary"]["variable_speed_model"], "RC invalid for constant speed");
+    check_no_evaluator_leakage(motor.config,frames);
+    check(motor.config.at("evaluator_metadata").at("vehicle").at("speed_units_per_second") == 3.2,
+          "RC full scale speed");
+    auto& last = frames.back().at("evaluator").at("fidelity");
+    check(last.at("motor_speed_units_per_second") > 0 &&
+          last.at("actuator").at("steering") < .5 &&
+          frames.back().at("sensor").at("applied_control").at("steering") == .5,
+          "RC motor response and commanded servo target");
     f["raisedFloor"] = nullptr;
     rejects([&]{ sim::dataset::load_episode_spec(spec, default_map.parent_path()); }, "null fidelity patch");
 }

@@ -1,13 +1,15 @@
 #include "scene/asset_loader.hpp"
 #include "scene/asset_json.hpp"
 #include "scene/material.hpp"
+#include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace sim {
 namespace {
 VisualPart read_part(const Json& json) {
     require_keys(json,{"type","x","y","z","width","depth","height","rotationRadians",
-                       "pitchRadians","rollRadians","material"});
+                       "pitchRadians","rollRadians","material","edgeRadius"});
     static const std::unordered_map<std::string,Shape> shapes{
         {"box",Shape::box}, {"cylinder",Shape::cylinder}, {"ellipsoid",Shape::ellipsoid},
         {"strip",Shape::strip},
@@ -24,6 +26,10 @@ VisualPart read_part(const Json& json) {
     part.rotation = number(json,"rotationRadians",-2*pi,2*pi);
     if (json.contains("pitchRadians")) part.pitch = number(json,"pitchRadians",-2*pi,2*pi);
     if (json.contains("rollRadians")) part.roll = number(json,"rollRadians",-2*pi,2*pi);
+    if (json.contains("edgeRadius")) {
+        if (part.shape != Shape::box) throw std::invalid_argument("Expected a box for edgeRadius");
+        part.edge_radius = number(json,"edgeRadius",0,.5*std::min({part.width,part.height,part.depth}));
+    }
     part.material = json.at("material").get<std::string>();
     return part;
 }
@@ -58,9 +64,11 @@ AssetCatalog load_asset_catalog(const std::filesystem::path& directory) {
     const auto materials = read_json(directory/"materials.json");
     if (!materials.is_object()) throw std::invalid_argument("Expected named materials");
     for (const auto& [name,json] : materials.items()) {
-        require_keys(json,{"baseColor","texture"});
-        catalog.materials.emplace(name,Material{rgb_color(json.at("baseColor")),
-                                               read_texture(json.at("texture"),directory)});
+        require_keys(json,{"baseColor","texture","specular","emission"});
+        Material material{rgb_color(json.at("baseColor")),read_texture(json.at("texture"),directory)};
+        if (json.contains("specular")) material.specular = number(json,"specular",0,1);
+        if (json.contains("emission")) material.emission = number(json,"emission",0,4);
+        catalog.materials.emplace(name,std::move(material));
     }
     for (const auto* name : {"floor","obstacle","wall","sky"})
         if (!catalog.materials.count(name))

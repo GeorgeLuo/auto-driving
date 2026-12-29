@@ -4,19 +4,6 @@
 #include <stdexcept>
 
 namespace sim {
-ImageRequest image_request(const Json& options) {
-    if (!options.is_object()) throw std::invalid_argument("Image options must be an object");
-    if (options.value("actorId",std::string("chaser")) != "chaser" ||
-        options.value("cameraId",std::string("front_camera")) != "front_camera")
-        throw std::invalid_argument("Only chaser/front_camera is supported");
-    if (options.value("imageFormat",std::string("image/jpeg")) != "image/jpeg")
-        throw std::invalid_argument("Only image/jpeg is supported");
-    ImageRequest request;
-    if (options.contains("width")) request.width = static_cast<int>(std::round(number(options,"width",80,640)));
-    if (options.contains("height")) request.height = static_cast<int>(std::round(number(options,"height",60,480)));
-    if (options.contains("quality")) request.quality = number(options,"quality",.4,.9);
-    return request;
-}
 static std::string base64(const std::vector<unsigned char>& bytes) {
     static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string output; output.reserve((bytes.size()+2)/3*4);
@@ -30,13 +17,18 @@ static std::string base64(const std::vector<unsigned char>& bytes) {
     }
     return output;
 }
-std::vector<unsigned char> render_rgb(const World& world, const Renderer& renderer, int width, int height) {
-    if (width < 1 || height < 1 || width > 640 || height > 480)
-        throw std::invalid_argument("Invalid render dimensions");
-    auto linear = renderer.render(world.configuration.map,world.camera_pose(),{width,height});
-    if (linear.size.width != width || linear.size.height != height)
+std::vector<unsigned char> render_rgb(const Renderer& renderer, const std::shared_ptr<const Map>& scene,
+                                      const CameraPose& camera, ImageSize size, const CameraSampler& sampler) {
+    auto linear = renderer.render(scene,camera,size);
+    if (linear.size.width != size.width || linear.size.height != size.height)
         throw std::runtime_error("Renderer returned unexpected image dimensions");
-    return world.configuration.camera_sampler->apply(linear);
+    return sampler.apply(linear);
+}
+std::vector<unsigned char> render_rgb(const World& world, const Renderer& renderer, int width, int height) {
+    if (width < 1 || height < 1 || width > ImageRequest::max_width || height > ImageRequest::max_height)
+        throw std::invalid_argument("Invalid render dimensions");
+    return render_rgb(renderer,world.configuration.map,world.camera_pose(),{width,height},
+                      *world.configuration.camera_sampler);
 }
 std::vector<unsigned char> render_jpeg(const World& world, const Renderer& renderer, const ImageRequest& request) {
     return encode_jpeg(render_rgb(world,renderer,request.width,request.height),
@@ -75,10 +67,13 @@ Json stream_frame(const World& world, const Renderer& renderer, const ImageReque
 Json usage() {
     Json camera = {{"supported",true},
         {"actors",{"chaser"}},{"cameras",{"front_camera"}},{"imageFormat","image/jpeg"},
-        {"dropPolicies",{"latest-frame"}},{"bounds",{{"width",{80,640}},{"height",{60,480}},{"maxRateHz",{1,30}}}}};
+        {"dropPolicies",{"latest-frame"}},
+        {"bounds",{{"width",{ImageRequest::min_width,ImageRequest::max_width}},
+                   {"height",{ImageRequest::min_height,ImageRequest::max_height}},
+                   {"maxRateHz",{CameraBudget::min_hz,CameraBudget::max_hz}}}}};
     return {{"gameId","chase"},{"backend","native"},{"protocol",{{"cameraStream",camera}}},
         {"commands",{"set-chaser-input","set-chaser-control-source","configure","load-map","reset","step"}},
-        {"queries",{"atomic-evaluation-capture","native-state"}}};
+        {"queries",{"atomic-evaluation-capture","native-state","camera-profile"}}};
 }
 Json command(World& world, const std::string& id, const Json& payload) {
     if (id == "set-chaser-input") {
@@ -107,14 +102,11 @@ Json command(World& world, const std::string& id, const Json& payload) {
         return {{"source","ws"}};
     }
     if (id == "configure") return world.configure(payload);
-    if (id == "load-map") {
-        if (world.playing) throw std::invalid_argument("Pause before replacing the map");
-        World replacement(payload,world.assets); replacement.playing = false; world = std::move(replacement);
-        return world.identity();
-    }
-    if (id == "reset") {
-        bool playing = world.playing;
-        World replacement(world.configuration.document,world.assets); replacement.playing = playing; world = std::move(replacement);
+    if (id == "load-map" || id == "reset") {
+        if (id == "load-map" && world.playing) throw std::invalid_argument("Pause before replacing the map");
+        World replacement(id == "load-map" ? payload : world.configuration.document,world.assets);
+        replacement.playing = world.playing;
+        world = std::move(replacement);
         return world.identity();
     }
     if (id == "step") {

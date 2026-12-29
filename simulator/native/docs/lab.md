@@ -29,9 +29,9 @@ Move the Linux binary with its sibling `Resources` directory. Linux uses
 the system SDL2 and JPEG libraries. For command-line examples on macOS,
 set `app="simulator/native/build/Chase Lab.app/Contents/MacOS/Chase Lab"`
 or point it into the relocated app. To check the resources and presenter
-without a visible window, run `"$app" --smoke-test`. On macOS this creates
-a hidden window with the system video driver. On a Linux machine without
-a display, use `SDL_VIDEODRIVER=dummy "$app" --smoke-test`. A successful
+without a window, run `"$app" --smoke-test`. This renders the menu and
+driving sequence to an SDL software surface using the event queue. It
+does not test the window server or graphics acceleration. A successful
 run reports completion after the rendering threads and SDL shut down.
 
 ## Controls
@@ -43,16 +43,17 @@ Esc accepts the settings and returns to the menu. Esc at the menu quits.
 | In a drive | Action |
 | --- | --- |
 | W / S, A / D or arrows | Forward / reverse and left / right. At 60 Hz, steering takes 12 ticks to go from centre to full lock and 8 ticks to return. |
-| Shift, Space | Hold Shift for 32% throttle. Space stops and centres steering. |
+| Shift, Space | Hold Shift for 32% throttle. Space centres the steering and sends neutral (stop in Ideal, coast in RC). |
 | P, period | Pause or play. While paused, hold the desired controls and press period to step one tick. Losing focus pauses a local run and clears keys. |
 | 1, 2, 3, 4 | Front camera, follow, north-up overhead, rear. C, Tab or a click on the image cycles views. |
 | M, Z | M or a click on the map switches the known floor and ground truth. Z switches the fixed overview and a 2× view centred on the car. |
 | T | Show or hide the last four simulated seconds. A click on the instrument panel also toggles this trace. |
 | R, L | Restart the current mode from spawn, or replay the drive from the beginning. |
+| F | Finish an active player episode. |
 | K | Save the recorded commands through this step. At the menu K saves the last run. |
 | Esc | Return to the menu with the run available for replay. Save before starting another drive or quitting. |
 
-Choose from five courses starting with [Switchyard](../maps/switchyard.json).
+Choose from six courses starting with [Switchyard](../maps/switchyard.json).
 The desktop uses each map's filename stem as its scenario ID to distinguish
 the two showcase variants. The desktop seed (initially 7) sets
 `materials.seed`. It changes procedural patterns that use that seed. It
@@ -64,13 +65,13 @@ adds a traversable platform. **Start lag** delays motor engagement. See
 
 The main step counter, timer and instruments follow simulation time. Local
 drives use fixed steps with at most eight catch-up steps per display update.
-A long stall slows the run without skipping commands. **Render size** sets
-the desktop image resolution. Reduce it for faster refresh. The display can
+A long stall slows the run without skipping commands. **View size** sets
+the spectator resolution. Reduce it for faster refresh. The display can
 skip intermediate poses while rendering. **Image** identifies the rendered
 step. **Held** means the same view still applies at a later step.
 
 - **Camera RGB** is the front camera before JPEG at the selected resolution.
-  Other views and previews show explicitly labelled ground truth. The car
+  The remaining angles show explicitly labelled ground truth. The car
   model and observer lighting exist only in display copies of the scene.
 - **Known floor** accumulates a [virtual planar scan](survey.md) registered
   with exact pose. Dark cells are unknown, teal is observed free floor,
@@ -80,7 +81,7 @@ step. **Held** means the same view still applies at a later step.
   layers never changes the scan, score, sensors or vehicle.
 - **U** means a Chase world unit (roughly a metre). Speed in U/s uses the
   last step’s signed planar travel per simulated second. The direction label
-  shows the command.
+  shows the command locally and motor duty in the remote view.
   The trace compares commanded throttle (gold) and travel as a fraction of
   full speed (teal). Red bands mark contact-limited steps. Steering is
   positive left. Lift is in U, body pitch in degrees and delay in simulated ms.
@@ -101,8 +102,8 @@ step. **Held** means the same view still applies at a later step.
    the first 12 powered steps are stationary. Step 13 moves. By powered step
    30 the car is on the pad. Press T to inspect the response and K to save.
 3. Return to Options, set just lag to 0 and choose Replay. **A** uses the
-   recording. **B** applies the current floor, pad and lag to the same map,
-   seed and step-by-step commands. B exists only when these settings differ.
+   recording. **B** applies the current drivetrain, floor, pad and lag to
+   the same map, lighting, seed and step-by-step commands. B exists only when these settings differ.
    Press B to swap worlds. In ground truth the other path is gold. The
    display reports current and peak planar separation, then the root mean
    square gap at the finish. Verification compares A with the recorded
@@ -140,3 +141,63 @@ Coverage and trails sample the states the window actually observes, so
 skipped frames can change them. A new simulation epoch clears the survey.
 The HUD, exact pose and extra views stay out of the camera feed. Use the
 standard headless server for unattended timing runs to avoid display work.
+
+## Track, vehicle and sensors
+
+In Options, click the tabs or press Tab to switch between **Track** and
+**Car + Video**. The six courses include [Studio](studio.md), a furnished
+room with a window, colored lights and a mix of soft and sharp shadows.
+Use **Scene** lighting for the authored map. **Fast** removes local lamps
+and directional shadows when creating the scene. It leaves the obstacles
+in place. View size changes the follow, overhead and rear display only.
+The RC camera size controls the front RGB view and episode JPEGs. Wide
+frames are letterboxed. The JPEG quality setting changes encoding, not
+the uncompressed preview.
+
+**Ideal** uses the original per-frame speed. [RC Car](rc.md) adds motor
+torque, drag, servo and traction constraints. Releasing the controls in
+RC lets the vehicle coast. Pressing Space sends neutral with centered
+steering. To brake, request the opposite direction. Release before the
+reverse interlock expires to avoid backing up. The RC steering bar shows
+the servo response and the gold marker indicates the target. The motion
+trace compares the requested throttle with travel as a fraction of full speed.
+
+Choose a [camera mode and modeled device](camera.md). The preview panel
+shows the scheduled rate and estimated latency. The simulator applies
+those delays to the front view. An observer angle, the known-floor survey,
+and the true map are independent of this camera pipeline. Use the front
+angle and hide privileged evidence from policies when evaluating agents.
+See [remote viewing and agent control](remote.md) for separate processes.
+
+## Record a player episode
+
+1. Set **Record Run** to **On** in **Car + Video**. Select a camera
+   resolution, device, rate and JPEG quality. Start a free drive or sprint.
+2. Drive normally. **REC** confirms capture. **REC / SYNC** means the
+   camera worker is catching up. The simulated clock waits to
+   keep exposures on their sampling grid. Lower the sample rate or resolution
+   for a smoother drive. Use P and period to inspect individual ticks.
+   **Queue** counts pending steps (up to 128). Each stores its keys and
+   view. K and F apply after the steps requested so far. Let the queue
+   drain before leaving the drive to include those steps in the run.
+3. Press F to finish the recording and keep driving. Returning to the menu,
+   restarting, replaying, finishing the drive or quitting also closes it.
+   Wait for the export confirmation or clean process exit before moving
+   files. K still saves a separate command tape. The recording option stays
+   selected for the next drive.
+
+Each `episode-*` directory appears in the same location as saved tapes
+or under `--runs-dir`. [Episode files](trial.md) contain pre-command front
+camera JPEGs and every control tick. The player can be looking at any
+angle. Each sampled row identifies this view. The JPEG contains the car's
+front observation. It excludes the HUD and any spectator camera.
+`sourceTimeUs` and `availableTimeUs` are simulated capture and earliest
+modeled delivery times. To build causal training examples, join each
+command only to frames available by its decision time. Unobserved ticks
+have null image references. Keep evaluator labels and the tape separate.
+
+The live recorder finalizes automatically at 20,000 ticks, 4,096 images or
+about 128 MiB of compressed data, whichever comes first. A run that
+outlasts the recording can still be saved as a command tape. Live JPEGs
+are buffered until export. An abnormal exit may lose them. Use a fresh
+output location with space for both frames and timeline metadata.

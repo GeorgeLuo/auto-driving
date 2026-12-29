@@ -8,7 +8,7 @@
 namespace {
 constexpr auto usage =
     "usage: native-sim-replay <run.json> [--floor-texture map|plain|wood|carpet]\n"
-    "                         [--startup-lag-ms 0..5000] [--raised-floor true|false]\n"
+    "                         [--startup-lag-ms 0..5000] [--raised-floor true|false] [--drive-model ideal|rc]\n"
     "Verify the drive from spawn. Options also compare the same commands under changed fidelity.\n";
 
 sim::Json overrides(int argc, char** argv) {
@@ -19,6 +19,7 @@ sim::Json overrides(int argc, char** argv) {
         std::string value = argv[i+1];
         auto fields = result.size();
         if (option == "--floor-texture") result["floorTexture"] = value;
+        else if (option == "--drive-model") result["driveModel"] = value;
         else if (option == "--startup-lag-ms") {
             std::size_t end = 0;
             double ms;

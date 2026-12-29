@@ -1,11 +1,18 @@
 #include "lab/desktop/canvas.hpp"
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
 
 namespace sim::lab {
+std::string decimal_text(double value, int digits) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(digits) << value;
+    return out.str();
+}
+
 namespace {
 // Original single-stroke lettering on a ten-unit cap height. A space
 // separates coordinates, M lifts the pen and Q adds a quadratic curve.

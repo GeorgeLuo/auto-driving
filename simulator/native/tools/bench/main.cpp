@@ -35,7 +35,7 @@ Options parse(int argc, char** argv) {
             return argv[i];
         };
         if (flag == "--help") {
-            std::cout << "usage: native-sim-bench [--map chaser-depth-obstacles|showcase-boxes|showcase|stress|FILE]\n"
+            std::cout << "usage: native-sim-bench [--map chaser-depth-obstacles|showcase-boxes|showcase|room-run6|switchyard|studio|stress|FILE]\n"
                          "                        [--frames N] [--warmup N] [--width W] [--height H]\n"
                          "                        [--full-only] [--hash]\n";
             std::exit(0);
@@ -172,6 +172,8 @@ void run(std::string_view name, const std::filesystem::path& path, bool stress_s
 
     auto unshadowed = scene;
     for (auto& light : unshadowed.light.directionals) light.shadow_strength = 0;
+    for (auto& light : unshadowed.light.points) light.shadow_strength = 0;
+    unshadowed.light.contact_strength = 0;
     const auto flat = without_textures(unshadowed);
     auto render_pass = [&](sim::Map variant) {
         auto map = std::make_shared<const sim::Map>(std::move(variant));
@@ -215,7 +217,8 @@ int main(int argc, char** argv) {
             for (auto name : maps) run_bundled(name,options,assets);
             if (std::filesystem::exists(map_dir/"room-run6.json"))
                 run_bundled("room-run6",options,assets);
-        } else if (options.map == "room-run6" || std::find(maps.begin(),maps.end(),options.map) != maps.end()) {
+        } else if (options.map == "room-run6" || options.map == "studio" || options.map == "switchyard" ||
+                   std::find(maps.begin(),maps.end(),options.map) != maps.end()) {
             run_bundled(options.map,options,assets);
         } else {
             const auto path = std::filesystem::path(options.map);

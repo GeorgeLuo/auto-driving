@@ -68,9 +68,20 @@ jobs:
         working-directory: ${{ runner.temp }}
         shell: cmake -P {0}
         run: |
-          execute_process(
-            COMMAND "./Desktop test/Chase Lab.app/Contents/MacOS/Chase Lab" --smoke-test
-            TIMEOUT 45 COMMAND_ERROR_IS_FATAL ANY)
+          set(app "./Desktop test/Chase Lab.app/Contents/MacOS/Chase Lab")
+          execute_process(COMMAND "${app}" --help TIMEOUT 10
+            RESULT_VARIABLE startup OUTPUT_VARIABLE usage)
+          if(NOT startup STREQUAL "0" OR NOT usage MATCHES "--smoke-test")
+            message(FATAL_ERROR "App startup failed before SDL initialization (${startup})")
+          endif()
+          execute_process(COMMAND "${app}" --smoke-test TIMEOUT 45
+            OUTPUT_VARIABLE result ERROR_VARIABLE stages RESULT_VARIABLE status)
+          message("${stages}")
+          if(NOT status STREQUAL "0" OR NOT result MATCHES "Chase Lab smoke passed")
+            string(REGEX MATCHALL "Smoke [^\n]+" checkpoints "${stages}")
+            message(FATAL_ERROR "App smoke failed (${status}) after [${checkpoints}]")
+          endif()
+          message(STATUS "${result}")
       - uses: actions/upload-artifact@v7
         with:
           name: Chase-Lab-macOS-${{ runner.arch }}

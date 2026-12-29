@@ -8,16 +8,8 @@
 
 namespace sim::lab {
 namespace {
-constexpr Color ink{11,19,28,255}, panel{20,32,44,255}, raised{33,49,63,255};
-constexpr Color light{237,244,246,255}, grey{162,184,198,255}, edge{53,74,88,255};
-constexpr Color mint{75,238,199,255}, gold{255,198,80,255}, coral{255,112,90,255};
+using namespace palette;
 constexpr Color shade{8,16,24,224};
-
-std::string number(double value, int digits = 2) {
-    std::ostringstream out;
-    out << std::fixed << std::setprecision(digits) << value;
-    return out.str();
-}
 
 std::string clock_text(double seconds) {
     auto ticks = int64_t(std::round(std::max(0.,seconds)*100));
@@ -68,9 +60,15 @@ void Application::hint(int x, std::string_view key, std::string_view label, SDL_
 
 void Application::camera() {
     Rect area = page_ == Page::run ? video_box : preview_box;
-    if (frame_ && frame_->matches(world(),angle()) && frame_->size.width == requested_width_)
+    if (visible_image()) {
+        const int height = area.w*requested_height_/requested_width_;
+        if (height != area.h) {
+            canvas_.fill(area,panel);
+            area.y += (area.h-height)/2;
+            area.h = height;
+        }
         canvas_.image(image_.get(),area);
-    else {
+    } else {
         canvas_.fill(area,panel);
         canvas_.text(area.x+28,area.y+area.h/2,"FOCUSING...",15,grey,1);
     }
@@ -103,13 +101,18 @@ void Application::menu() {
         static constexpr const char* tips[][2] = {
             {"EXPLORE AT YOUR OWN PACE.","SAVE AND REPLAY EVERY INPUT."},
             {"SCAN FREE FLOOR IN 45 SECONDS.","EACH CONTACT COSTS 2 POINTS."},
-            {"CHOOSE A COURSE AND SEED.","TUNE THE FLOOR AND MOTOR DELAY."},
+            {"CHOOSE A COURSE AND SEED.","TUNE RC, LIGHTS AND CAPTURE."},
             {"REPEAT OR DROP A SAVED JSON RUN.","CHANGE FLOOR, PAD OR LAG FOR B."}
         };
         for (int i=0;i<2;++i) c.text(49,652+i*29,tips[selection_][i],13,i ? grey : light);
     } else {
-        c.text(48,99,"OPTIONS",30,light,2);
-        const char* labels[] = {"COURSE","FLOOR","SEED","RAISED PAD","START LAG","RENDER SIZE","FIRST VIEW","DONE"};
+        c.text(54,106,"TRACK",19,equipment_ ? grey : light,2);
+        c.text(289,106,"CAR + VIDEO",19,equipment_ ? light : grey,1);
+        c.fill({48,139,446,3},edge);
+        c.fill({equipment_ ? 271 : 48,139,223,3},mint);
+        const char* track[] = {"COURSE","FLOOR","SEED","RAISED PAD","START LAG","VIEW SIZE","FIRST VIEW","DONE"};
+        const char* car[] = {"DRIVETRAIN","LIGHTING","RC CAMERA","DEVICE","SAMPLE RATE","JPEG QUALITY","RECORD RUN","DONE"};
+        const auto& labels = equipment_ ? car : track;
         for (int i=0;i<8;++i) {
             int y = 154+i*63;
             bool active = selection_ == i;
@@ -118,23 +121,37 @@ void Application::menu() {
             c.text(66,y+19,labels[i],15,fg);
             if (i == 7) continue;
             c.text(259,y+20,"<",13,active ? ink : grey);
-            auto value = options_.value(i);
+            auto value = options_.value(i+(equipment_ ? 8 : 0));
             c.text(367-c.measure(value,14)/2,y+20,value,14,active ? ink : mint);
             c.right(475,y+20,">",13,active ? ink : grey);
         }
-        const char* help[] = {"FIVE NATIVE SCENES","VISUAL MATERIAL ONLY","TYPE A MATERIAL SEED 0-999",
-            "DRIVE OVER A BEVELLED PLATFORM","DELAY FROM REST OR REVERSAL","DISPLAY PIXELS ONLY",
+        const char* help[] = {"SIX NATIVE SCENES","VISUAL MATERIAL ONLY","TYPE A MATERIAL SEED 0-999",
+            "DRIVE OVER A BEVELLED PLATFORM","DELAY FROM REST OR REVERSAL","SPECTATOR VIEWS ONLY",
             "1-4 ALSO CHANGE VIEW ON TRACK","APPLIES TO NEW DRIVES"};
-        c.text(49,675,help[selection_],13,gold);
+        const char* tips[] = {"RC ADDS INERTIA, GRIP AND SERVO LAG","OMIT LAMP AND SUN SHADOW RAYS",
+            "FRONT SENSOR AND SAVED IMAGES","PI 4 TIMING IS AN ESTIMATE",
+            "FRONT VIEW AND EPISODE SAMPLES","ENCODED FRAMES ONLY",
+            "FRONT JPEG + EACH CONTROL TICK","APPLIES TO NEW DRIVES"};
+        c.text(49,675,equipment_ ? tips[selection_] : help[selection_],13,gold);
     }
 
     camera();
-    badge(c,553,117,"GROUND TRUTH  /  PREVIEW",light);
+    badge(c,553,117,angle() == View::front ? "FRONT RGB  /  PREVIEW" : "GROUND TRUTH  /  PREVIEW",light);
     c.fill({536,628,704,86},panel);
-    c.text(559,648,options_.value(0),20,light,1);
-    c.text(559,683,"SEED "+options_.value(2)+"   /   FLOOR "+options_.value(1),12,grey,1);
-    c.right(1217,650,"PAD "+options_.value(3),14,options_.raised ? gold : grey);
-    c.right(1217,683,"LAG "+options_.value(4),12,grey,1);
+    if (!home && equipment_) {
+        auto budget = options_.camera_budget();
+        c.text(559,648,options_.value(8)+"   /   "+options_.value(11),17,light,1);
+        c.text(559,683,"CAMERA "+options_.value(10)+"   /   "+decimal_text(budget.requested_hz/budget.slots,1)+" HZ",12,mint);
+        c.right(1217,649,"REC "+options_.value(14),14,options_.record ? coral : grey);
+        c.right(1217,683,options_.device ? "EST. "+decimal_text(budget.latency_us()/1000.,1)+" MS" : "NO DEVICE DELAY",12,gold);
+    } else {
+        c.text(559,648,options_.value(0),20,light,1);
+        c.text(559,683,"SEED "+options_.value(2)+"   /   FLOOR "+options_.value(1),12,grey,1);
+        c.right(1217,650,"PAD "+options_.value(3),14,options_.raised ? gold : grey);
+        c.right(1217,683,"LAG "+options_.value(4),12,grey,1);
+        if (home) badge(c,553,579,options_.value(8)+"  /  "+options_.value(11)+(options_.record ? "  /  REC ON" : ""),
+                        options_.record ? coral : mint);
+    }
 
     c.line(48,735,1240,735,edge);
     hint(48,"W S","SELECT");
@@ -143,7 +160,10 @@ void Application::menu() {
     if (home) {
         hint(450,"K","SAVE LAST",SDL_SCANCODE_K);
         hint(680,"ESC","QUIT",SDL_SCANCODE_ESCAPE);
-    } else hint(450,"ESC","DONE",SDL_SCANCODE_ESCAPE);
+    } else {
+        hint(450,"TAB","SWITCH PANEL",SDL_SCANCODE_TAB);
+        hint(722,"ESC","DONE",SDL_SCANCODE_ESCAPE);
+    }
     c.right(1240,762,"CLICK OR USE KEYS",12,grey,2);
 }
 
@@ -293,9 +313,9 @@ void Application::comparison_bar() {
     c.fill({40,677,864,45},shade);
     c.text(53,692,alternate_ ? "B  OPTIONS" : "A  RECORDED",13,alternate_ ? gold : mint,1);
     c.text(232,693,surface+(f.raised_floor ? " + PAD" : " / FLAT")+" / "+
-           number(f.startup_lag_ms,0)+" MS",12,light);
+           decimal_text(f.startup_lag_ms,0)+" MS / "+(f.drive_model == "rc" ? "RC" : "IDEAL"),12,light);
     if (!drive_->finished() || drive_->verified())
-        c.right(890,693,"GAP "+number(gap.current,3)+" U   MAX "+number(gap.peak,3)+" U",12,gold);
+        c.right(890,693,"GAP "+decimal_text(gap.current,3)+" U   MAX "+decimal_text(gap.peak,3)+" U",12,gold);
     else c.right(890,693,"UNVERIFIED",12,coral);
 }
 
@@ -311,20 +331,28 @@ void Application::hud() {
     const char* modes[] = {"FREE DRIVE","SURVEY SPRINT","REPLAY","WS WATCH"};
     mark(c,24,21);
     c.text(73,24,scenario(world),15,light,1);
-    c.text(300,24,modes[int(drive.mode())],14,mint,1);
+    c.text(300,24,remote_rtt_us_ ? "REMOTE VIEW" : modes[int(drive.mode())],14,mint,1);
     c.text(526,24,"STEP "+std::to_string(world.frame),13,grey);
     double time = sprint ? Drive::sprint_seconds - world.simulation_time : world.simulation_time;
     c.right(920,21,clock_text(time),19,sprint && time<10 ? gold : light);
     c.circle(951,32,5,drive.paused() ? gold : mint);
     c.text(968,25,drive.finished() ? "FINISHED" : drive.paused() ? "PAUSED" : "LIVE",13,light,1);
-    c.right(1256,25,"SEED "+std::to_string(world.configuration.document["materials"]["seed"].get<uint32_t>()),12,grey);
+    if (!queued_.empty()) c.right(1256,25,"QUEUE "+std::to_string(queued_.size()),12,gold);
+    else if (recording_) c.right(1256,25,recording_->waiting() ? "REC  /  SYNC" : "REC  /  F END",12,coral);
+    else if (exporting_) c.right(1256,25,"EXPORTING",12,gold);
+    else c.right(1256,25,"SEED "+std::to_string(world.configuration.document["materials"]["seed"].get<uint32_t>()),12,grey);
 
     camera();
     auto angle_label = std::to_string(int(view_)+1)+"  "+angles[int(view_)];
     bool sensor = view_ == View::front;
-    badge(c,40,80,angle_label+(sensor ? "  /  CAMERA RGB" : "  /  GROUND TRUTH"),sensor ? mint : gold);
+    if (sensor) {
+        angle_label += remote_rtt_us_ ? "  /  LOCAL RGB  " : "  /  CAMERA RGB  ";
+        angle_label += options_.value(10);
+        if (options_.device) angle_label += "  /  "+options_.value(11)+" EST.";
+    } else angle_label += "  /  GROUND TRUTH";
+    badge(c,40,80,angle_label,sensor ? mint : gold);
     if (drive.comparison()) comparison_bar();
-    if (frame_ && frame_->matches(world,view_))
+    if (visible_image())
         badge(c,40,drive.comparison() ? 119 : 688,"IMAGE "+std::to_string(frame_->step)+
               (current_image() && frame_->step < world.frame ? "  /  HELD" : ""),light);
     if (trace_) history();
@@ -332,7 +360,7 @@ void Application::hud() {
         c.fill({24,64,896,5},coral);
         badge(c,380,626,(replay || watch) ? "CONTACT LIMITED" : "CONTACT  /  BACK OUT",coral);
     } else if (f.lag_remaining_ms > 0)
-        badge(c,470,626,"ENGAGING  "+number(f.lag_remaining_ms,0)+" MS",gold);
+        badge(c,470,626,"ENGAGING  "+decimal_text(f.lag_remaining_ms,0)+" MS",gold);
 
     c.fill({936,64,320,672},panel);
     c.text(952,82,truth_ ? "GROUND TRUTH" : "KNOWN FLOOR",15,truth_ ? gold : mint,1);
@@ -343,39 +371,46 @@ void Application::hud() {
 
     if (sprint) {
         c.text(952,468,"SCORE",12,gold);
-        c.right(1240,464,number(drive.score(),1),19,gold);
+        c.right(1240,464,decimal_text(drive.score(),1),19,gold);
     } else {
         c.text(952,467,watch ? "WS COMMAND" : "TRAVEL",12,grey);
         c.right(1240,465,watch ? std::to_string(world.applied_command_sequence)
-                               : number(m.distance,1)+" U",15,light);
+                               : decimal_text(m.distance,1)+" U",15,light);
     }
     c.text(952,497,"FREE AREA",12,grey);
-    c.right(1240,495,number(m.survey.free_area(),1)+" SQ U",15,mint);
+    c.right(1240,495,decimal_text(m.survey.free_area(),1)+" SQ U",15,mint);
     c.text(952,527,watch ? "CONTACT" : "CONTACTS",12,grey);
     c.right(1240,525,watch ? (m.in_contact ? "YES" : "NO") : std::to_string(m.contacts),15,
             m.in_contact ? coral : light);
     c.line(952,555,1240,555,edge);
 
-    c.text(952,577,number(f.applied_speed),28,light);
+    c.text(952,577,decimal_text(f.applied_speed,2),28,light);
     c.text(1111,590,"U/S",13,grey);
     c.right(1240,581,world.input.forward ? "FWD" : world.input.reverse ? "REV" : "IDLE",16,gold);
     c.fill({952,627,288,5},edge);
-    int steering = int(-144*world.input.steering);
+    int steering = int(-144*world.applied_input().steering);
     c.fill({1096+std::min(0,steering),627,std::abs(steering),5},mint);
     c.fill({1095+steering,622,3,15},light);
     c.text(952,645,"L",11,grey);
-    c.text(1041,645,"STEERING",11,grey,2);
+    if (settings.drive_model == "rc") {
+        int target = int(-144*world.input.steering);
+        if (!remote_rtt_us_) c.fill({1094+target,617,5,3},gold);
+        c.text(1033,645,"RC SERVO",11,mint,2);
+    } else c.text(1041,645,"STEERING",11,grey,2);
     c.right(1240,645,"R",11,grey);
-    c.text(952,679,"LIFT "+number(f.lift,3)+" U",12,settings.raised_floor ? gold : grey);
-    c.right(1240,679,"LAG "+number(settings.startup_lag_ms,0)+" MS",12,grey);
-    c.text(952,706,"PITCH "+number(f.pitch_up*180/pi,1)+" DEG",12,grey);
-    c.right(1240,706,"STEP "+number(world.configuration.fps,0)+" HZ",12,grey);
+    c.text(952,679,"LIFT "+decimal_text(f.lift,3)+" U",12,settings.raised_floor ? gold : grey);
+    c.right(1240,679,"LAG "+decimal_text(settings.startup_lag_ms,0)+" MS",12,grey);
+    c.text(952,706,"PITCH "+decimal_text(f.pitch_up*180/pi,1)+" DEG",12,grey);
+    c.right(1240,706,"STEP "+decimal_text(world.configuration.fps,0)+" HZ",12,grey);
 
     if (watch) {
         hint(24,"C","VIEW",SDL_SCANCODE_C);
         hint(180,"M","MAP",SDL_SCANCODE_M);
-        hint(340,"ESC","CLOSE",SDL_SCANCODE_ESCAPE);
-        c.right(1256,761,"READ ONLY   /   CONTROL VIA WEBSOCKET",13,gold);
+        hint(320,"V","RES",SDL_SCANCODE_V);
+        hint(444,"ESC","CLOSE",SDL_SCANCODE_ESCAPE);
+        if (remote_rtt_us_)
+            c.right(1256,761,"READ ONLY   /   LOCAL RENDER   /   RTT "+decimal_text(*remote_rtt_us_/1000.,1)+" MS",13,gold);
+        else c.right(1256,761,"READ ONLY   /   CONTROL VIA WEBSOCKET",13,gold);
     } else {
         if (replay || drive.finished()) hint(24,"L","REPLAY",SDL_SCANCODE_L);
         else hint(24,"WASD","DRIVE");
@@ -388,7 +423,7 @@ void Application::hud() {
         hint(728,"T","TRACE",SDL_SCANCODE_T);
         hint(858,"K","SAVE",SDL_SCANCODE_K);
         hint(976,"ESC","MENU",SDL_SCANCODE_ESCAPE);
-        if (!replay && !drive.finished()) hint(1120,"SPACE","STOP");
+        if (!replay && !drive.finished()) hint(1110,"SPACE",settings.drive_model == "rc" ? "COAST" : "STOP");
     }
 
     if (drive.paused() && !watch && !trace_) {
@@ -397,13 +432,13 @@ void Application::hud() {
         std::string title = "PAUSED";
         if (drive.finished()) {
             if (replay) title = drive.verified() ? (drive.comparison() ? "A VERIFIED" : "VERIFIED") : "REPLAY DIFFERS";
-            else title = sprint ? "SCORE  "+number(drive.score(),1) : "TAPE FULL";
+            else title = sprint ? "SCORE  "+decimal_text(drive.score(),1) : "TAPE FULL";
         }
         c.text(66,473,title,22,gold,1);
         if (!drive.finished()) guide(c,66,522,"P  /  .","RESUME  /  STEP");
         else if (sprint) guide(c,66,522,"45 S","-2 PER CONTACT");
         else if (drive.comparison() && drive.verified())
-            guide(c,66,522,"RMS GAP",number(drive.comparison()->gap.rms(),3)+" U");
+            guide(c,66,522,"RMS GAP",decimal_text(drive.comparison()->gap.rms(),3)+" U");
         else guide(c,66,522,"STEP",std::to_string(world.frame));
         guide(c,66,556,"R  /  L","RESET  /  REPLAY");
         guide(c,66,590,"K",replay ? "SAVE ORIGINAL" : "SAVE RUN");
@@ -414,7 +449,11 @@ void Application::hud() {
 void Application::draw() {
     shortcuts_.clear();
     canvas_.clear(ink);
-    if (page_ == Page::run) hud();
+    if (remote_rtt_us_ && !drive_) {
+        mark(canvas_,48,36);
+        canvas_.text(96,39,"CONNECTING TO NATIVE HOST...",15,mint,1);
+        hint(48,"ESC","CLOSE");
+    } else if (page_ == Page::run) hud();
     else menu();
     if (notice_seconds_ > 0) {
         if (page_ == Page::run) badge(canvas_,878-canvas_.measure(notice_,12,1),80,notice_,gold);

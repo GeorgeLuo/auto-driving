@@ -9,13 +9,16 @@ struct FidelitySettings {
     std::string floor_texture = "map";
     bool raised_floor = false;
     double startup_lag_ms = 0;
+    std::string drive_model = "ideal";
+    RcSettings rc{};
 };
 
 FidelitySettings read_fidelity(const Json& settings);
 
 struct FidelityState {
     double lift = 0, pitch_up = 0; // Map units and radians relative to level.
-    double lag_remaining_ms = 0, applied_speed = 0; // Signed map units per simulated second.
+    double lag_remaining_ms = 0, applied_speed = 0; // Signed horizontal map units per simulated second.
+    double motor_speed = 0; // Signed end-of-tick surface speed in RC, applied_speed in ideal.
 };
 
 struct Configuration {
@@ -27,6 +30,9 @@ struct Configuration {
     double camera_height, fps;
     FidelitySettings fidelity{};
 };
+
+// Display and evaluator pose, with a direction vector in the horizontal plane.
+Json vehicle_pose_json(const VehiclePose& pose);
 
 struct World {
     std::string epoch;
@@ -46,6 +52,16 @@ struct World {
     void step();
     Json configure(const Json& patch);
     FidelityState fidelity_state() const;
+    // Last tick's mean signed motor duty (direction flags and magnitude)
+    // and final normalized steering servo position. Neutral has throttle zero.
+    Input applied_input() const { return applied_; }
+    // For an observer's local display copy only. Does not command the drive,
+    // advance simulation time or restore the physical state.
+    void set_display_motion(double speed, Input applied, double lag_ms = 0, double motor_speed = 0) {
+        applied_speed_ = speed;
+        applied_ = applied;
+        display_ = DisplayMotion{lag_ms,motor_speed};
+    }
     CameraPose camera_pose() const;
     Json state() const;
     Json debug() const;
@@ -55,8 +71,13 @@ struct World {
     Json native_state() const;
 private:
     std::optional<Configuration> pending_;
+    Input applied_{false,false,0,0};
+    struct DisplayMotion { double lag_ms, motor_speed; };
+    std::optional<DisplayMotion> display_;
+    RcState rc_{};
     int drive_direction_ = 0;
     double lag_remaining_ms_ = 0, applied_speed_ = 0;
+    void reset_drive();
     void apply_configuration(Configuration next);
     Input drive_input(double interval);
 };

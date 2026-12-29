@@ -115,6 +115,9 @@ void round_trip(const Json& config, const Assets& assets, const fs::path& path, 
     check((result.at("peakLift") > 0) == enhanced && (result.at("peakAbsPitchRadians") > 0) == enhanced,
           "Platform lift and pitch");
 
+    auto motor = replay(loaded,assets,{{"driveModel","rc"},{"rc",{{"fullSpeed",2.3}}}});
+    check(motor.at("verified") && motor.at("counterfactual").at("fidelity").at("driveModel") == "rc" &&
+          motor.at("separation").at("max") > .1, "RC replay under common commands");
     auto visual = replay(loaded, assets, {{"floorTexture","plain"}});
     check(visual.at("separation").at("max") == 0, "Texture alone preserves path");
     check(visual.at("counterfactual").at("fidelity").at("raisedFloor") == enhanced, "Keep other opt-ins");
@@ -138,6 +141,8 @@ void round_trip(const Json& config, const Assets& assets, const fs::path& path, 
     check(gap.at("max") >= gap.at("rms") && gap.at("rms") > 0 && gap.at("final") > 0, "Lag changes path");
     rejects([&] { replay(loaded, assets, {{"fps",20}}); }, "override outside fidelity");
     rejects([&] { replay(loaded, assets, {{"startupLagMs",-1}}); }, "negative lag");
+    rejects([&] { replay(loaded, assets, nullptr); }, "null overrides");
+    rejects([&] { replay(loaded, assets, {{"rc",{{"drag",nullptr}}}}); }, "null nested override");
     doc["runs"][1][2] = .5; // Change idle steering without changing the trajectory.
     write(path, doc.dump());
     auto changed = replay(Tape::load(path), assets, changes);

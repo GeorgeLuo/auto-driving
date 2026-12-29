@@ -29,7 +29,10 @@ Move the Linux binary with its sibling `Resources` directory. Linux uses
 the system SDL2 and JPEG libraries. For command-line examples on macOS,
 set `app="simulator/native/build/Chase Lab.app/Contents/MacOS/Chase Lab"`
 or point it into the relocated app. To check the resources and presenter
-without a visible window, run `SDL_VIDEODRIVER=dummy "$app" --smoke-test`.
+without a visible window, run `"$app" --smoke-test`. On macOS this creates
+a hidden window with the system video driver. On a Linux machine without
+a display, use `SDL_VIDEODRIVER=dummy "$app" --smoke-test`. A successful
+run reports completion after the rendering threads and SDL shut down.
 
 ## Controls
 

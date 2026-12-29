@@ -66,9 +66,11 @@ jobs:
       - name: Launch the extracted app and check shutdown
         timeout-minutes: 2
         working-directory: ${{ runner.temp }}
-        env:
-          SDL_VIDEODRIVER: dummy
-        run: '"Desktop test/Chase Lab.app/Contents/MacOS/Chase Lab" --smoke-test'
+        shell: cmake -P {0}
+        run: |
+          execute_process(
+            COMMAND "./Desktop test/Chase Lab.app/Contents/MacOS/Chase Lab" --smoke-test
+            TIMEOUT 45 COMMAND_ERROR_IS_FATAL ANY)
       - uses: actions/upload-artifact@v7
         with:
           name: Chase-Lab-macOS-${{ runner.arch }}

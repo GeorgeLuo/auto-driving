@@ -92,9 +92,11 @@ void smoke(Application& app) {
         app.draw();
     };
     show();
+    std::cerr << "Smoke presented the main menu\n";
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RETURN);
     for (size_t i=0;i<std::size(courses);++i) {
         key(SDL_SCANCODE_RIGHT);
+        std::cerr << "Smoke loading " << courses[(i+1)%std::size(courses)].file << '\n';
         show();
         check(app.world().configuration.document.at("scenarioId") == courses[(i+1)%std::size(courses)].file,"scene change");
     }
@@ -102,6 +104,7 @@ void smoke(Application& app) {
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_8); key(SDL_SCANCODE_5); key(SDL_SCANCODE_2);
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT);
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); key(SDL_SCANCODE_RIGHT);
+    std::cerr << "Smoke starting the manual drive\n";
     key(SDL_SCANCODE_ESCAPE); key(SDL_SCANCODE_RETURN); key(SDL_SCANCODE_P);
     key(SDL_SCANCODE_W);
     for (int i=0;i<12;++i) key(SDL_SCANCODE_PERIOD);
@@ -117,7 +120,9 @@ void smoke(Application& app) {
     show();
     check(app.world().frame == 30 && app.world().last_step.signed_distance > 0 &&
           app.world().fidelity_state().lift > .05,"manual drive");
+    std::cerr << "Smoke cycling cameras\n";
     for (int i=0;i<3;++i) { key(SDL_SCANCODE_C); show(); }
+    std::cerr << "Smoke replaying commands\n";
     key(SDL_SCANCODE_L);
     events(app);
     for (int i=0;i<30;++i) app.update(1./60);
@@ -128,11 +133,17 @@ void smoke(Application& app) {
     check(SDL_PushEvent(&quit) == 1,"quit request");
     events(app);
     check(!app.running(),"shutdown");
-    std::cout << "Chase Lab smoke passed\n";
+    std::cerr << "Smoke handled quit, shutting down\n";
 }
 
-int run(const Arguments& args) {
+void run(const Arguments& args) {
+    if (args.smoke) {
+        std::cerr << "Smoke initializing SDL\n";
+        // A hidden software window needs no GPU-backed framebuffer.
+        SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION,"0");
+    }
     Video video;
+    if (args.smoke) std::cerr << "Smoke creating window with " << SDL_GetCurrentVideoDriver() << '\n';
     SDL_Rect area{};
     int width = 1280;
     if (!args.smoke && SDL_GetDisplayUsableBounds(0,&area) == 0)
@@ -143,17 +154,23 @@ int run(const Arguments& args) {
         SDL_DestroyWindow);
     if (!window) throw std::runtime_error(SDL_GetError());
     SDL_SetWindowMinimumSize(window.get(),800,500);
+    if (args.smoke) std::cerr << "Smoke creating software renderer\n";
     std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> display(
         SDL_CreateRenderer(window.get(),-1,args.smoke ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED),
         SDL_DestroyRenderer);
     if (!display) display.reset(SDL_CreateRenderer(window.get(),-1,SDL_RENDERER_SOFTWARE));
     if (!display) throw std::runtime_error(SDL_GetError());
 
+    if (args.smoke) std::cerr << "Smoke loading app resources\n";
     auto root = resources();
     unsigned workers = std::clamp(std::thread::hardware_concurrency(),1u,args.port ? 2u : 4u);
     if (std::getenv("AUTOMA_NATIVE_RENDER_WORKERS")) workers = 0;
     Application app(display.get(),root,args.saves,make_renderer("software",workers));
-    if (args.smoke) { smoke(app); return 0; }
+    if (args.smoke) {
+        std::cerr << "Smoke rendering menu preview\n";
+        smoke(app);
+        return;
+    }
     std::unique_ptr<Server> server;
     if (args.port) {
         auto config = args.config.empty() ? root/"maps/chaser-depth-obstacles.json" : args.config;
@@ -185,13 +202,17 @@ int run(const Arguments& args) {
         auto spent = monotonic_us()-now;
         if (spent < budget) SDL_Delay(Uint32((budget-spent)/1000));
     }
-    return 0;
 }
 }
 
 int main(int argc, char** argv) {
-    try { return run(parse(argc,argv)); }
-    catch (const std::exception& error) {
+    try {
+        const auto args = parse(argc,argv);
+        run(args);
+        // Count success only after the view workers join and SDL has quit.
+        if (args.smoke) std::cout << "Chase Lab smoke passed" << std::endl;
+        return 0;
+    } catch (const std::exception& error) {
         std::cerr << "Chase Lab: " << error.what() << '\n';
         return 1;
     }

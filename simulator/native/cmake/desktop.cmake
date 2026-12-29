@@ -27,6 +27,7 @@ set(notices
   "${ixwebsocket_SOURCE_DIR}/LICENSE.txt")
 set(notice_file "${CMAKE_CURRENT_BINARY_DIR}/ThirdParty.txt")
 file(WRITE "${notice_file}" "Chase Lab uses SDL 2 (zlib license) and libjpeg-turbo.\n"
+  "Builds using sdl2-compat also use SDL 3 (both under the zlib license).\n"
   "This software is based in part on the work of the Independent JPEG Group.\n")
 file(APPEND "${notice_file}" "\n${ix_transport_notice}\n")
 foreach(file IN LISTS notices)
@@ -43,9 +44,16 @@ add_custom_command(TARGET chase-lab POST_BUILD
 if(APPLE)
   set(bundle_script "${CMAKE_CURRENT_LIST_DIR}/bundle.sh")
   set_property(TARGET chase-lab APPEND PROPERTY LINK_DEPENDS "${bundle_script}")
-  target_link_options(chase-lab PRIVATE -Wl,-headerpad_max_install_names)
+  # Some SDL 2 installations are compatibility libraries that load SDL 3
+  # at runtime. Keep the search path relative to the relocated executable.
+  find_library(LAB_SDL3_LIBRARY NAMES SDL3.0 SDL3)
+  if(LAB_SDL3_LIBRARY)
+    set_property(TARGET chase-lab APPEND PROPERTY LINK_DEPENDS "${LAB_SDL3_LIBRARY}")
+  endif()
+  target_link_options(chase-lab PRIVATE -Wl,-headerpad_max_install_names
+    "-Wl,-rpath,@executable_path/../Frameworks")
   add_custom_command(TARGET chase-lab POST_BUILD
     COMMAND bash "${bundle_script}" "$<TARGET_BUNDLE_DIR:chase-lab>" "$<TARGET_FILE:chase-lab>"
-      "$<TARGET_FILE:SDL2::SDL2>" "$<TARGET_FILE:JPEG::JPEG>"
+      "$<TARGET_FILE:SDL2::SDL2>" "$<TARGET_FILE:JPEG::JPEG>" "${LAB_SDL3_LIBRARY}"
     VERBATIM)
 endif()

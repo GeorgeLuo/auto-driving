@@ -34,10 +34,15 @@ locally from the repository root.
 ```sh
 brew install cmake jpeg-turbo sdl2
 cmake -S simulator/native -B simulator/native/build -DCMAKE_BUILD_TYPE=Release \
-  -DNATIVE_SIM_LAB=ON -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo);$(brew --prefix sdl2)"
+  -DNATIVE_SIM_LAB=ON -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo);$(brew --prefix sdl2);$(brew --prefix)"
 cmake --build simulator/native/build --target chase-lab --parallel 2
 open "simulator/native/build/Chase Lab.app"
 ```
+
+Some installations supply SDL 2 through `sdl2-compat`, which loads SDL 3
+at startup. The macOS build bundles that runtime when needed. If it is
+outside the search path, add `-DLAB_SDL3_LIBRARY="$(brew --prefix sdl3)/lib/libSDL3.0.dylib"`
+to the configure command. Native SDL 2 builds have no SDL 3 dependency.
 
 On Linux, install `libsdl2-dev` (SDL 2.0.18+) alongside the build dependencies
 below. Enable `-DNATIVE_SIM_LAB=ON`, build `chase-lab` and launch

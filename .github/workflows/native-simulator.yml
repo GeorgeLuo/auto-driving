@@ -52,7 +52,7 @@ jobs:
         run: |
           cmake -S simulator/native -B build -DCMAKE_BUILD_TYPE=Release \
             -DNATIVE_SIM_LAB=ON \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo);$(brew --prefix sdl2)"
+            -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo);$(brew --prefix sdl2);$(brew --prefix)"
       - name: Build and sign the app
         timeout-minutes: 8
         run: cmake --build build --target chase-lab --parallel 2
@@ -71,11 +71,13 @@ jobs:
         working-directory: ${{ runner.temp }}
         shell: cmake -P {0}
         run: |
-          set(app "./Desktop test/Chase Lab.app/Contents/MacOS/Chase Lab")
+          set(contents "${CMAKE_CURRENT_BINARY_DIR}/Desktop test/Chase Lab.app/Contents")
+          set(app "${contents}/MacOS/Chase Lab")
+          file(GLOB libraries RELATIVE "${contents}/Frameworks" "${contents}/Frameworks/*.dylib")
           execute_process(COMMAND "${app}" --help TIMEOUT 10
-            RESULT_VARIABLE startup OUTPUT_VARIABLE usage)
+            RESULT_VARIABLE startup OUTPUT_VARIABLE usage ERROR_VARIABLE diagnostics)
           if(NOT startup STREQUAL "0" OR NOT usage MATCHES "--smoke-test")
-            message(FATAL_ERROR "App startup failed before SDL initialization (${startup})")
+            message(FATAL_ERROR "App startup failed (${startup}) with [${libraries}] ${diagnostics}")
           endif()
           execute_process(COMMAND "${app}" --smoke-test TIMEOUT 45
             OUTPUT_VARIABLE result ERROR_VARIABLE stages RESULT_VARIABLE status)

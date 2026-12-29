@@ -46,13 +46,13 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: brew install jpeg-turbo sdl2
+        run: brew install jpeg-turbo
       - name: Configure the app
         timeout-minutes: 3
         run: |
           cmake -S simulator/native -B build -DCMAKE_BUILD_TYPE=Release \
             -DNATIVE_SIM_LAB=ON \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo);$(brew --prefix sdl2);$(brew --prefix)"
+            -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo)"
       - name: Build and sign the app
         timeout-minutes: 8
         run: cmake --build build --target chase-lab --parallel 2
@@ -77,7 +77,7 @@ jobs:
           execute_process(COMMAND "${app}" --help TIMEOUT 10
             RESULT_VARIABLE startup OUTPUT_VARIABLE usage ERROR_VARIABLE diagnostics)
           if(NOT startup STREQUAL "0" OR NOT usage MATCHES "--smoke-test")
-            message(FATAL_ERROR "App startup failed (${startup}) with [${libraries}] ${diagnostics}")
+            message(FATAL_ERROR "App startup failed (${startup}) with [${libraries}] ${usage} ${diagnostics}")
           endif()
           execute_process(COMMAND "${app}" --smoke-test TIMEOUT 45
             OUTPUT_VARIABLE result ERROR_VARIABLE stages RESULT_VARIABLE status)

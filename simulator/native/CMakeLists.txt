@@ -143,12 +143,11 @@ lab_tool(ghost)
 
 option(NATIVE_SIM_LAB "Build the interactive Chase Lab desktop app" OFF)
 if(NATIVE_SIM_LAB)
-  find_package(SDL2 2.0.18 CONFIG REQUIRED)
   add_executable(chase-lab MACOSX_BUNDLE src/lab/desktop/main.cpp src/lab/desktop/remote.cpp
     src/lab/desktop/application.cpp src/lab/desktop/canvas.cpp src/lab/desktop/display.cpp
     src/lab/desktop/inspect.cpp)
   target_compile_options(chase-lab PRIVATE -Wall -Wextra -Wpedantic)
-  target_link_libraries(chase-lab PRIVATE sim_lab sim_server SDL2::SDL2)
+  target_link_libraries(chase-lab PRIVATE sim_lab sim_server)
   include(cmake/desktop.cmake)
   add_test(NAME native_sim_desktop COMMAND chase-lab --smoke-test)
   set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 45)

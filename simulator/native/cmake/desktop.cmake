@@ -1,6 +1,17 @@
 # The desktop locates its resources relative to the executable, including
 # when Finder launches a relocated bundle with an unrelated working directory.
 if(APPLE)
+  # Homebrew can provide SDL 2 through a compatibility library that loads
+  # SDL 3 before main. Link native SDL 2 directly for a relocatable app.
+  set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+  set(SDL_STATIC ON CACHE BOOL "" FORCE)
+  set(SDL_TEST OFF CACHE BOOL "" FORCE)
+  set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(lab_sdl
+    URL https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-2.32.4
+    TLS_VERIFY TRUE)
+  FetchContent_MakeAvailable(lab_sdl)
+  target_link_libraries(chase-lab PRIVATE SDL2::SDL2-static)
   set_target_properties(chase-lab PROPERTIES OUTPUT_NAME "Chase Lab"
     MACOSX_BUNDLE_BUNDLE_NAME "Chase Lab"
     MACOSX_BUNDLE_GUI_IDENTIFIER "org.automa.chase-lab"
@@ -9,6 +20,8 @@ if(APPLE)
     SKIP_BUILD_RPATH YES)
   set(resources "$<TARGET_BUNDLE_CONTENT_DIR:chase-lab>/Resources")
 else()
+  find_package(SDL2 2.0.18 CONFIG REQUIRED)
+  target_link_libraries(chase-lab PRIVATE SDL2::SDL2)
   set(resources "$<TARGET_FILE_DIR:chase-lab>/Resources")
 endif()
 file(GLOB_RECURSE lab_files CONFIGURE_DEPENDS "assets/*" "maps/*.json")
@@ -25,9 +38,11 @@ set(notices
   "third_party/stb_image/LICENSE"
   "${json_SOURCE_DIR}/LICENSE.MIT"
   "${ixwebsocket_SOURCE_DIR}/LICENSE.txt")
+if(APPLE)
+  list(APPEND notices "${lab_sdl_SOURCE_DIR}/LICENSE.txt")
+endif()
 set(notice_file "${CMAKE_CURRENT_BINARY_DIR}/ThirdParty.txt")
 file(WRITE "${notice_file}" "Chase Lab uses SDL 2 (zlib license) and libjpeg-turbo.\n"
-  "Builds using sdl2-compat also use SDL 3 (both under the zlib license).\n"
   "This software is based in part on the work of the Independent JPEG Group.\n")
 file(APPEND "${notice_file}" "\n${ix_transport_notice}\n")
 foreach(file IN LISTS notices)
@@ -44,16 +59,9 @@ add_custom_command(TARGET chase-lab POST_BUILD
 if(APPLE)
   set(bundle_script "${CMAKE_CURRENT_LIST_DIR}/bundle.sh")
   set_property(TARGET chase-lab APPEND PROPERTY LINK_DEPENDS "${bundle_script}")
-  # Some SDL 2 installations are compatibility libraries that load SDL 3
-  # at runtime. Keep the search path relative to the relocated executable.
-  find_library(LAB_SDL3_LIBRARY NAMES SDL3.0 SDL3)
-  if(LAB_SDL3_LIBRARY)
-    set_property(TARGET chase-lab APPEND PROPERTY LINK_DEPENDS "${LAB_SDL3_LIBRARY}")
-  endif()
-  target_link_options(chase-lab PRIVATE -Wl,-headerpad_max_install_names
-    "-Wl,-rpath,@executable_path/../Frameworks")
+  target_link_options(chase-lab PRIVATE -Wl,-headerpad_max_install_names)
   add_custom_command(TARGET chase-lab POST_BUILD
     COMMAND bash "${bundle_script}" "$<TARGET_BUNDLE_DIR:chase-lab>" "$<TARGET_FILE:chase-lab>"
-      "$<TARGET_FILE:SDL2::SDL2>" "$<TARGET_FILE:JPEG::JPEG>" "${LAB_SDL3_LIBRARY}"
+      "$<TARGET_FILE:JPEG::JPEG>"
     VERBATIM)
 endif()

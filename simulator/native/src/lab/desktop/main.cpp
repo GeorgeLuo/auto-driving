@@ -36,7 +36,7 @@ Arguments parse(int argc, char** argv) {
     Arguments args;
     for (int i=1;i<argc;++i) {
         std::string flag = argv[i];
-        if (flag == "--help") { std::cout << usage; std::exit(0); }
+        if (flag == "--help") { std::cout << usage << std::flush; std::exit(0); }
         if (flag == "--smoke-test") { args.smoke = true; continue; }
         if (++i == argc || !*argv[i]) throw std::invalid_argument("Missing value for "+flag);
         if (flag == "--runs-dir") args.saves = argv[i];
@@ -79,8 +79,7 @@ fs::path resources() {
 }
 
 #ifdef __APPLE__
-// Static dependency inspection misses libraries opened at runtime, for
-// example by an SDL compatibility layer. Check the relocated process too.
+// Check the relocated process as well as the linker's dependency list.
 void check_libraries(const fs::path& resources) {
     const auto frameworks = fs::canonical(resources).parent_path()/"Frameworks";
     const auto count = _dyld_image_count();
@@ -88,8 +87,9 @@ void check_libraries(const fs::path& resources) {
         auto path = _dyld_get_image_name(i);
         if (!path) continue;
         auto name = fs::path(path).filename().string();
-        if (name.rfind("libSDL",0) != 0 && name.rfind("libjpeg",0) != 0 &&
-            name != "SDL3" && name != "SDL2") continue;
+        if (name.rfind("libSDL",0) == 0 || name == "SDL3" || name == "SDL2")
+            throw std::runtime_error("Expected static SDL, loaded "+name);
+        if (name.rfind("libjpeg",0) != 0) continue;
         std::error_code ec;
         if (!fs::equivalent(path,frameworks/name,ec))
             throw std::runtime_error("Loaded "+name+" outside the app");

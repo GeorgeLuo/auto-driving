@@ -27,7 +27,10 @@ download the **Chase-Lab-macOS** artifact. The suffix identifies the
 build architecture (`ARM64` for Apple silicon or `X64` for Intel). Each
 run builds for one architecture. Extract the download and `Chase-Lab.zip`,
 then open **Chase Lab.app**. Keep the app intact when moving it. The
-build has an ad-hoc signature for local use and has no Apple notarization.
+[packaged commands](docs/lab.md#research-without-a-source-checkout)
+also run a headless host, verify recordings, compare decisions and replay
+ghosts without a source checkout. The build uses an ad-hoc signature for
+local use and has no Apple notarization.
 If the architecture differs or macOS blocks a downloaded app, build it
 locally from the repository root.
 

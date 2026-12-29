@@ -1,7 +1,9 @@
+#include "lab/commands.hpp"
 #include "lab/desktop/application.hpp"
 #include "lab/desktop/remote.hpp"
 #include "lab/desktop/inspect.hpp"
 #include "server/arguments.hpp"
+#include "server/command.hpp"
 #include "server/renderers.hpp"
 #include "server/server.hpp"
 #include <algorithm>
@@ -9,6 +11,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <utility>
 #ifdef __APPLE__
@@ -19,10 +22,13 @@ namespace {
 using namespace sim;
 using namespace sim::lab;
 namespace fs = std::filesystem;
+constexpr auto default_map = "maps/chaser-depth-obstacles.json";
 constexpr auto usage =
     "Chase Lab [--runs-dir DIR] [--replay FILE | --connect PORT | --listen PORT [--config FILE] | --smoke-test]\n"
     "Chase Lab --inspect DIR [--from N] [--count N] [--compare DIR]\n"
-    "Open the drive menu, inspect a recording, replay commands or watch a Chase server.\n";
+    "Chase Lab <command> [arguments]\n"
+    "Available commands include automa-native-sim, native-sim-replay, native-sim-trial, native-sim-ghost.\n"
+    "Pass --help after a command for its options.\n";
 
 struct Arguments {
     fs::path replay, saves, config, inspection, compare;
@@ -104,8 +110,8 @@ void events(Application& app) {
 }
 
 // Exercise the packaged executable and its actual resource lookup, event
-// loop, presenter and render thread without writing files or opening a port.
-void smoke(Application& app) {
+// loop, presenter and render thread. Only save when given a runs directory.
+void smoke(Application& app, bool save) {
     auto check = [](bool condition, const char* operation) {
         if (!condition) throw std::runtime_error(std::string("Desktop smoke check failed during ") + operation);
     };
@@ -156,6 +162,7 @@ void smoke(Application& app) {
     show();
     check(app.world().frame == 30 && app.world().last_step.signed_distance > 0 &&
           app.world().fidelity_state().lift > .05,"manual drive");
+    if (save) check(app.save(),"saving drive");
     std::cerr << "Smoke cycling cameras\n";
     for (int i=0;i<3;++i) { key(SDL_SCANCODE_C); show(); }
     std::cerr << "Smoke replaying commands\n";
@@ -220,7 +227,7 @@ void run(const Arguments& args) {
     Application app(display.get(),root,args.saves,make_renderer("software",workers));
     if (args.smoke) {
         std::cerr << "Smoke rendering menu preview\n";
-        smoke(app);
+        smoke(app, !args.saves.empty());
 #ifdef __APPLE__
         check_libraries(root);
 #endif
@@ -229,7 +236,7 @@ void run(const Arguments& args) {
     std::unique_ptr<Server> server;
     std::unique_ptr<RemoteView> remote;
     if (args.port) {
-        auto config = args.config.empty() ? root/"maps/chaser-depth-obstacles.json" : args.config;
+        auto config = args.config.empty() ? root/default_map : args.config;
         World world(read_json(config),app.assets());
         server = std::make_unique<Server>(args.port,std::move(world),make_renderer("software"));
         server->start();
@@ -267,6 +274,18 @@ void run(const Arguments& args) {
 
 int main(int argc, char** argv) {
     try {
+        // The packaged research commands need the resource root but no
+        // window, video subsystem, or desktop event loop.
+        if (argc > 1) {
+            std::string_view command(argv[1]);
+            if (command == "automa-native-sim") {
+                auto root = resources();
+                return sim::server_command(argc-1, argv+1, root/default_map, root/"assets");
+            }
+            if (command == "native-sim-replay") return replay_command(argc-1, argv+1, resources()/"assets");
+            if (command == "native-sim-trial") return trial_command(argc-1, argv+1, resources()/"assets");
+            if (command == "native-sim-ghost") return ghost_command(argc-1, argv+1, resources()/"assets");
+        }
         const auto args = parse(argc,argv);
         run(args);
         // Count success only after the view workers join and SDL has quit.

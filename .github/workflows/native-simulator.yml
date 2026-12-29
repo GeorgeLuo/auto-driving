@@ -66,27 +66,12 @@ jobs:
           codesign --verify --strict --deep "$bundle"
           lipo "$bundle/Contents/MacOS/Chase Lab" -verify_arch "$(uname -m)"
           test -s "$bundle/Contents/Resources/ThirdParty.txt"
-      - name: Launch the extracted app and check shutdown
+      - name: Launch the extracted app and verify a recorded drive
         timeout-minutes: 2
         working-directory: ${{ runner.temp }}
-        shell: cmake -P {0}
         run: |
-          set(contents "${CMAKE_CURRENT_BINARY_DIR}/Desktop test/Chase Lab.app/Contents")
-          set(app "${contents}/MacOS/Chase Lab")
-          file(GLOB libraries RELATIVE "${contents}/Frameworks" "${contents}/Frameworks/*.dylib")
-          execute_process(COMMAND "${app}" --help TIMEOUT 10
-            RESULT_VARIABLE startup OUTPUT_VARIABLE usage ERROR_VARIABLE diagnostics)
-          if(NOT startup STREQUAL "0" OR NOT usage MATCHES "--smoke-test")
-            message(FATAL_ERROR "App startup failed (${startup}) with [${libraries}] ${usage} ${diagnostics}")
-          endif()
-          execute_process(COMMAND "${app}" --smoke-test TIMEOUT 45
-            OUTPUT_VARIABLE result ERROR_VARIABLE stages RESULT_VARIABLE status)
-          message("${stages}")
-          if(NOT status STREQUAL "0" OR NOT result MATCHES "Chase Lab smoke passed")
-            string(REGEX MATCHALL "(Smoke |Chase Lab: )[^\n]+" checkpoints "${stages}")
-            message(FATAL_ERROR "App smoke failed (${status}) after [${checkpoints}]")
-          endif()
-          message(STATUS "${result}")
+          cmake "-Dapp=$PWD/Desktop test/Chase Lab.app/Contents/MacOS/Chase Lab" \
+            -P "$GITHUB_WORKSPACE/simulator/native/tests/desktop.cmake"
       - uses: actions/upload-artifact@v7
         with:
           name: Chase-Lab-macOS-${{ runner.arch }}

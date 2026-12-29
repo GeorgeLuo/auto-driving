@@ -41,7 +41,7 @@ target_link_libraries(sim_protocol PUBLIC sim_physics sim_render sim_sensor sim_
 
 set(default_map "${CMAKE_CURRENT_SOURCE_DIR}/maps/chaser-depth-obstacles.json")
 set(asset_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets")
-add_library(sim_server src/server/server.cpp)
+add_library(sim_server src/server/server.cpp src/server/command.cpp)
 target_link_libraries(sim_server PUBLIC sim_protocol ixwebsocket Threads::Threads)
 target_compile_options(sim_server PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(automa-native-sim src/server/main.cpp)
@@ -87,11 +87,14 @@ add_test(NAME native_sim_include_graph COMMAND ${CMAKE_COMMAND}
 # Exercise the existing Automa wire reader when Python is available. The
 # native application and offline tools require no Python environment.
 find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
-  add_test(NAME native_sim_stream COMMAND Python3::Interpreter -I -S -B
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/stream.py" "$<TARGET_FILE:automa-native-sim>")
-  set_tests_properties(native_sim_stream PROPERTIES TIMEOUT 40)
-endif()
+function(stream_test name)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME ${name} COMMAND Python3::Interpreter -I -S -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/stream.py" ${ARGN})
+    set_tests_properties(${name} PROPERTIES TIMEOUT 40)
+  endif()
+endfunction()
+stream_test(native_sim_stream "$<TARGET_FILE:automa-native-sim>")
 
 add_executable(native_sim_dataset_tests tests/dataset.cpp tools/dataset/runner.cpp)
 target_include_directories(native_sim_dataset_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -131,10 +134,15 @@ lab_test(trial)
 lab_test(ghost)
 lab_test(slice)
 
+add_library(sim_lab_commands STATIC tools/ghost.cpp tools/replay.cpp tools/trial.cpp)
+target_link_libraries(sim_lab_commands PUBLIC sim_lab)
+target_compile_options(sim_lab_commands PRIVATE -Wall -Wextra -Wpedantic)
+
 function(lab_tool name)
-  add_executable(native-sim-${name} tools/${name}.cpp)
-  target_link_libraries(native-sim-${name} PRIVATE sim_lab)
-  target_compile_definitions(native-sim-${name} PRIVATE SIM_ASSETS="${asset_directory}")
+  add_executable(native-sim-${name} tools/lab_main.cpp)
+  target_link_libraries(native-sim-${name} PRIVATE sim_lab_commands)
+  target_compile_definitions(native-sim-${name} PRIVATE
+    LAB_COMMAND=${name}_command SIM_ASSETS="${asset_directory}")
   target_compile_options(native-sim-${name} PRIVATE -Wall -Wextra -Wpedantic)
 endfunction()
 lab_tool(replay)
@@ -147,8 +155,10 @@ if(NATIVE_SIM_LAB)
     src/lab/desktop/application.cpp src/lab/desktop/canvas.cpp src/lab/desktop/display.cpp
     src/lab/desktop/inspect.cpp)
   target_compile_options(chase-lab PRIVATE -Wall -Wextra -Wpedantic)
-  target_link_libraries(chase-lab PRIVATE sim_lab sim_server)
+  target_link_libraries(chase-lab PRIVATE sim_lab_commands sim_server)
   include(cmake/desktop.cmake)
-  add_test(NAME native_sim_desktop COMMAND chase-lab --smoke-test)
-  set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 45)
+  add_test(NAME native_sim_desktop COMMAND ${CMAKE_COMMAND}
+    "-Dapp=$<TARGET_FILE:chase-lab>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop.cmake")
+  set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 120)
+  stream_test(native_sim_desktop_stream "$<TARGET_FILE:chase-lab>" automa-native-sim)
 endif()

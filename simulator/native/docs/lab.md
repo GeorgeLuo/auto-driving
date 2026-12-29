@@ -36,6 +36,44 @@ also checks that SDL is linked statically and any loaded JPEG library
 comes from the app's Frameworks directory. A successful run reports
 completion after the rendering threads and SDL shut down.
 
+## Research without a source checkout
+
+The same executable runs the server and three offline tools. Each takes
+the same arguments as its standalone counterpart. The app supplies maps
+and assets relative to its own location. User paths, including any
+`--config` override, are relative to the current working directory. The
+commands run without opening a window. Automa itself is a separate client.
+
+In a terminal beside **Chase Lab.app**, set the executable path as follows.
+On Linux, use the value of `app` from the build instructions above.
+
+```sh
+app="Chase Lab.app/Contents/MacOS/Chase Lab"
+```
+
+Try a short experiment in a fresh directory. Passing `--runs-dir` with
+`--smoke-test` saves the 30-step scripted drive. The next three commands
+measure the effect of removing motor lag, export ten front images and
+branch from the same moving decision. The last command opens the two
+futures in the [inspector](inspect.md). Press Space to play them.
+
+```sh
+demo=$(mktemp -d)
+"$app" --smoke-test --runs-dir "$demo"
+"$app" native-sim-replay "$demo"/drive-*.json --startup-lag-ms 0
+"$app" native-sim-trial export "$demo"/drive-*.json "$demo/episode" --steps 30 --stride 3 --width 160 --height 120
+"$app" native-sim-trial fork "$demo/episode" "$demo/fork" --cut 18 --steps 12
+"$app" --inspect "$demo/fork"
+```
+
+For player data, replace the scripted tape with one saved using K or use
+an [episode](trial.md) directly with `fork`. Pick a cut with a recorded
+exposure. A [ghost comparison](ghost.md) uses an explicit map and an
+independent recording. Run `"$app" native-sim-ghost --help` for its syntax.
+For a [remote session](remote.md), `"$app" automa-native-sim --port 5064`
+starts a headless host on loopback. Run `"$app" --connect 5064` in another
+terminal to observe it. Stop the host with Ctrl+C.
+
 ## Controls
 
 Click menu rows or use W/S or the up/down arrows, then Enter. In **Options**

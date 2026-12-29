@@ -1,3 +1,4 @@
+#include "lab/commands.hpp"
 #include "lab/trial.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/arguments.hpp"
@@ -23,7 +24,7 @@ TrialController controller(const std::string& name) {
     throw std::invalid_argument("Expected edge or color");
 }
 
-Json run(int argc, char** argv) {
+Json run(int argc, char** argv, const std::filesystem::path& asset_dir) {
     std::string mode = argv[1];
     bool exporting = mode == "export";
     if (!exporting && mode != "fork") throw std::invalid_argument(trial_usage);
@@ -51,14 +52,14 @@ Json run(int argc, char** argv) {
         else throw std::invalid_argument("Unknown option for " + mode + ": " + flag);
     }
     if (!exporting && !seen.count("--cut")) throw std::invalid_argument("fork requires --cut");
-    auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(SIM_ASSETS));
+    auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(asset_dir));
     auto renderer = make_renderer("software");
     if (exporting) return export_episode(Tape::load(argv[2]), argv[3], assets, *renderer, options);
     return fork_episode(argv[2], argv[3], cut, options.steps ? options.steps : 30, assets, *renderer, a, b);
 }
 }
 
-int main(int argc, char** argv) {
+int sim::lab::trial_command(int argc, char** argv, const std::filesystem::path& asset_dir) {
     if (argc == 2 && std::string(argv[1]) == "--help") {
         std::cout << trial_usage;
         return 0;
@@ -68,7 +69,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
-        std::cout << run(argc, argv).dump(2) << '\n';
+        std::cout << run(argc, argv, asset_dir).dump(2) << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Native simulator trial: " << error.what() << '\n';

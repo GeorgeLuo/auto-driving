@@ -1,10 +1,11 @@
+#include "lab/commands.hpp"
 #include "lab/ghost.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/renderers.hpp"
 #include <iostream>
 #include <string_view>
 
-int main(int argc, char** argv) {
+int sim::lab::ghost_command(int argc, char** argv, const std::filesystem::path& asset_dir) {
     constexpr auto usage =
         "usage: native-sim-ghost compare MAP RECORDING OUT [--receipts]\n"
         "       native-sim-ghost fit MAP TRAIN HELDOUT OUT [--receipts]\n"
@@ -25,7 +26,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
-        auto assets = std::make_shared<const sim::AssetCatalog>(sim::load_asset_catalog(SIM_ASSETS));
+        auto assets = std::make_shared<const sim::AssetCatalog>(sim::load_asset_catalog(asset_dir));
         auto renderer = sim::make_renderer("software", 1);
         std::optional<std::filesystem::path> train;
         if (fit) train = argv[3];

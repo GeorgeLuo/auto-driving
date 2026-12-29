@@ -254,18 +254,20 @@ void Application::check_export(bool wait) {
     exporting_.reset();
 }
 
-void Application::save() {
+bool Application::save() {
     const Tape* tape = drive_ ? drive_->tape() : last_.get();
-    if (!tape || !tape->size()) { notify("NO DRIVE TO SAVE"); return; }
+    if (!tape || !tape->size()) { notify("NO DRIVE TO SAVE"); return false; }
     try {
         auto path = save_directory()/("drive-"+std::to_string(monotonic_us())+".json");
         if (fs::exists(path)) throw std::runtime_error("Drive file already exists");
         tape->save(path);
         std::cout << "Saved " << path << std::endl;
         notify("SAVED  /  DRIVE-" + path.stem().string().substr(6) + ".JSON");
+        return true;
     } catch (const std::exception& error) {
         std::cerr << "Save failed: " << error.what() << '\n';
         notify("SAVE FAILED  /  CHECK RUNS DIRECTORY");
+        return false;
     }
 }
 

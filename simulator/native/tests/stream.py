@@ -110,12 +110,12 @@ def check_stream(url):
               f"frame {identity['frameIndex']}, applied sequence {sequence}")
 
 
-def main(server):
+def main(server, *prefix):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     url = f"ws://127.0.0.1:{port}/ws/control"
-    args = [server.resolve(strict=True), "--port", str(port), "--config", NATIVE / "maps/studio.json"]
+    args = [server.resolve(strict=True), *prefix, "--port", str(port), "--config", NATIVE / "maps/studio.json"]
     with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as host:
         try:
             ready, _, _ = select.select([host.stdout], [], [], 10)
@@ -135,4 +135,4 @@ def main(server):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("The stream test requires enabled assertions")
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), *sys.argv[2:])

@@ -1,3 +1,4 @@
+#include "lab/commands.hpp"
 #include "lab/tape.hpp"
 #include "scene/asset_loader.hpp"
 #include <cmath>
@@ -40,7 +41,7 @@ sim::Json overrides(int argc, char** argv) {
 }
 }
 
-int main(int argc, char** argv) {
+int sim::lab::replay_command(int argc, char** argv, const std::filesystem::path& asset_dir) {
     if (argc == 2 && std::string(argv[1]) == "--help") {
         std::cout << usage;
         return 0;
@@ -52,7 +53,7 @@ int main(int argc, char** argv) {
     try {
         auto changes = overrides(argc, argv);
         auto tape = sim::lab::Tape::load(argv[1]);
-        auto assets = std::make_shared<const sim::AssetCatalog>(sim::load_asset_catalog(SIM_ASSETS));
+        auto assets = std::make_shared<const sim::AssetCatalog>(sim::load_asset_catalog(asset_dir));
         auto report = sim::lab::replay(tape, assets, changes);
         std::cout << report.dump(2) << '\n';
         return report.at("verified").get<bool>() ? 0 : 1;

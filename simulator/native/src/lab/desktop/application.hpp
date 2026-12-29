@@ -39,6 +39,7 @@ public:
     Application(SDL_Renderer* display, std::filesystem::path resources,
                 std::filesystem::path saves, std::unique_ptr<Renderer> renderer);
     ~Application();
+    bool save();
     void replay_file(const std::filesystem::path& path);
     void watch(World world);
     void set_remote_rtt(uint64_t us) { remote_rtt_us_ = us; }
@@ -100,7 +101,6 @@ private:
     void activate(int delta = 1);
     void key(SDL_Scancode code);
     void click(SDL_Point point, bool pressed);
-    void save();
     std::filesystem::path save_directory();
     void begin_recording();
     void flush_steps();

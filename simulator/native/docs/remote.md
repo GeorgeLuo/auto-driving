@@ -12,6 +12,11 @@ build=simulator/native/build
 "$build/automa-native-sim" --port 5064 --config simulator/native/maps/studio.json
 ```
 
+With the [packaged app](lab.md#research-without-a-source-checkout),
+`"$app" automa-native-sim --port 5064` runs the same host using the bundled
+default map. Pass `--config` to select a different map. For example, on
+macOS Studio is at `Chase Lab.app/Contents/Resources/maps/studio.json`.
+
 In another terminal on the viewing machine, set
 [`app` to the executable](lab.md#install-and-launch) and run
 

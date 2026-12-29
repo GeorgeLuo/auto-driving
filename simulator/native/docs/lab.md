@@ -31,8 +31,10 @@ set `app="simulator/native/build/Chase Lab.app/Contents/MacOS/Chase Lab"`
 or point it into the relocated app. To check the resources and presenter
 without a window, run `"$app" --smoke-test`. This renders the menu and
 driving sequence to an SDL software surface using the event queue. It
-does not test the window server or graphics acceleration. A successful
-run reports completion after the rendering threads and SDL shut down.
+does not test the window server or graphics acceleration. On macOS it
+also checks that any loaded SDL and JPEG libraries come from the app's
+Frameworks directory. A successful run reports completion after the
+rendering threads and SDL shut down.
 
 ## Controls
 

@@ -11,6 +11,9 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 namespace {
 using namespace sim;
@@ -74,6 +77,26 @@ fs::path resources() {
     return fs::path(path.get())/"Resources";
 #endif
 }
+
+#ifdef __APPLE__
+// Static dependency inspection misses libraries opened at runtime, for
+// example by an SDL compatibility layer. Check the relocated process too.
+void check_libraries(const fs::path& resources) {
+    const auto frameworks = fs::canonical(resources).parent_path()/"Frameworks";
+    const auto count = _dyld_image_count();
+    for (uint32_t i=0;i<count;++i) {
+        auto path = _dyld_get_image_name(i);
+        if (!path) continue;
+        auto name = fs::path(path).filename().string();
+        if (name.rfind("libSDL",0) != 0 && name.rfind("libjpeg",0) != 0 &&
+            name != "SDL3" && name != "SDL2") continue;
+        std::error_code ec;
+        if (!fs::equivalent(path,frameworks/name,ec))
+            throw std::runtime_error("Loaded "+name+" outside the app");
+        std::cerr << "Smoke verified bundled " << name << '\n';
+    }
+}
+#endif
 
 void events(Application& app) {
     SDL_Event event;
@@ -198,6 +221,9 @@ void run(const Arguments& args) {
     if (args.smoke) {
         std::cerr << "Smoke rendering menu preview\n";
         smoke(app);
+#ifdef __APPLE__
+        check_libraries(root);
+#endif
         return;
     }
     std::unique_ptr<Server> server;

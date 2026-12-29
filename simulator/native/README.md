@@ -22,11 +22,14 @@ controls. The default server build runs without SDL.
 | Play a bounded interval of a recorded drive or Automa run | [Decision inspector](docs/inspect.md) |
 | Replay timestamped PiRacer commands and compare held-out observations | [Ghost replay](docs/ghost.md) |
 
-On macOS, use the **Chase-Lab-macOS** artifact for your architecture from
-the native simulator workflow. Extract the download and `Chase-Lab.zip`, then
-open **Chase Lab.app**. Keep the app intact when moving it. The build has
-an ad-hoc signature for local use and has no Apple notarization. If macOS
-blocks a downloaded app, build locally from the repository root.
+On macOS, open the **Native simulator** workflow run for the PR and
+download the **Chase-Lab-macOS** artifact. The suffix identifies the
+build architecture (`ARM64` for Apple silicon or `X64` for Intel). Each
+run builds for one architecture. Extract the download and `Chase-Lab.zip`,
+then open **Chase Lab.app**. Keep the app intact when moving it. The
+build has an ad-hoc signature for local use and has no Apple notarization.
+If the architecture differs or macOS blocks a downloaded app, build it
+locally from the repository root.
 
 ```sh
 brew install cmake jpeg-turbo sdl2

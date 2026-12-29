@@ -34,7 +34,7 @@ jobs:
 
   macos:
     name: Chase Lab for macOS
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -62,7 +62,10 @@ jobs:
           ditto -c -k --keepParent "build/Chase Lab.app" "$RUNNER_TEMP/Chase-Lab.zip"
           cd "$RUNNER_TEMP"
           ditto -x -k Chase-Lab.zip "Desktop test"
-          codesign --verify --strict --deep "Desktop test/Chase Lab.app"
+          bundle="Desktop test/Chase Lab.app"
+          codesign --verify --strict --deep "$bundle"
+          lipo "$bundle/Contents/MacOS/Chase Lab" -verify_arch "$(uname -m)"
+          test -s "$bundle/Contents/Resources/ThirdParty.txt"
       - name: Launch the extracted app and check shutdown
         timeout-minutes: 2
         working-directory: ${{ runner.temp }}
@@ -78,7 +81,7 @@ jobs:
             OUTPUT_VARIABLE result ERROR_VARIABLE stages RESULT_VARIABLE status)
           message("${stages}")
           if(NOT status STREQUAL "0" OR NOT result MATCHES "Chase Lab smoke passed")
-            string(REGEX MATCHALL "Smoke [^\n]+" checkpoints "${stages}")
+            string(REGEX MATCHALL "(Smoke |Chase Lab: )[^\n]+" checkpoints "${stages}")
             message(FATAL_ERROR "App smoke failed (${status}) after [${checkpoints}]")
           endif()
           message(STATUS "${result}")

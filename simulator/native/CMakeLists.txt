@@ -111,7 +111,8 @@ target_compile_definitions(native-fit-motion PRIVATE SIM_ASSETS="${asset_directo
 # Offline lab tools and desktop share the simulator and run format. The
 # unattended targets have no dependency on the desktop or its event loop.
 add_library(sim_lab src/lab/files.cpp src/lab/survey.cpp src/lab/tape.cpp src/lab/drive.cpp src/lab/views.cpp
-  src/lab/images.cpp src/lab/trial.cpp src/lab/recording.cpp src/lab/slice.cpp src/lab/ghost.cpp)
+  src/lab/images.cpp src/lab/trial.cpp src/lab/recording.cpp src/lab/slice.cpp src/lab/ghost.cpp
+  src/lab/feedback_state.cpp)
 target_link_libraries(sim_lab PUBLIC sim_protocol PRIVATE Threads::Threads JPEG::JPEG)
 target_compile_options(sim_lab PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -133,6 +134,7 @@ lab_test(studio)
 lab_test(trial)
 lab_test(ghost)
 lab_test(slice)
+lab_test(feedback_state)
 
 add_library(sim_lab_commands STATIC tools/ghost.cpp tools/replay.cpp tools/trial.cpp)
 target_link_libraries(sim_lab_commands PUBLIC sim_lab)
@@ -151,12 +153,24 @@ lab_tool(ghost)
 
 option(NATIVE_SIM_LAB "Build the interactive Chase Lab desktop app" OFF)
 if(NATIVE_SIM_LAB)
+  find_package(ZLIB 1.2.9 REQUIRED)
+  add_library(sim_lab_desktop STATIC src/lab/desktop/application.cpp src/lab/desktop/display.cpp
+    src/lab/desktop/canvas.cpp src/lab/desktop/feedback.cpp
+    src/lab/desktop/feedback_image.cpp src/lab/desktop/feedback_review.cpp src/lab/desktop/markup.cpp)
+  target_compile_options(sim_lab_desktop PRIVATE -Wall -Wextra -Wpedantic)
+  target_link_libraries(sim_lab_desktop PUBLIC sim_lab ZLIB::ZLIB)
+
   add_executable(chase-lab MACOSX_BUNDLE src/lab/desktop/main.cpp src/lab/desktop/remote.cpp
-    src/lab/desktop/application.cpp src/lab/desktop/canvas.cpp src/lab/desktop/display.cpp
     src/lab/desktop/inspect.cpp)
   target_compile_options(chase-lab PRIVATE -Wall -Wextra -Wpedantic)
-  target_link_libraries(chase-lab PRIVATE sim_lab_commands sim_server)
+  target_link_libraries(chase-lab PRIVATE sim_lab_desktop sim_lab_commands sim_server)
   include(cmake/desktop.cmake)
+  foreach(name markup feedback_image feedback)
+    add_executable(native_sim_${name} tests/${name}.cpp)
+    target_link_libraries(native_sim_${name} PRIVATE sim_lab_desktop)
+    target_compile_options(native_sim_${name} PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME native_sim_${name} COMMAND native_sim_${name} "${CMAKE_CURRENT_SOURCE_DIR}")
+  endforeach()
   add_test(NAME native_sim_desktop COMMAND ${CMAKE_COMMAND}
     "-Dapp=$<TARGET_FILE:chase-lab>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop.cmake")
   set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 120)

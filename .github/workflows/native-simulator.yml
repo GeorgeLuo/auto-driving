@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev libsdl2-dev
+      - run: sudo apt-get update && sudo apt-get install -y libjpeg-dev libsdl2-dev zlib1g-dev
       - run: cmake -S simulator/native -B simulator/native/build -DCMAKE_BUILD_TYPE=Release -DNATIVE_SIM_LAB=ON
       - run: cmake --build simulator/native/build --parallel 2
       - run: ctest --test-dir simulator/native/build --output-on-failure
@@ -71,10 +71,13 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           cmake "-Dapp=$PWD/Desktop test/Chase Lab.app/Contents/MacOS/Chase Lab" \
-            -P "$GITHUB_WORKSPACE/simulator/native/tests/desktop.cmake"
+            "-Dscreenshots=$PWD/Feedback" -P "$GITHUB_WORKSPACE/simulator/native/tests/desktop.cmake"
       - uses: actions/upload-artifact@v7
         with:
           name: Chase-Lab-macOS-${{ runner.arch }}
-          path: ${{ runner.temp }}/Chase-Lab.zip
+          path: |
+            ${{ runner.temp }}/Chase-Lab.zip
+            ${{ runner.temp }}/Feedback/view.png
+            ${{ runner.temp }}/Feedback/annotated.png
           if-no-files-found: error
           retention-days: 14

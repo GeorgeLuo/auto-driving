@@ -85,6 +85,11 @@ void mix_number(std::uint32_t& trace, double value) {
 
 } // namespace
 
+Json recorded_input(const Input& input) {
+    return {{"forward",input.forward},{"reverse",input.reverse},
+            {"steering",input.steering},{"throttle",input.throttle}};
+}
+
 Tape::Tape(Json configuration) : configuration_(std::move(configuration)) {
     // Check the envelope without an asset directory. World validates the
     // complete document with the chosen catalog before replay can advance.

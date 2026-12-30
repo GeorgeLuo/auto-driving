@@ -3,7 +3,9 @@
 Choose **Free Drive**, press Enter and steer with WASD. Try **Survey Sprint**
 to map free floor in 45 simulated seconds. Both use the native Chase vehicle,
 collision model, scenes and software renderer. The menu, observer cameras
-and HUD run locally. A normal drive opens no network listener.
+and HUD run locally. A normal drive opens no network listener. Click
+**Feedback** or press F2 to freeze the view, draw or type a note, and
+[export and verify the report](feedback.md).
 
 ## Install and launch
 
@@ -15,7 +17,7 @@ different Mac can target that Mac's architecture. The app has no signing
 identity or notarization.
 
 For a Linux build with the [native dependencies](../README.md#build-and-run)
-and SDL 2.0.18 or newer, run the following from the repository root.
+plus SDL 2.0.18+ and zlib 1.2.9+, run the following from the repository root.
 
 ```sh
 build=simulator/native/build
@@ -26,7 +28,7 @@ app="$build/chase-lab"
 ```
 
 Move the Linux binary with its sibling `Resources` directory. Linux uses
-the system SDL2 and JPEG libraries. For command-line examples on macOS,
+the system SDL2, zlib and JPEG libraries. For command-line examples on macOS,
 set `app="simulator/native/build/Chase Lab.app/Contents/MacOS/Chase Lab"`
 or point it into the relocated app. To check the resources and presenter
 without a window, run `"$app" --smoke-test`. This renders the menu and
@@ -52,7 +54,8 @@ app="Chase Lab.app/Contents/MacOS/Chase Lab"
 ```
 
 Try a short experiment in a fresh directory. Passing `--runs-dir` with
-`--smoke-test` saves the 30-step scripted drive. The next three commands
+`--smoke-test` saves the 30-step scripted drive and a
+[feedback example](feedback.md#reproduce-an-example). The next three commands
 measure the effect of removing motor lag, export ten front images and
 branch from the same moving decision. The last command opens the two
 futures in the [inspector](inspect.md). Press Space to play them.
@@ -82,6 +85,7 @@ Esc accepts the settings and returns to the menu. Esc at the menu quits.
 
 | In a drive | Action |
 | --- | --- |
+| F2 | Annotate the displayed frame. Ctrl/Cmd+S exports a report. Esc leaves feedback. |
 | W / S, A / D or arrows | Forward / reverse and left / right. At 60 Hz, steering takes 12 ticks to go from centre to full lock and 8 ticks to return. |
 | Shift, Space | Hold Shift for 32% throttle. Space centres the steering and sends neutral (stop in Ideal, coast in RC). |
 | P, period | Pause or play. While paused, hold the desired controls and press period to step one tick. Losing focus pauses a local run and clears keys. |

@@ -175,7 +175,11 @@ void read_lab(Slice& slice, const Json& header, std::size_t first, std::size_t c
     auto steps = integer(field(header,"steps"));
     check(first >= start && first-start < steps,"Slice outside episode");
     count = std::min(count,steps-(first-start));
-    slice.source = label(field(header,"controller"))+" / "+label(field(header,"imageSource"));
+    auto image_source = label(field(header,"imageSource"));
+    // In a trial, "feedback" denotes closed-loop acquisition. Reserve
+    // the feedback label in the desktop for the annotation editor.
+    if (image_source == "feedback") image_source = "closed loop";
+    slice.source = label(field(header,"controller"))+" / "+image_source;
     slice.expected = {int(integer(field(header,"width"),4096)),int(integer(field(header,"height"),4096))};
     check(slice.expected.width && slice.expected.height,"Invalid camera size");
     std::string capture;

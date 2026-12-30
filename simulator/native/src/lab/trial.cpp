@@ -59,11 +59,6 @@ Bytes decode(const Bytes& bytes, const ImageRequest& request) {
     return decode_jpeg(bytes,{request.width,request.height});
 }
 
-Json control(const Input& input) {
-    return {{"forward",input.forward},{"reverse",input.reverse},
-            {"steering",input.steering},{"throttle",input.throttle}};
-}
-
 // Capture the context before touching world.input. The previous applied
 // control includes the drivetrain response, even if today's command differs.
 struct Before {
@@ -82,8 +77,8 @@ struct Before {
 
     Json context(const Bytes& jpeg, const Json& sample = nullptr) const {
         return {{"step",step},{"timeSeconds",time},{"dtSeconds",dt},
-                {"previousCommand",command ? control(*command) : Json(nullptr)},
-                {"previousApplied",applied ? control(*applied) : Json(nullptr)},
+                {"previousCommand",command ? recorded_input(*command) : Json(nullptr)},
+                {"previousApplied",applied ? recorded_input(*applied) : Json(nullptr)},
                 {"sample",sample},{"image",jpeg.empty() ? Json(nullptr) : Json(episode_image(step))},
                 {"imageHash",jpeg.empty() ? Json(nullptr) : Json(recording_checksum(jpeg))}};
     }
@@ -93,7 +88,7 @@ struct Rows {
     Json observation, evaluator;
     Rows(const Before& before, const World& after, const Bytes& jpeg)
         : observation(before.context(jpeg)) {
-        observation.update({{"command",control(after.input)},{"applied",control(after.applied_input())},
+        observation.update({{"command",recorded_input(after.input)},{"applied",recorded_input(after.applied_input())},
                             {"proposal",nullptr},{"reason",nullptr},{"decisionUs",nullptr}});
         const auto& step = after.last_step;
         auto state = after.fidelity_state();
@@ -352,7 +347,7 @@ struct Branch {
         require(!result.reason.empty() && result.reason.size() <= 256, "Invalid decision reason");
         state.advance(next);
         Rows rows(before, world, jpeg);
-        rows.observation.update({{"sample",evidence.sample},{"proposal",control(proposal)},
+        rows.observation.update({{"sample",evidence.sample},{"proposal",recorded_input(proposal)},
                                  {"decisionUs",elapsed},{"reason",result.reason}});
         if (first_decision.is_null()) first_decision = rows.observation;
         writer.append(rows, jpeg);
@@ -395,7 +390,7 @@ Json fork_episode(const fs::path& episode, const fs::path& output, std::size_t c
     Before before(saved.prefix.world);
     auto common = before.context(saved.jpeg, saved.sample);
     auto source_capture = std::exchange(options.capture, Json(nullptr));
-    common.update({{"proposal",control(saved.proposal)},{"image","a/" + episode_image(cut)}});
+    common.update({{"proposal",recorded_input(saved.proposal)},{"image","a/" + episode_image(cut)}});
     options.first = cut;
     options.steps = steps;
     options.stride = 1;
@@ -414,7 +409,7 @@ Json fork_episode(const fs::path& episode, const fs::path& output, std::size_t c
             left.decide(jpeg_a, decode(jpeg_a, image), image);
             right.decide(jpeg_b, decode(jpeg_b, image), image);
         }
-        different_actions += control(left.state.world.input) != control(right.state.world.input);
+        different_actions += recorded_input(left.state.world.input) != recorded_input(right.state.world.input);
         separation.measure(left.state.world.pose.position, right.state.world.pose.position);
     }
     Json report = {{"schemaVersion",1},{"classification","non-sensor"},{"kind","fork"},{"verified",true},

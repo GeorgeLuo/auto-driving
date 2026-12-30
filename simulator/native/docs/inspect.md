@@ -1,5 +1,9 @@
 # Inspect recorded decisions
 
+Press **F2** to [annotate a slice](feedback.md). The report preserves the
+exact displayed frame, comparison columns and current tab. No extra data
+is written to the recording.
+
 Open a recording directory in the [desktop lab](lab.md). Inspection reads
 local files only. It never starts the simulator or runs a recorded plugin.
 

@@ -1,4 +1,5 @@
 #include "lab/desktop/application.hpp"
+#include "lab/feedback_state.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/renderers.hpp"
 #include <algorithm>
@@ -12,6 +13,23 @@ namespace {
 namespace fs = std::filesystem;
 int cycle(int index, int delta, int count) { return (index + delta + count) % count; }
 constexpr int home_count = 4, options_count = 8;
+
+Json controls(Keys keys) {
+    return {{"forward",keys.forward},{"reverse",keys.reverse},{"left",keys.left},{"right",keys.right},
+            {"neutral",keys.brake},{"precision",keys.precision}};
+}
+
+bool driving_key(SDL_Scancode code) {
+    switch (code) {
+    case SDL_SCANCODE_W: case SDL_SCANCODE_UP:
+    case SDL_SCANCODE_S: case SDL_SCANCODE_DOWN:
+    case SDL_SCANCODE_A: case SDL_SCANCODE_LEFT:
+    case SDL_SCANCODE_D: case SDL_SCANCODE_RIGHT:
+    case SDL_SCANCODE_SPACE: case SDL_SCANCODE_LSHIFT: case SDL_SCANCODE_RSHIFT:
+        return true;
+    default: return false;
+    }
+}
 }
 
 Json Options::fidelity() const {
@@ -70,8 +88,8 @@ std::string Options::value(int row) const {
 
 Application::Application(SDL_Renderer* display, fs::path resources, fs::path saves,
                          std::unique_ptr<Renderer> renderer)
-    : canvas_(display), views_(std::move(renderer)), resources_(std::move(resources)),
-      saves_(std::move(saves)),
+    : canvas_(display), views_(std::move(renderer)), feedback_(display),
+      resources_(std::move(resources)), saves_(std::move(saves)),
       assets_(std::make_shared<const AssetCatalog>(load_asset_catalog(resources_/"assets"))),
       preview_(spawn()) {}
 
@@ -97,6 +115,11 @@ void Application::replay_file(const fs::path& path) {
 }
 
 void Application::watch(World world) {
+    if (feedback_.active()) return;
+    bool reset = !drive_ || drive_->world().epoch != world.epoch;
+    if (reset) feedback_.new_run();
+    if (reset || drive_->world().frame != world.frame)
+        feedback_.tick(world,nullptr,true);
     // A different display resolution must not evict a stream client's cached
     // lens sampling grid. Keep an independent one for each observed map.
     auto& config = world.configuration;
@@ -142,6 +165,8 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
         }
         last_ = std::move(replay);
     }
+    feedback_.new_run();
+    drive_->after_step = [this](const World& a, const World* b) { feedback_.tick(a,b); };
     keys_.fill(false);
     view_ = static_cast<View>(options_.angle);
     truth_ = false;
@@ -149,6 +174,7 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
     page_ = Page::run;
     flash_ = notice_seconds_ = 0;
     if (options_.record && mode != Mode::replay) begin_recording();
+    feedback_.event(0,"start",navigation());
 }
 
 void Application::home() {
@@ -161,6 +187,8 @@ void Application::home() {
     keys_.fill(false);
     selection_ = 0;
     page_ = Page::home;
+    feedback_.new_run();
+    feedback_.event(0,"menu",navigation());
     notice_seconds_ = 0;
 }
 
@@ -185,16 +213,6 @@ void Application::notify(std::string message) {
     notice_seconds_ = 3.5;
 }
 
-fs::path Application::save_directory() {
-    if (saves_.empty()) {
-        std::unique_ptr<char,decltype(&SDL_free)> pref(SDL_GetPrefPath("Automa","Chase Lab"),SDL_free);
-        if (!pref) throw std::runtime_error(SDL_GetError());
-        saves_ = fs::path(pref.get())/"runs";
-    }
-    fs::create_directories(saves_);
-    return saves_;
-}
-
 Application::~Application() {
     end_recording();
     check_export(true);
@@ -202,7 +220,7 @@ Application::~Application() {
 
 void Application::begin_recording() {
     try {
-        auto path = save_directory()/("episode-"+new_epoch());
+        auto path = runs_directory(saves_)/("episode-"+new_epoch());
         recording_ = std::make_unique<Recording>(path,world(),options_.camera_budget(),make_renderer("software",1));
         drive_->before_step = [this](const World& before) {
             auto view = queued_.empty() ? view_ : queued_.front().view;
@@ -258,7 +276,7 @@ bool Application::save() {
     const Tape* tape = drive_ ? drive_->tape() : last_.get();
     if (!tape || !tape->size()) { notify("NO DRIVE TO SAVE"); return false; }
     try {
-        auto path = save_directory()/("drive-"+std::to_string(monotonic_us())+".json");
+        auto path = runs_directory(saves_)/("drive-"+std::to_string(monotonic_us())+".json");
         if (fs::exists(path)) throw std::runtime_error("Drive file already exists");
         tape->save(path);
         std::cout << "Saved " << path << std::endl;
@@ -277,6 +295,60 @@ Keys Application::keys() const {
             keys_[SDL_SCANCODE_A] || keys_[SDL_SCANCODE_LEFT],
             keys_[SDL_SCANCODE_D] || keys_[SDL_SCANCODE_RIGHT],
             keys_[SDL_SCANCODE_SPACE],keys_[SDL_SCANCODE_LSHIFT] || keys_[SDL_SCANCODE_RSHIFT]};
+}
+
+void Application::clear_controls() {
+    auto held = keys();
+    keys_.fill(false);
+    if (held.forward || held.reverse || held.left || held.right || held.brake || held.precision)
+        feedback_.event(world().frame,"controls-cleared",controls(held));
+}
+
+Json Application::navigation() const {
+    if (page_ != Page::run) {
+        static constexpr const char* menu[] = {"drive","sprint","options","replay"};
+        static constexpr const char* track[] = {"course","floor","seed","raised","lag","width","angle","done"};
+        static constexpr const char* car[] = {"motor","lighting","camera","device","rate","quality","record","done"};
+        if (page_ == Page::home)
+            return {{"page","home"},{"selection",menu[selection_]}};
+        return {{"page","options"},{"panel",equipment_ ? "car" : "track"},
+                {"selection",equipment_ ? car[selection_] : track[selection_]},
+                {"value",options_.value(selection_+(equipment_ ? 8 : 0))}};
+    }
+    static constexpr const char* modes[] = {"drive","sprint","replay","watch"};
+    return {{"page","run"},{"mode",modes[int(drive_->mode())]},{"camera",angles[int(view_)]},
+            {"floor",truth_ ? "ground-truth" : "known"},{"zoom",zoom_ ? 2 : 1},{"trace",trace_},
+            {"comparison",bool(drive_->comparison())},{"alternate",alternate_},{"paused",drive_->paused()},
+            {"finished",drive_->finished()},{"resolution",camera_modes[options_.mode].name}};
+}
+
+Json Application::feedback_context(const fs::path& dir) const {
+    if (remote_rtt_us_ && !drive_)
+        return {{"view",{{"page","connecting"}}},{"state",nullptr}};
+    Json view = navigation();
+    if (page_ != Page::run) {
+        view["replayAvailable"] = bool(last_);
+        view["seedEntryDigits"] = seed_digits_;
+    }
+    if (drive_ && drive_->mode() == Mode::replay)
+        view["sourceReplayVerified"] = drive_->finished() ? Json(drive_->verified()) : Json(nullptr);
+    Json pending = Json::array();
+    for (const auto& p : queued_)
+        pending.push_back({{"controls",controls(p.keys)},{"camera",angles[int(p.view)]},
+                           {"save",p.save},{"finish",p.finish}});
+    auto settings = options_.fidelity();
+    settings.update({{"course",courses[options_.course].file},{"seed",options_.seed},
+                     {"driveModel",options_.motor ? "rc" : "ideal"},{"lighting",options_.light ? "fast" : "scene"},
+                     {"viewWidth",widths[options_.width]},{"firstView",angles[options_.angle]},
+                     {"camera",options_.camera_budget().report()},{"record",bool(options_.record)}});
+    view.update({{"options",std::move(settings)},{"recording",bool(recording_)},{"exporting",bool(exporting_)},
+                 {"pendingSteps",std::move(pending)},{"resumeAfterSteps",resume_after_steps_},
+                 {"camera",angle() == View::preview ? "PREVIEW" : angles[int(angle())]},
+                 {"image",nullptr},{"remoteRoundTripUs",remote_rtt_us_ ? Json(*remote_rtt_us_) : Json(nullptr)}});
+    if (visible_image())
+        view["image"] = {{"frame",frame_->step},{"width",frame_->size.width},{"height",frame_->size.height},
+                         {"current",current_image()},{"held",current_image() && frame_->step < world().frame}};
+    return {{"view",std::move(view)},{"state",save_feedback_state(dir,world(),drive(),alternate_,bool(remote_rtt_us_))}};
 }
 
 void Application::key(SDL_Scancode code) {
@@ -334,12 +406,14 @@ void Application::key(SDL_Scancode code) {
     case SDL_SCANCODE_P:
         if (queued_.empty()) drive_->pause(!drive_->paused());
         else resume_after_steps_ = !resume_after_steps_;
-        keys_.fill(false);
+        clear_controls();
+        feedback_.event(world().frame,"pause-toggle",navigation());
         break;
     case SDL_SCANCODE_PERIOD:
         if (drive_->paused() && !drive_->finished()) {
             if (queued_.size() == 128) notify("STEP QUEUE FULL");
             else {
+                feedback_.event(world().frame,"step-request",{{"controls",controls(keys())},{"camera",angles[int(view_)]}});
                 queued_.push_back({keys(),view_});
                 flush_steps();
             }
@@ -347,10 +421,12 @@ void Application::key(SDL_Scancode code) {
         break;
     case SDL_SCANCODE_R: remember(); start(drive_->mode()); break;
     case SDL_SCANCODE_K:
+        feedback_.event(world().frame,"save-tape");
         if (queued_.empty()) save();
         else queued_.back().save = true;
         break;
     case SDL_SCANCODE_F:
+        feedback_.event(world().frame,"finish-episode");
         if (queued_.empty()) end_recording();
         else queued_.back().finish = true;
         break;
@@ -393,32 +469,65 @@ void Application::click(SDL_Point point, bool pressed) {
 }
 
 void Application::handle(const SDL_Event& event) {
+    bool editing = feedback_.active();
+    if (feedback_.handle(event,world().frame)) {
+        if (editing != feedback_.active()) clear_controls();
+        // Complete export before processing another event, including a
+        // second edit, a resize or a request to leave feedback.
+        if (feedback_.saving()) draw();
+        return;
+    }
+    if (event.type == SDL_QUIT || (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) {
+        running_ = false;
+        return;
+    }
     if (remote_rtt_us_ && !drive_ && event.type != SDL_DROPFILE) {
-        if (event.type == SDL_QUIT || (event.type == SDL_KEYDOWN &&
-            event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)) running_ = false;
+        if (event.type == SDL_KEYDOWN && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
+            running_ = false;
         return;
     }
     switch (event.type) {
-    case SDL_QUIT: running_ = false; break;
     case SDL_WINDOWEVENT:
         if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-            keys_.fill(false);
+            clear_controls();
             resume_after_steps_ = false;
             if (drive_) drive_->pause(true);
+            feedback_.event(world().frame,"focus-lost",navigation());
         }
         break;
+    case SDL_KEYUP:
     case SDL_KEYDOWN: {
         const auto code = event.key.keysym.scancode;
         if (event.key.repeat && code != SDL_SCANCODE_PERIOD) return;
-        if (drive_ && (drive_->mode() == Mode::drive || drive_->mode() == Mode::sprint))
-            keys_.at(code) = true;
+        bool down = event.type == SDL_KEYDOWN;
+        if (driving_key(code) && drive_ && (drive_->mode() == Mode::drive || drive_->mode() == Mode::sprint)) {
+            if (keys_.at(code) != down) {
+                keys_[code] = down;
+                feedback_.event(world().frame,"controls",controls(keys()));
+            }
+            return;
+        }
+        if (!down) return;
+        auto before = navigation();
         key(code);
+        auto after = navigation();
+        if (before != after && code != SDL_SCANCODE_P)
+            feedback_.event(world().frame,"navigate",std::move(after));
         break;
     }
-    case SDL_KEYUP: keys_.at(event.key.keysym.scancode) = false; break;
-    case SDL_MOUSEMOTION: click({event.motion.x,event.motion.y},false); break;
+    case SDL_MOUSEMOTION: {
+        int previous = selection_;
+        click({event.motion.x,event.motion.y},false);
+        if (previous != selection_) feedback_.event(world().frame,"select",navigation());
+        break;
+    }
     case SDL_MOUSEBUTTONDOWN:
-        if (event.button.button == SDL_BUTTON_LEFT) click({event.button.x,event.button.y},true);
+        if (event.button.button == SDL_BUTTON_LEFT) {
+            int x = event.button.x, y = event.button.y;
+            feedback_.event(world().frame,"click",{{"x",x},{"y",y}});
+            click({x,y},true);
+            feedback_.event(world().frame,"navigate",navigation());
+        }
         break;
     case SDL_DROPFILE: {
         std::unique_ptr<char,decltype(&SDL_free)> file(event.drop.file,SDL_free);
@@ -459,6 +568,7 @@ bool Application::current_image() const {
 }
 
 void Application::update(double elapsed) {
+    if (feedback_.active()) return;
     if (remote_rtt_us_ && !drive_) return;
     notice_seconds_ -= elapsed;
     flash_ -= elapsed;

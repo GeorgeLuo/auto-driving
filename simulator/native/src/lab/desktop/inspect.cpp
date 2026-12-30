@@ -1,5 +1,6 @@
 #include "lab/desktop/inspect.hpp"
-#include "lab/desktop/canvas.hpp"
+#include "lab/desktop/feedback.hpp"
+#include "lab/files.hpp"
 #include "lab/slice.hpp"
 #include <algorithm>
 #include <cmath>
@@ -106,6 +107,8 @@ struct Preview {
 
 class Player {
     Canvas c;
+    Feedback feedback;
+    const std::filesystem::path& saves;
     const Inspection& data;
     const std::vector<SliceFrame>& frames;
     Preview a, b;
@@ -295,8 +298,35 @@ class Player {
             c.fill({304+i*70,741,60,43},raised);
             c.text(329+i*70,754,i ? ">" : "<",15,light);
         }
-        c.text(461,757,"STEP     PG UP/DN  10     HOME/END  JUMP     TAB  SELECT",12,grey);
-        c.right(1256,756,"ESC   CLOSE",13,light);
+        c.text(461,757,"STEP    PG UP/DN 10    HOME/END    TAB SELECT",12,grey);
+        c.right(1087,756,"ESC   CLOSE",13,light);
+    }
+
+    Json navigation() const {
+        return {{"page","inspect"},{"frame",frames[position].index},{"timeMs",frames[position].time_ms},
+                {"position",position},{"tab",slice_tabs[tab]},{"scroll",scroll},
+                {"playing",playing},{"speed",speeds[speed]}};
+    }
+
+    Json feedback_context() const {
+        auto column = [this](const Slice& slice, const Preview& image) {
+            const auto& row = slice.frames[position];
+            // These control summaries are formatted from numeric fields by
+            // read_slice. Omit paths, arbitrary plugin output and raw logs.
+            Json info = {{"source",slice.lab ? "lab" : "automa"},
+                         {"proposed",row.proposed},{"requested",row.requested},{"applied",row.applied},
+                         {"image",nullptr}};
+            if (!image.jpeg.empty())
+                info["image"] = {{"frame",slice.frames[image.sample].index},
+                                 {"held",image.sample != position},{"width",image.size.width},
+                                 {"height",image.size.height},{"jpegFnv32",recording_checksum(image.jpeg)}};
+            return info;
+        };
+        Json view = navigation();
+        view.update({{"first",frames.front().index},{"last",frames.back().index},
+                     {"count",frames.size()},{"cut",data.cut ? Json(*data.cut) : Json(nullptr)},
+                     {"a",column(data.a,a)},{"b",data.b ? column(*data.b,b) : Json(nullptr)}});
+        return {{"view",std::move(view)},{"state",nullptr}};
     }
 
     void draw() {
@@ -327,19 +357,23 @@ class Player {
         if (data.b) column(*data.b,b,648,blue);
         scroll = std::min(scroll,max_scroll);
         timeline();
+        feedback.button(c);
+        if (feedback.active())
+            feedback.draw(c,frames[position].index,saves,[this](const auto&) { return feedback_context(); });
         c.present();
         dirty = false;
     }
 
 public:
-    Player(SDL_Renderer* renderer, const Inspection& review)
-        : c(renderer),data(review),frames(data.a.frames) {
+    Player(SDL_Renderer* renderer, const Inspection& review, const std::filesystem::path& saves)
+        : c(renderer),feedback(renderer),saves(saves),data(review),frames(data.a.frames) {
         if (data.a.lab && !data.cut && frames.front().proposed.empty()) tab = 0;
+        feedback.event(frames.front().index,"inspect",navigation());
     }
 
     void run() {
         for (;;) {
-            if (playing) {
+            if (playing && !feedback.active()) {
                 auto now = (double(SDL_GetTicks64())-origin)*speeds[speed];
                 while (position < last() && elapsed(position+1) <= now) {
                     ++position;
@@ -349,8 +383,22 @@ public:
             }
             if (dirty) draw();
             SDL_Event event;
-            if (!SDL_WaitEventTimeout(&event,playing ? 5 : 250)) continue;
+            if (!SDL_WaitEventTimeout(&event,playing && !feedback.active() ? 5 : 250)) continue;
             do {
+                bool editing = feedback.active();
+                if (feedback.handle(event,frames[position].index)) {
+                    dragging = false;
+                    if (editing && !feedback.active()) reset_clock();
+                    dirty = true;
+                    if (feedback.saving()) draw();
+                    continue;
+                }
+                if (event.type == SDL_DROPFILE) {
+                    SDL_free(event.drop.file);
+                    continue;
+                }
+                if (event.type == SDL_MOUSEMOTION && !dragging) continue;
+                auto before = navigation();
                 switch (event.type) {
                 case SDL_QUIT: return;
                 case SDL_WINDOWEVENT:
@@ -362,12 +410,18 @@ public:
                     key(event.key.keysym.sym);
                     break;
                 case SDL_MOUSEBUTTONDOWN:
-                    if (event.button.button == SDL_BUTTON_LEFT) click(event.button.x,event.button.y);
+                    if (event.button.button == SDL_BUTTON_LEFT) {
+                        feedback.event(frames[position].index,"click",{{"x",event.button.x},{"y",event.button.y}});
+                        click(event.button.x,event.button.y);
+                    }
                     break;
                 case SDL_MOUSEBUTTONUP: dragging = false; break;
                 case SDL_MOUSEMOTION: if (dragging) scrub(event.motion.x); break;
                 case SDL_MOUSEWHEEL: key(event.wheel.y > 0 ? SDLK_UP : SDLK_DOWN); break;
                 }
+                auto after = navigation();
+                if (before != after)
+                    feedback.event(frames[position].index,dragging ? "scrub" : "inspect",std::move(after));
             } while (SDL_PollEvent(&event));
         }
     }
@@ -375,8 +429,9 @@ public:
 }
 
 void inspect(SDL_Renderer* display, const std::filesystem::path& path,
-             std::size_t first, std::size_t count, const std::filesystem::path& compare) {
+             std::size_t first, std::size_t count, const std::filesystem::path& compare,
+             const std::filesystem::path& saves) {
     auto recording = read_slice(path,first,count,compare);
-    Player(display,recording).run();
+    Player(display,recording,saves).run();
 }
 }

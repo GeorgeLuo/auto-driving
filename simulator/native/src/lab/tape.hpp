@@ -8,6 +8,9 @@
 
 namespace sim::lab {
 
+// Shared command representation for lab recordings and feedback.
+Json recorded_input(const Input& input);
+
 // One run from spawn under a fixed configuration. All results are evaluator-only.
 class Tape {
 public:

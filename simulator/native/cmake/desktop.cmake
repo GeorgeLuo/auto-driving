@@ -11,7 +11,7 @@ if(APPLE)
     URL https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-2.32.4
     TLS_VERIFY TRUE)
   FetchContent_MakeAvailable(lab_sdl)
-  target_link_libraries(chase-lab PRIVATE SDL2::SDL2-static)
+  target_link_libraries(sim_lab_desktop PUBLIC SDL2::SDL2-static)
   set_target_properties(chase-lab PROPERTIES OUTPUT_NAME "Chase Lab"
     MACOSX_BUNDLE_BUNDLE_NAME "Chase Lab"
     MACOSX_BUNDLE_GUI_IDENTIFIER "org.automa.chase-lab"
@@ -21,7 +21,7 @@ if(APPLE)
   set(resources "$<TARGET_BUNDLE_CONTENT_DIR:chase-lab>/Resources")
 else()
   find_package(SDL2 2.0.18 CONFIG REQUIRED)
-  target_link_libraries(chase-lab PRIVATE SDL2::SDL2)
+  target_link_libraries(sim_lab_desktop PUBLIC SDL2::SDL2)
   set(resources "$<TARGET_FILE_DIR:chase-lab>/Resources")
 endif()
 file(GLOB_RECURSE lab_files CONFIGURE_DEPENDS "assets/*" "maps/*.json")
@@ -42,7 +42,7 @@ if(APPLE)
   list(APPEND notices "${lab_sdl_SOURCE_DIR}/LICENSE.txt")
 endif()
 set(notice_file "${CMAKE_CURRENT_BINARY_DIR}/ThirdParty.txt")
-file(WRITE "${notice_file}" "Chase Lab uses SDL 2 (zlib license) and libjpeg-turbo.\n"
+file(WRITE "${notice_file}" "Chase Lab uses SDL 2 (zlib license), system zlib and libjpeg-turbo.\n"
   "This software is based in part on the work of the Independent JPEG Group.\n")
 file(APPEND "${notice_file}" "\n${ix_transport_notice}\n")
 foreach(file IN LISTS notices)

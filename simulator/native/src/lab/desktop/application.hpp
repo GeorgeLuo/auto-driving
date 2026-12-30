@@ -1,5 +1,5 @@
 #pragma once
-#include "lab/desktop/canvas.hpp"
+#include "lab/desktop/feedback.hpp"
 #include "lab/drive.hpp"
 #include "lab/recording.hpp"
 #include "lab/views.hpp"
@@ -46,6 +46,7 @@ public:
     void handle(const SDL_Event& event);
     void update(double elapsed);
     void draw();
+    bool feedback_active() const { return feedback_.active(); }
     bool running() const { return running_; }
     const Drive* drive() const { return drive_ ? &*drive_ : nullptr; }
     const World& world() const;
@@ -55,6 +56,7 @@ public:
 private:
     Canvas canvas_;
     Views views_;
+    Feedback feedback_;
     std::filesystem::path resources_, saves_;
     std::shared_ptr<const AssetCatalog> assets_;
     Options options_;
@@ -101,7 +103,9 @@ private:
     void activate(int delta = 1);
     void key(SDL_Scancode code);
     void click(SDL_Point point, bool pressed);
-    std::filesystem::path save_directory();
+    Json navigation() const;
+    Json feedback_context(const std::filesystem::path& dir) const;
+    void clear_controls();
     void begin_recording();
     void flush_steps();
     void end_recording();

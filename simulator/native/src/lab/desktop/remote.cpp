@@ -40,7 +40,9 @@ void RemoteView::poll(Application& app) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (failed_) throw std::runtime_error("Observer disconnected. Check the native host and local port.");
-        if (reply_.empty() && monotonic_us()-sent_ > 6000000)
+        // The feedback layer can hold presentation before registration.
+        // Once connected, only an outstanding request can time out.
+        if ((!opened_ || waiting_) && reply_.empty() && monotonic_us()-sent_ > 6000000)
             throw std::runtime_error("Observer response timeout");
         if (!opened_) return;
         text.swap(reply_);

@@ -47,8 +47,13 @@ void Metrics::observe(const World& world) {
 Drive::Drive(World initial, Mode mode, std::shared_ptr<const Tape> source)
     : world_(std::move(initial)), mode_(mode), source_(std::move(source)) {
     if (mode_ == Mode::replay) {
-        if (!source_ || !source_->size() || source_->configuration() != world_.configuration.document)
-            throw std::invalid_argument("Expected a matching, nonempty replay");
+        if (!source_ || source_->configuration() != world_.configuration.document)
+            throw std::invalid_argument("Expected a matching replay");
+        // A feedback capture at spawn is a completed zero-step replay.
+        if (!source_->size()) {
+            finished_ = true;
+            world_.playing = false;
+        }
     } else if (source_) throw std::invalid_argument("Only replay accepts a tape");
     if (mode_ != Mode::watch)
         recording_ = std::make_shared<Tape>(world_.configuration.document);
@@ -60,6 +65,7 @@ void Drive::compare(const Json& fidelity) {
         throw std::logic_error("Compare from replay spawn only");
     auto config = source_->comparison_configuration(fidelity);
     comparison_.emplace(Comparison{World(config,world_.assets),{},{}});
+    comparison_->world.playing = world_.playing;
     comparison_->metrics.observe(comparison_->world);
 }
 
@@ -83,6 +89,7 @@ bool Drive::step(Keys keys) {
                 world_.frame >= Tape::max_steps;
     if (finished_) world_.playing = false;
     if (comparison_) comparison_->world.playing = world_.playing;
+    if (after_step) after_step(world_,comparison_ ? &comparison_->world : nullptr);
     return true;
 }
 

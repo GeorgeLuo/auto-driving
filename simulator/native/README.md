@@ -10,7 +10,8 @@ without Chrome, Node, or a Metrics UI checkout. Select it with
 Drive with WASD, try a 45-second survey sprint or replay the same inputs
 with different [motor lag and floor settings](docs/fidelity.md).
 Press Tab in Options for the drivetrain, lighting, video and recording
-controls. The default server build runs without SDL.
+controls. Use **F2** to annotate the current view and export a reproducible
+[feedback report](docs/feedback.md). The default server build runs without SDL.
 
 | Experiment | Starting point |
 | --- | --- |
@@ -26,7 +27,8 @@ On macOS, open the **Native simulator** workflow run for the PR and
 download the **Chase-Lab-macOS** artifact. The suffix identifies the
 build architecture (`ARM64` for Apple silicon or `X64` for Intel). Each
 run builds for one architecture. Extract the download and `Chase-Lab.zip`,
-then open **Chase Lab.app**. Keep the app intact when moving it. The
+then open **Chase Lab.app**. The outer download also includes two synthetic
+feedback screenshots. Keep the app intact when moving it. The
 [packaged commands](docs/lab.md#research-without-a-source-checkout)
 also run a headless host, verify recordings, compare decisions and replay
 ghosts without a source checkout. The build uses an ad-hoc signature for
@@ -43,13 +45,13 @@ open "simulator/native/build/Chase Lab.app"
 ```
 
 For the macOS app, CMake downloads the SDL 2.32.4 release source and
-links it statically. No SDL installation is needed at launch. To supply
+links it statically. Feedback PNGs use system zlib. No SDL installation is needed at launch. To supply
 an unpacked copy when building offline, set
 `-DFETCHCONTENT_SOURCE_DIR_LAB_SDL=/path/to/SDL2-2.32.4` along with the
 [other source directories](#build-and-run).
 
-On Linux, install `libsdl2-dev` (SDL 2.0.18+) alongside the build dependencies
-below. Enable `-DNATIVE_SIM_LAB=ON`, build `chase-lab` and launch
+On Linux, install `libsdl2-dev` (SDL 2.0.18+) and `zlib1g-dev` (zlib 1.2.9+)
+alongside the build dependencies below. Enable `-DNATIVE_SIM_LAB=ON`, build `chase-lab` and launch
 `simulator/native/build/chase-lab`. The [desktop guide](docs/lab.md)
 covers controls, portability, [replay](docs/replay.md) and [survey
 measurements](docs/survey.md). You can build and run the app without

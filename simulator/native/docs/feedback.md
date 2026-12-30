@@ -1,0 +1,128 @@
+# Feedback reports
+
+Press **F2** or click **Feedback** over a menu, a drive, a replay, a watch
+or the [slice inspector](inspect.md). Ctrl/Cmd+Shift+F also works. Chase Lab
+holds the current view for drawing. In a local drive or inspection it stops
+advancing time without sending a pause or neutral command. On a watch it
+holds **only this display**. The host and other clients can keep driving.
+
+| In feedback | Action |
+| --- | --- |
+| Drag / P | Draw with the pen. |
+| T, click, type, Enter | Place a label. Use the arrows, Home, End, Backspace and Delete to edit. Escape cancels the draft. |
+| 1–5 or a swatch | Select a color. Use the toolbar while typing. |
+| Ctrl/Cmd+Z, Ctrl/Cmd+Y | Undo or redo one mark. Ctrl/Cmd+Shift+Z also redoes. |
+| Tab or right-click | Hide or restore the toolbar. Hide it to draw along the bottom edge. |
+| Export or Ctrl/Cmd+S | Commit a nonblank draft and save a new report. Continue editing for a second export. |
+| Close, F2 or Escape outside a label | Leave feedback and discard the working marks. |
+
+Press driving keys again after leaving. Held keys are cleared on entry so
+a release inside the editor cannot leave the accelerator down. Previously
+requested single steps stay queued. Editing never draws into camera RGB,
+[JPEG episodes](trial.md) or agent observations.
+
+## Reproduce an example
+
+Set `app` to the [desktop executable](lab.md#install-and-launch). On macOS
+a terminal next to the app can use `app="Chase Lab.app/Contents/MacOS/Chase Lab"`.
+Use a new directory for this synthetic example.
+
+```sh
+demo=$(mktemp -d)
+"$app" --smoke-test --runs-dir "$demo"
+"$app" --verify-feedback "$demo"/feedback-*
+"$app" --feedback "$demo"/feedback-*
+"$app" --replay "$demo"/feedback-*/tape.json
+```
+
+The scripted drive selects Switchyard, material seed 852, wood, the raised
+pad and a 200 ms start delay. At 60 Hz, the first 12 powered steps stay
+still. The first movement is step 13. At step 30 the script draws an arrow
+and labels the gap in the command and travel trace. Verification checks both
+images, rebuilds the drive from spawn, verifies its trajectory and compares
+the 30 requested and applied control pairs. The macOS build artifact includes
+the two screenshots from this check in `Feedback/`.
+
+`--feedback` opens the two saved images and the recent interaction timeline.
+Press Space to switch images or F for an unobstructed view. Click an event,
+scroll, use the arrow keys or page through the history. Home and End jump to
+the ends. T includes control samples. Selecting an event changes the details
+below the image. The image always represents the export instant. Escape closes
+the review. Use `--replay` on the tape for a moving local replay of A.
+
+## What the report contains
+
+Exports go to a fresh `feedback-*` directory under `--runs-dir` or the
+[normal drive save location](lab.md#repeat-a-run-and-compare-one-change).
+Wait for **Saved** before closing. A failed export leaves the marks editable.
+Keep the directory together. All files are **non-sensor** evidence.
+
+| File | Contents |
+| --- | --- |
+| `view.png` | Full drawable before the ink pass, including the HUD and any letterboxes. |
+| `annotated.png` | Same back buffer with ink, before toolbar, cursor and presentation. Both files are lossless RGB8. |
+| `report.json` | Version 1 capture, view, annotation document, state and interaction history. |
+| `tape.json` | Local drive, sprint or replay only. A's commands from spawn through the capture, including an empty prefix at spawn. |
+
+### Coordinates, clocks and inputs
+
+- `capture` identifies the run, frame, physical and logical dimensions,
+  and session times in microseconds at entry (`openedUs`) and export
+  (`sessionUs`). `annotations.items` is in paint order.
+  Coordinates use the 1280 × 800 logical canvas with the origin at top left,
+  X right and Y down. A stroke has RGB color, width and points. A label has
+  RGB, size, click anchor and text. Labels fit inside the canvas. Use the
+  PNGs for exact raster placement, especially at fractional scale.
+- `view` records the current page and choices. During a run it identifies the
+  angle, known floor or ground truth, zoom, comparison side, trace, pause,
+  pending steps and recording status. Its options describe the menu presets.
+  For a replay or watch, use `state` for the actual world configuration.
+  `view.image.frame` identifies the exposure. It can trail the world frame,
+  stay held at a stationary pose or be unavailable while focusing.
+- `timeline.entries` merges the latest 512 interaction events and 600 local
+  ticks or observer samples. `omittedInteractions` and `omittedSamples` count
+  discarded rows. Entries can include earlier runs in this window. Only
+  the current local run’s samples are verified. Order by `id` within the session. `sessionUs` measures time
+  since opening the interface, including time spent editing. `run` separates
+  resets and sessions within that window. `frame` is the current completed
+  step or inspector index. A step request precedes its tick, which carries
+  the **resulting** frame, simulation time in seconds, requested input and
+  applied input for A and, if active, B. Pair frame N with episode row N−1.
+  Steering is normalized, positive left. Direction flags and throttle
+  magnitude describe signed demand or applied motor duty.
+- The editor records semantic actions such as opening, pointer clicks,
+  undo and export separately from controls. It does not save global input,
+  raw keystrokes, canceled label text, the redo stack, clipboard contents,
+  dropped paths or network addresses. Everything visible in the app and
+  every committed label can appear in the PNGs. Review images, scenario
+  identifiers and settings before sharing. Nothing is uploaded by the app.
+
+### Reconstruction limits
+
+For a local cut, `state` gives scenario, seed, pose, active configuration,
+timing, last motion outcome, actuator state and the executed tape evaluator.
+Requested input on the last tick can differ from current input after a
+pause. In an A/B replay `displayed` identifies the selected side. The verifier
+applies B's fidelity changes to the same A commands and checks both outcomes
+and separation. A preview reconstructs the configured spawn. Use compatible
+assets, physics and arithmetic. This verifies the captured prefix, independently
+of any unseen future commands. In replay, `view.sourceReplayVerified` records
+the original replay verdict separately and is null until that replay finishes.
+Timers, background queues and the OS event
+loop are not resumed.
+
+A watch contains sampled observer evidence only, even with `--listen`.
+The requested command is unknown and `state.verified` is null in the check
+result. There is no tape, interpolated history or claim to restore the host.
+In the inspector `state` is null. The report records slice bounds, selected
+index, playback state, tab, displayed control summaries, image indices and
+JPEG checksums when available. Original recordings are needed to inspect
+other frames. A connection in progress has no world state.
+
+Reports support 128 marks and 4,096 points including anchors, with up to 48
+printable ASCII characters per label. Each PNG is limited to 8,192 pixels per
+side, 20 million pixels and 64 MiB. The JSON report is limited to 8 MiB.
+Keep original files. The reader expects
+the emitted PNG layout. FNV-1a checks on RGB bytes and compact JSON detect
+accidental changes only. They cannot establish authorship or authenticate
+a recording.

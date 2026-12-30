@@ -50,6 +50,10 @@ public:
     // Only for a local recording. Return false to hold a tick until
     // acquisition can accept the complete pre-command observation.
     std::function<bool(const World&)> before_step;
+    // Observe completed local ticks including every catch-up and queued step.
+    // The optional second world is the concurrent replay comparison.
+    using TickObserver = std::function<void(const World&,const World*)>;
+    TickObserver after_step;
     void advance(double elapsed_seconds, Keys keys);
     void single_step(Keys keys);
     void pause(bool paused);
@@ -64,6 +68,8 @@ public:
     bool paused() const { return !world_.playing; }
     double score() const;
     const Tape* tape() const { return source_ ? source_.get() : recording_.get(); }
+    // During replay tape() includes future commands. This is the prefix executed by A.
+    const Tape* executed_tape() const { return recording_.get(); }
     std::shared_ptr<const Tape> last_run() const { return source_ ? source_ : recording_; }
     bool verified() const;
 

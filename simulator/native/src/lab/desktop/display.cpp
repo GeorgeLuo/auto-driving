@@ -164,7 +164,6 @@ void Application::menu() {
         hint(450,"TAB","SWITCH PANEL",SDL_SCANCODE_TAB);
         hint(722,"ESC","DONE",SDL_SCANCODE_ESCAPE);
     }
-    c.right(1240,762,"CLICK OR USE KEYS",12,grey,2);
 }
 
 void Application::floor_plan(Rect box) {
@@ -409,21 +408,21 @@ void Application::hud() {
         hint(320,"V","RES",SDL_SCANCODE_V);
         hint(444,"ESC","CLOSE",SDL_SCANCODE_ESCAPE);
         if (remote_rtt_us_)
-            c.right(1256,761,"READ ONLY   /   LOCAL RENDER   /   RTT "+decimal_text(*remote_rtt_us_/1000.,1)+" MS",13,gold);
-        else c.right(1256,761,"READ ONLY   /   CONTROL VIA WEBSOCKET",13,gold);
+            c.right(1080,761,"READ ONLY   /   LOCAL RENDER   /   RTT "+decimal_text(*remote_rtt_us_/1000.,1)+" MS",13,gold);
+        else c.right(1080,761,"READ ONLY   /   CONTROL VIA WEBSOCKET",13,gold);
     } else {
         if (replay || drive.finished()) hint(24,"L","REPLAY",SDL_SCANCODE_L);
         else hint(24,"WASD","DRIVE");
-        if (replay) hint(207,"B",drive.comparison() ? "SWAP A/B" : "COMPARE",SDL_SCANCODE_B);
-        else if (!drive.finished()) hint(212,"SHIFT","SLOW");
-        hint(377,"C","VIEW",SDL_SCANCODE_C);
-        hint(492,"M","MAP",SDL_SCANCODE_M);
-        if (drive.finished()) hint(599,"R","RESET",SDL_SCANCODE_R);
-        else hint(599,"P",drive.paused() ? "PLAY" : "PAUSE",SDL_SCANCODE_P);
-        hint(728,"T","TRACE",SDL_SCANCODE_T);
-        hint(858,"K","SAVE",SDL_SCANCODE_K);
-        hint(976,"ESC","MENU",SDL_SCANCODE_ESCAPE);
-        if (!replay && !drive.finished()) hint(1110,"SPACE",settings.drive_model == "rc" ? "COAST" : "STOP");
+        if (replay) hint(170,"B",drive.comparison() ? "SWAP A/B" : "COMPARE",SDL_SCANCODE_B);
+        else if (!drive.finished()) hint(170,"SHIFT","SLOW");
+        hint(317,"C","VIEW",SDL_SCANCODE_C);
+        hint(417,"M","MAP",SDL_SCANCODE_M);
+        if (drive.finished()) hint(509,"R","RESET",SDL_SCANCODE_R);
+        else hint(509,"P",drive.paused() ? "PLAY" : "PAUSE",SDL_SCANCODE_P);
+        hint(622,"T","TRACE",SDL_SCANCODE_T);
+        hint(731,"K","SAVE",SDL_SCANCODE_K);
+        hint(830,"ESC","MENU",SDL_SCANCODE_ESCAPE);
+        if (!replay && !drive.finished()) hint(950,"SPACE",settings.drive_model == "rc" ? "COAST" : "STOP");
     }
 
     if (drive.paused() && !watch && !trace_) {
@@ -459,6 +458,9 @@ void Application::draw() {
         if (page_ == Page::run) badge(canvas_,878-canvas_.measure(notice_,12,1),80,notice_,gold);
         else badge(canvas_,553,584,notice_,gold);
     }
+    feedback_.button(canvas_);
+    if (feedback_.active())
+        feedback_.draw(canvas_,world().frame,saves_,[this](const auto& dir) { return feedback_context(dir); });
     canvas_.present();
 }
 }

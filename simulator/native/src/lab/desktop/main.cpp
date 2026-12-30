@@ -2,6 +2,7 @@
 #include "lab/desktop/application.hpp"
 #include "lab/desktop/remote.hpp"
 #include "lab/desktop/inspect.hpp"
+#include "scene/asset_loader.hpp"
 #include "server/arguments.hpp"
 #include "server/command.hpp"
 #include "server/renderers.hpp"
@@ -25,13 +26,15 @@ namespace fs = std::filesystem;
 constexpr auto default_map = "maps/chaser-depth-obstacles.json";
 constexpr auto usage =
     "Chase Lab [--runs-dir DIR] [--replay FILE | --connect PORT | --listen PORT [--config FILE] | --smoke-test]\n"
-    "Chase Lab --inspect DIR [--from N] [--count N] [--compare DIR]\n"
+    "Chase Lab --inspect DIR [--from N] [--count N] [--compare DIR] [--runs-dir DIR]\n"
+    "Chase Lab --feedback DIR | --verify-feedback DIR\n"
     "Chase Lab <command> [arguments]\n"
     "Available commands include automa-native-sim, native-sim-replay, native-sim-trial, native-sim-ghost.\n"
     "Pass --help after a command for its options.\n";
 
 struct Arguments {
-    fs::path replay, saves, config, inspection, compare;
+    fs::path replay, saves, config, inspection, compare, feedback;
+    bool verify = false;
     int first = 0, count = 180;
     bool slice = false;
     int port = 0, connect = 0;
@@ -48,6 +51,11 @@ Arguments parse(int argc, char** argv) {
         if (flag == "--runs-dir") args.saves = argv[i];
         else if (flag == "--replay") args.replay = argv[i];
         else if (flag == "--inspect") args.inspection = argv[i];
+        else if (flag == "--feedback" || flag == "--verify-feedback") {
+            if (!args.feedback.empty()) throw std::invalid_argument(usage);
+            args.feedback = argv[i];
+            args.verify = flag == "--verify-feedback";
+        }
         else if (flag == "--compare") args.compare = argv[i];
         else if (flag == "--from") { args.first = integer_argument(argv[i],0,2147483647); args.slice = true; }
         else if (flag == "--count") { args.count = integer_argument(argv[i],1,2000); args.slice = true; }
@@ -59,7 +67,7 @@ Arguments parse(int argc, char** argv) {
     if ((!args.config.empty() && !args.port) ||
         ((args.slice || !args.compare.empty()) && args.inspection.empty()) ||
         int(args.port!=0)+int(args.connect!=0)+int(!args.replay.empty())+int(args.smoke)+
-        int(!args.inspection.empty()) > 1)
+        int(!args.inspection.empty())+int(!args.feedback.empty()) > 1)
         throw std::invalid_argument(usage);
     return args;
 }
@@ -115,10 +123,11 @@ void smoke(Application& app, bool save) {
     auto check = [](bool condition, const char* operation) {
         if (!condition) throw std::runtime_error(std::string("Desktop smoke check failed during ") + operation);
     };
-    auto key = [&](SDL_Scancode code) {
+    auto key = [&](SDL_Scancode code, Uint16 mods = 0) {
         SDL_Event event{};
         event.type = SDL_KEYDOWN;
         event.key.keysym.scancode = code;
+        event.key.keysym.mod = mods;
         check(SDL_PushEvent(&event) == 1,"key input");
     };
     auto show = [&] {
@@ -162,6 +171,50 @@ void smoke(Application& app, bool save) {
     show();
     check(app.world().frame == 30 && app.world().last_step.signed_distance > 0 &&
           app.world().fidelity_state().lift > .05,"manual drive");
+    std::cerr << "Smoke annotating a frozen drive\n";
+    const auto frozen = app.world().native_state();
+    const auto held = app.world().input_json();
+    auto click = [&](int x, int y, Uint32 type = SDL_MOUSEBUTTONDOWN) {
+        SDL_Event event{};
+        event.type = type;
+        event.button.button = SDL_BUTTON_LEFT;
+        event.button.x = x;
+        event.button.y = y;
+        check(SDL_PushEvent(&event) == 1,"feedback pointer");
+    };
+    key(SDL_SCANCODE_F2);
+    // Point to the measured gap between requested power and travel.
+    click(736,630);
+    SDL_Event move{};
+    move.type = SDL_MOUSEMOTION;
+    move.motion.state = SDL_BUTTON_LMASK;
+    for (SDL_Point point : {SDL_Point{774,626},{809,600},{793,603},{809,600}}) {
+        move.motion.x = point.x;
+        move.motion.y = point.y;
+        check(SDL_PushEvent(&move) == 1,"feedback stroke");
+    }
+    click(800,615,SDL_MOUSEBUTTONUP);
+    key(SDL_SCANCODE_T);
+    click(426,613);
+    key(SDL_SCANCODE_W); key(SDL_SCANCODE_P); key(SDL_SCANCODE_PERIOD);
+    key(SDL_SCANCODE_C); key(SDL_SCANCODE_M); key(SDL_SCANCODE_R);
+    SDL_Event text{};
+    text.type = SDL_TEXTINPUT;
+    SDL_strlcpy(text.text.text,"200 ms before motion",sizeof text.text.text);
+    SDL_EventState(SDL_TEXTINPUT,SDL_ENABLE);
+    check(SDL_PushEvent(&text) == 1,"feedback label");
+    key(SDL_SCANCODE_RETURN);
+    key(SDL_SCANCODE_Z,KMOD_CTRL);
+    key(SDL_SCANCODE_Y,KMOD_CTRL);
+    events(app);
+    app.update(.25);
+    app.draw();
+    check(app.feedback_active() && app.world().native_state() == frozen && app.world().input_json() == held &&
+          app.drive()->paused() && app.current_image(),"feedback isolation");
+    if (save) key(SDL_SCANCODE_S,KMOD_GUI);
+    key(SDL_SCANCODE_ESCAPE);
+    events(app);
+    check(!app.feedback_active() && app.running() && app.world().native_state() == frozen,"feedback exit");
     if (save) check(app.save(),"saving drive");
     std::cerr << "Smoke cycling cameras\n";
     for (int i=0;i<3;++i) { key(SDL_SCANCODE_C); show(); }
@@ -190,6 +243,11 @@ void smoke(Application& app, bool save) {
 }
 
 void run(const Arguments& args) {
+    if (args.verify) {
+        auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(resources()/"assets"));
+        std::cout << review_feedback(args.feedback,assets).dump(2) << '\n';
+        return;
+    }
     if (args.smoke) std::cerr << "Smoke initializing SDL\n";
     Video video(args.smoke);
     std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> window(nullptr,SDL_DestroyWindow);
@@ -216,8 +274,14 @@ void run(const Arguments& args) {
     }
     if (!display) throw std::runtime_error(SDL_GetError());
 
+    if (!args.smoke) SDL_StopTextInput();
+    if (!args.feedback.empty()) {
+        auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(resources()/"assets"));
+        review_feedback(args.feedback,assets,display.get());
+        return;
+    }
     if (!args.inspection.empty()) {
-        inspect(display.get(),args.inspection,args.first,args.count,args.compare);
+        inspect(display.get(),args.inspection,args.first,args.count,args.compare,args.saves);
         return;
     }
     if (args.smoke) std::cerr << "Smoke loading app resources\n";
@@ -249,17 +313,20 @@ void run(const Arguments& args) {
 
     auto last = monotonic_us();
     while (app.running()) {
-        auto now = monotonic_us();
+        bool editing = app.feedback_active();
         events(app);
         if (!app.running()) break;
-        if (server) app.watch(server->copy_world());
-        if (remote) remote->poll(app);
-        app.update(double(now-last)/1000000);
+        auto now = monotonic_us();
+        if (!app.feedback_active()) {
+            if (server) app.watch(server->copy_world());
+            if (remote) remote->poll(app);
+            app.update(editing ? 0 : double(now-last)/1000000);
+        }
         last = now;
         app.draw();
         // A static menu or paused drive can wait for input. Never charge
         // that idle time to the first tick of a new or resumed drive.
-        if (!server && !remote && app.idle()) {
+        if (app.feedback_active() || (!server && !remote && app.idle())) {
             SDL_Event event;
             if (SDL_WaitEventTimeout(&event,1000)) app.handle(event);
             last = monotonic_us();

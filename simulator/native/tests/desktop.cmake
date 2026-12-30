@@ -62,6 +62,57 @@ if(NOT count EQUAL 1)
   message(FATAL_ERROR "Expected one saved drive in ${work}, found ${count}")
 endif()
 
+# The composited frame and the exact drive prefix are paired in a report.
+file(GLOB feedback "${work}/feedback-*")
+list(LENGTH feedback count)
+if(NOT count EQUAL 1)
+  message(FATAL_ERROR "Expected a single feedback export")
+endif()
+run(10 --verify-feedback "${feedback}")
+expect(kind feedback)
+expect(marks 2)
+expect(pixelsVerified ON)
+expect(samplesVerified 30)
+string(JSON verified GET "${report}" state verified)
+string(JSON camera GET "${report}" view camera)
+string(JSON image GET "${report}" view image frame)
+if(NOT verified OR NOT camera STREQUAL "FOLLOW" OR NOT image EQUAL 30)
+  message(FATAL_ERROR "Feedback did not capture the verified drive and camera at step 30")
+endif()
+file(READ "${feedback}/report.json" document)
+string(JSON text GET "${document}" annotations items 1 text)
+string(JSON base GET "${document}" capture viewRgbFnv32)
+string(JSON annotated GET "${document}" capture annotatedRgbFnv32)
+if(NOT text STREQUAL "200 ms before motion" OR base STREQUAL annotated)
+  message(FATAL_ERROR "Feedback label or overlay is missing")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${tapes}" "${feedback}/tape.json"
+  RESULT_VARIABLE mismatch)
+if(mismatch)
+  message(FATAL_ERROR "Feedback changed the original tape")
+endif()
+
+# Retain only the two synthetic screenshots with the packaged app when
+# requested by the normal macOS build. No user recordings are involved.
+if(DEFINED screenshots)
+  if(NOT IS_ABSOLUTE "${screenshots}" OR EXISTS "${screenshots}" OR IS_SYMLINK "${screenshots}")
+    message(FATAL_ERROR "Provide a new absolute screenshots directory")
+  endif()
+  file(MAKE_DIRECTORY "${screenshots}")
+  foreach(name view annotated)
+    file(COPY_FILE "${feedback}/${name}.png" "${screenshots}/${name}.png")
+  endforeach()
+endif()
+
+# Both images are valid PNGs. A swapped composition must fail verification.
+file(COPY_FILE "${feedback}/view.png" "${feedback}/annotated.png")
+execute_process(COMMAND "${app}" --verify-feedback "${feedback}"
+  WORKING_DIRECTORY "${work}" TIMEOUT 10
+  RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE diagnostics)
+if(NOT status STREQUAL "1" OR NOT diagnostics MATCHES "Feedback image mismatch")
+  message(FATAL_ERROR "Unmatched feedback images returned ${status} with ${diagnostics}")
+endif()
+
 # An invalid output directory must fail the smoke command without changing
 # the existing tape. Verify that tape immediately afterwards.
 execute_process(COMMAND "${app}" --smoke-test --runs-dir "${tapes}"
@@ -102,4 +153,4 @@ run(10 automa-native-sim --camera-mode qqvga --render frame.jpg)
 jpeg("${work}/frame.jpg" frame)
 
 file(REMOVE_RECURSE "${work}")
-message(STATUS "Chase Lab smoke passed after shutdown, replay, export, fork and render")
+message(STATUS "Chase Lab smoke passed after shutdown, feedback, replay, export, fork and render")

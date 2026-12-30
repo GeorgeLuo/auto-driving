@@ -72,6 +72,13 @@ jobs:
         run: |
           cmake "-Dapp=$PWD/Desktop test/Chase Lab.app/Contents/MacOS/Chase Lab" \
             "-Dscreenshots=$PWD/Feedback" -P "$GITHUB_WORKSPACE/simulator/native/tests/desktop.cmake"
+      - name: Check feedback rendering and replay on macOS
+        timeout-minutes: 3
+        run: |
+          cmake --build build --parallel 2 --target native_sim_markup native_sim_feedback \
+            native_sim_feedback_image native_sim_feedback_state
+          ctest --test-dir build --output-on-failure --no-tests=error --timeout 30 \
+            -R '^native_sim_(markup|feedback|feedback_image|feedback_state)$'
       - uses: actions/upload-artifact@v7
         with:
           name: Chase-Lab-macOS-${{ runner.arch }}

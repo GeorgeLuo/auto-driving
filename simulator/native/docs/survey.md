@@ -11,11 +11,14 @@ autonomy inputs and has no effect on vehicle motion.
 At spawn and about ten times per simulated second (every six steps at
 60 Hz), the lab samples 121 rays from the vehicle center. They span
 90° about the forward heading in 0.75° increments. Each stops at the
-first intersection with a rotated collision box or the map perimeter,
-up to 3 Chase world units away. World units are roughly metres.
+first intersection with a rotated box, a circular footprint or the map
+perimeter, up to 3 Chase world units away. One unit is roughly a metre.
 
-A box uses its actual collision width and depth, without the vehicle
-radius. Objects with no collision box have no effect. The perimeter
+The scan measures unexpanded footprints. A box uses its width and depth.
+A [Switchyard post](../assets/objects/slalom.json) returns the first
+intersection with its 0.19 U radius foot. The separate
+[vehicle clearance](rc.md#round-posts-and-clearance) never inflates the scan.
+Objects without a collision footprint have no effect. The perimeter
 lies at half the map's columns and rows on either side of the origin.
 Visible wall thickness, surface textures, height, floor relief and camera
 settings play no role. A miss ends at maximum range without a hit.

@@ -76,8 +76,8 @@ std::string label(const Json& object, const char* key) {
     for (char& c : s) {
         if (c < ' ' || c > '~') c = '?';
         else if (c == '-') c = ' ';
-        else if (c >= 'a' && c <= 'z') c -= 'a'-'A';
     }
+    if (!s.empty() && s.front() >= 'a' && s.front() <= 'z') s.front() -= 'a'-'A';
     return s;
 }
 
@@ -89,14 +89,14 @@ std::string input_text(const Json& input) {
 
 std::string detail(const Json& row) {
     if (row.contains("applied")) {
-        auto s = "STEER / DUTY    REQ "+input_text(row.at("requested"))+"    A "+input_text(row.at("applied"));
+        auto s = "Steer / duty    Request "+input_text(row.at("requested"))+"    A "+input_text(row.at("applied"));
         if (!row.at("appliedB").is_null()) s += "    B "+input_text(row.at("appliedB"));
         return s;
     }
     const auto& d = row.at("details");
     if (d.is_null()) return {};
     if (d.contains("windowWidth"))
-        return to_string(d.at("windowWidth").get<int>())+" X "+to_string(d.at("windowHeight").get<int>());
+        return to_string(d.at("windowWidth").get<int>())+" x "+to_string(d.at("windowHeight").get<int>());
     if (d.contains("forward")) {
         std::string held;
         for (auto key : {"forward","reverse","left","right","neutral","precision"})
@@ -109,8 +109,8 @@ std::string detail(const Json& row) {
         auto part = label(d,key);
         if (!part.empty()) line += (line.empty() ? "" : "   /   ")+part;
     }
-    if (d.contains("paused")) line += d.at("paused") == true ? "   PAUSED" : "   PLAYING";
-    if (d.contains("playing")) line += d.at("playing") == true ? "   PLAYING" : "   PAUSED";
+    if (d.contains("paused")) line += d.at("paused") == true ? "   Paused" : "   Playing";
+    if (d.contains("playing")) line += d.at("playing") == true ? "   Playing" : "   Paused";
     return line;
 }
 
@@ -143,117 +143,152 @@ void present(SDL_Renderer* renderer, const Json& report, const DecodedImage& cle
     };
     filter(int(rows.size())-1);
 
-    constexpr int visible = 15, top = 144, stride = 38;
+    Controls controls;
+    constexpr Rect photo{24,80,832,520};
+    constexpr int visible = 15, top = 168, stride = 38;
     int first = 0;
-    auto fit = [&](int x, int y, int width, std::string s, int size, Color color) {
-        if (c.measure(s,size) > width) {
-            while (!s.empty() && c.measure(s+"...",size) > width) s.pop_back();
-            s += "...";
-        }
-        c.text(x,y,s,size,color);
-    };
     auto draw = [&] {
         SDL_Texture* image = ink_on ? inked.get() : base.get();
         c.clear(ink);
+        controls.clear();
         if (full) {
             c.image(image,{0,0,w,h});
             c.present();
             return;
         }
-        c.fill({24,24,5,27},mint);
-        c.text(42,26,"FEEDBACK",21,light,3);
+
         auto page = label(view,"page");
-        auto source = page == "RUN" ? label(view,"mode") : page;
+        auto source = page == "Run" ? label(view,"mode") : page;
         if (state.is_object()) source += "   /   "+label(state,"scenarioId");
-        fit(244,30,281,source,14,mint);
-        fit(550,30,247,"FRAME "+to_string(count(capture,"frame")),14,grey);
+        c.fit(24,29,352,source,17,light);
+        c.fit(404,32,304,"Frame "+to_string(count(capture,"frame")),13,grey);
         bool verified = state.is_object() && state.at("verified") == true;
-        c.right(1256,29,verified ? "CAPTURE VERIFIED" : "OBSERVATION ONLY",15,verified ? mint : gold,1);
-        c.fill({24,77,800,500},{4,10,17,255});
-        double scale = std::min(800./w,500./h);
+        c.circle(748,40,4,verified ? mint : gold);
+        c.text(763,32,verified ? "State verified" : "Observation only",13,light);
+
+        double scale = std::min(double(photo.w)/w,double(photo.h)/h);
         int width = std::max(1,int(std::round(scale*w))), height = std::max(1,int(std::round(scale*h)));
-        c.image(image,{24+(800-width)/2,77+(500-height)/2,width,height});
-        c.fill({24,577,800,45},raised);
-        c.text(41,593,ink_on ? "ANNOTATED" : "ORIGINAL",13,ink_on ? mint : light,1);
+        c.image(image,{photo.x+(photo.w-width)/2,photo.y+(photo.h-height)/2,width,height});
+        controls.bind(photo,SDL_SCANCODE_SPACE);
+        if (controls.hovered(photo)) c.outline(photo,grey);
+        for (int i=0;i<2;++i) {
+            Rect tab{24+127*i,612,120,42};
+            bool selected = bool(i) == ink_on;
+            c.button(tab,i ? "Marked" : "Original",controls.hovered(tab),selected);
+            if (!selected) controls.bind(tab,SDL_SCANCODE_SPACE);
+        }
+        controls.button(c,{278,612,128,42},"Full view",SDL_SCANCODE_F);
         auto context = label(view,"camera")+label(view,"tab");
         if (view.contains("image") && view.at("image").is_object())
-            context += "   /   IMAGE "+to_string(count(view.at("image"),"frame"));
-        fit(241,593,353,context,13,light);
-        c.right(807,593,to_string(w)+" X "+to_string(h),13,grey);
-        c.fill({24,634,800,93},panel);
-        const auto& selected = rows[indices[cursor]];
-        fit(41,649,387,label(selected,"action"),14,mint);
-        auto frame = "RUN "+to_string(count(selected,"run"))+"   /   FRAME "+to_string(count(selected,"frame"));
-        fit(456,649,350,frame,12,grey);
-        auto description = detail(selected);
-        if (selected.at("action") == "feedback-export")
-            description = to_string(report.at("annotations").at("items").size())+" MARKS    /    "+
-                          to_string(rows.size())+" EVENTS    /    SPACE TO COMPARE";
-        fit(41,690,770,description,13,light);
+            context += "   /   Image "+to_string(count(view.at("image"),"frame"));
+        c.fit(430,625,272,context,12,grey);
+        c.right(856,625,to_string(w)+" x "+to_string(h),12,grey);
 
-        c.fill({840,77,416,650},panel);
-        c.text(856,94,include_ticks ? "ALL INPUTS" : "INTERACTIONS",15,light,1);
-        c.right(1238,95,to_string(cursor+1)+" / "+to_string(indices.size()),13,mint);
-        c.text(856,123,"SEC AGO",10,grey,1);
-        c.text(960,123,"ACTION",10,grey,1);
-        c.right(1238,123,"FRAME",10,grey,1);
-        first = std::clamp(cursor-visible/2,0,std::max(0,int(indices.size())-visible));
+        c.fill({24,672,832,104},panel);
+        const auto& selected = rows[indices[cursor]];
+        c.fit(40,691,378,label(selected,"action"),15,light);
+        auto frame = "Run "+to_string(count(selected,"run"))+"   /   Frame "+to_string(count(selected,"frame"));
+        c.fit(448,693,392,frame,12,grey);
+        auto description = detail(selected);
+        if (selected.at("action") == "feedback-export") {
+            auto marks = report.at("annotations").at("items").size();
+            description = to_string(marks)+(marks == 1 ? " mark" : " marks")+"   /   "+
+                          to_string(rows.size())+" events";
+        }
+        c.fit(40,733,800,description,13,light);
+
+        for (int i=0;i<2;++i) {
+            Rect tab{880+188*i,80,188,44};
+            bool active = bool(i) == include_ticks;
+            if (controls.hovered(tab)) c.fill(tab,raised);
+            c.center(tab,i ? "All inputs" : "Interactions",14,active ? light : grey);
+            c.fill({tab.x,122,tab.w,2},active ? light : edge);
+            if (!active) controls.bind(tab,SDL_SCANCODE_T);
+        }
+        c.text(893,140,"Ago (s)",12,grey);
+        c.text(984,140,"Action",12,grey);
+        c.right(1244,140,"Frame",12,grey);
+        int end = std::max(0,int(indices.size())-visible);
+        first = std::clamp(first,std::max(0,cursor-visible+1),std::min(cursor,end));
         for (int i=first;i<std::min(first+visible,int(indices.size()));++i) {
             const auto& row = rows[indices[i]];
             int y = top+(i-first)*stride;
+            Rect line{880,y,376,stride};
             bool active = i == cursor;
-            if (active) {
-                c.fill({840,y,416,stride},raised);
-                c.fill({840,y,3,stride},mint);
-            }
+            if (active || controls.hovered(line)) c.fill(line,active ? raised : panel);
+            if (active) c.fill({880,y,2,stride},light);
             auto age = (count(capture,"sessionUs")-count(row,"sessionUs"))/1e6;
-            fit(856,y+13,90,decimal_text(age),12,active ? mint : grey);
-            fit(960,y+13,187,label(row,"action"),12,active ? mint : light);
+            c.fit(893,y+11,84,decimal_text(age),12,active ? light : grey);
+            c.fit(984,y+11,183,label(row,"action"),12,light);
             auto n = to_string(count(row,"frame"));
             if (n.size() > 7) n = "..."+n.substr(n.size()-5);
-            c.right(1238,y+13,n,12,active ? light : grey);
+            c.right(1244,y+11,n,12,active ? light : grey);
         }
-        c.text(24,762,"SPACE   SWAP",13,light);
-        c.text(222,762,"F   FULL VIEW",13,light);
-        c.text(413,762,include_ticks ? "T   HIDE TICKS" : "T   SHOW TICKS",13,light);
-        c.text(630,762,"UP / DOWN   HISTORY",13,light);
-        c.right(1256,762,"ESC   CLOSE",13,grey);
+        c.line(880,746,1256,746,edge);
+        c.right(1244,758,to_string(cursor+1)+" / "+to_string(indices.size()),12,grey);
+        controls.launcher(c);
+        controls.button(c,{1208,20,48,40},"x",SDL_SCANCODE_ESCAPE);
+        if (controls.open) controls.menu(c,{
+            {ink_on ? "Show original" : "Show marks","Space",SDL_SCANCODE_SPACE},
+            {"Full view","F",SDL_SCANCODE_F},
+            {include_ticks ? "Hide samples" : "Show samples","T",SDL_SCANCODE_T},
+            {"History","Up / Down"},
+            {"Jump a page","Page Up / Down"},
+            {"First / last","Home / End"},
+            {"Close","Esc",SDL_SCANCODE_ESCAPE}
+        });
         c.present();
+    };
+
+    bool closing = false;
+    auto key = [&](SDL_Scancode code) {
+        if (!full && controls.key(code)) return;
+        switch (code) {
+        case SDL_SCANCODE_ESCAPE: closing = true; break;
+        case SDL_SCANCODE_SPACE: ink_on = !ink_on; break;
+        case SDL_SCANCODE_F:
+            full = !full;
+            if (SDL_RenderSetLogicalSize(renderer,full ? w : Canvas::width,full ? h : Canvas::height) < 0)
+                throw std::runtime_error(SDL_GetError());
+            break;
+        case SDL_SCANCODE_T: include_ticks = !include_ticks; filter(indices[cursor]); break;
+        case SDL_SCANCODE_UP: --cursor; break;
+        case SDL_SCANCODE_DOWN: ++cursor; break;
+        case SDL_SCANCODE_PAGEUP: cursor -= visible; break;
+        case SDL_SCANCODE_PAGEDOWN: cursor += visible; break;
+        case SDL_SCANCODE_HOME: cursor = 0; break;
+        case SDL_SCANCODE_END: cursor = int(indices.size())-1; break;
+        default: break;
+        }
     };
     draw();
     SDL_Event e;
     while (SDL_WaitEvent(&e)) {
-        if (e.type == SDL_QUIT || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE))
-            return;
-        if (e.type == SDL_DROPFILE || e.type == SDL_DROPTEXT) SDL_free(e.drop.file);
-        if (e.type == SDL_KEYDOWN) {
-            switch (e.key.keysym.sym) {
-            case SDLK_ESCAPE: return;
-            case SDLK_SPACE: ink_on = !ink_on; break;
-            case SDLK_f:
-                full = !full;
-                if (SDL_RenderSetLogicalSize(renderer,full ? w : Canvas::width,full ? h : Canvas::height) < 0)
-                    throw std::runtime_error(SDL_GetError());
-                break;
-            case SDLK_t: include_ticks = !include_ticks; filter(indices[cursor]); break;
-            case SDLK_UP: --cursor; break;
-            case SDLK_DOWN: ++cursor; break;
-            case SDLK_PAGEUP: cursor -= visible; break;
-            case SDLK_PAGEDOWN: cursor += visible; break;
-            case SDLK_HOME: cursor = 0; break;
-            case SDLK_END: cursor = int(indices.size())-1; break;
-            default: continue;
-            }
-        } else if (!full && e.type == SDL_MOUSEWHEEL) {
-            cursor += e.wheel.y > 0 ? -1 : 1;
-        } else if (!full && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
-            int x = e.button.x, y = e.button.y;
-            if (x >= 840 && x < 1256 && y >= top && y < top+visible*stride)
-                cursor = first+(y-top)/stride;
-            if (x >= 24 && x < 824 && y >= 77 && y < 622) ink_on = !ink_on;
-        } else if (e.type != SDL_WINDOWEVENT) continue;
-        cursor = std::clamp(cursor,0,int(indices.size())-1);
-        draw();
+        bool dirty = false;
+        do {
+            if (e.type == SDL_QUIT || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE))
+                return;
+            controls.track(e);
+            if (e.type == SDL_DROPFILE || e.type == SDL_DROPTEXT) SDL_free(e.drop.file);
+            if (e.type == SDL_KEYDOWN) {
+                if (!e.key.repeat || Controls::repeatable(e.key.keysym.scancode)) key(e.key.keysym.scancode);
+            } else if (!full && e.type == SDL_MOUSEWHEEL) {
+                cursor += e.wheel.y > 0 ? -1 : 1;
+            } else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+                int x = e.button.x, y = e.button.y;
+                auto action = controls.click({x,y});
+                if (full) key(SDL_SCANCODE_F);
+                else if (action != SDL_SCANCODE_UNKNOWN) key(action);
+                else if (x >= 880 && x < 1256 && y >= top && y < top+visible*stride) {
+                    int row = first+(y-top)/stride;
+                    if (row < int(indices.size())) cursor = row;
+                }
+            } else if (e.type != SDL_WINDOWEVENT && (full || e.type != SDL_MOUSEMOTION)) continue;
+            if (closing) return;
+            cursor = std::clamp(cursor,0,int(indices.size())-1);
+            dirty = true;
+        } while (SDL_PollEvent(&e));
+        if (dirty) draw();
     }
     throw std::runtime_error(SDL_GetError());
 }

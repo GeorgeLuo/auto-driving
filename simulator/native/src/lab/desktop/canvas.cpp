@@ -211,6 +211,21 @@ void Canvas::text(int x, int y, std::string_view str, int size, Color color, int
         x += g.advance + spacing;
     }
 }
+void Canvas::fit(int x, int y, int width, std::string_view label, int size, Color color) {
+    // Find a fitting prefix in one pass, even for a long recorded value.
+    int available = width-measure("...",size);
+    std::size_t prefix = 0;
+    int used = 0;
+    for (char ch : label) {
+        used += letter(ch,size).advance;
+        if (used <= available) ++prefix;
+        if (used > width) {
+            text(x,y,std::string(label.substr(0,prefix))+"...",size,color);
+            return;
+        }
+    }
+    text(x,y,label,size,color);
+}
 void Canvas::right(int x, int y, std::string_view str, int size, Color color, int spacing) {
     text(x-measure(str,size,spacing),y,str,size,color,spacing);
 }
@@ -225,14 +240,30 @@ void Canvas::fill(Rect rect, Color color) {
     SDL_SetRenderDrawColor(renderer_,color.r,color.g,color.b,color.a);
     check(SDL_RenderFillRect(renderer_,&rect));
 }
+void Canvas::outline(Rect rect, Color color) {
+    SDL_SetRenderDrawColor(renderer_,color.r,color.g,color.b,color.a);
+    check(SDL_RenderDrawRect(renderer_,&rect));
+}
+void Canvas::center(Rect rect, std::string_view label, int size, Color color) {
+    text(rect.x+(rect.w-measure(label,size))/2,rect.y+(rect.h-size-2)/2,label,size,color);
+}
+void Canvas::button(Rect rect, std::string_view label, bool hovered, bool selected) {
+    using namespace palette;
+    fill(rect,hovered || selected ? raised : panel);
+    outline(rect,hovered ? grey : selected ? light : edge);
+    center(rect,label,13,light);
+}
 void Canvas::line(int x1, int y1, int x2, int y2, Color color) {
     SDL_SetRenderDrawColor(renderer_,color.r,color.g,color.b,color.a);
     check(SDL_RenderDrawLine(renderer_,x1,y1,x2,y2));
 }
 void Canvas::circle(int x, int y, int radius, Color color) {
-    for (int i=-radius;i<=radius;++i) {
-        int half = int(std::sqrt(radius*radius-i*i));
-        line(x-half,y+i,x+half,y+i,color);
+    // Large custom footprints can span many screens at high magnification.
+    if (x+radius < 0 || x-radius >= width) return;
+    for (int i=std::max(-radius,-y);i<=std::min(radius,height-1-y);++i) {
+        int half = int(std::sqrt(double(radius)*radius-double(i)*i));
+        if (x+half >= 0 && x-half < width)
+            line(std::max(0,x-half),y+i,std::min(width-1,x+half),y+i,color);
     }
 }
 void Canvas::triangle(SDL_Point a, SDL_Point b, SDL_Point c, Color color) {
@@ -242,4 +273,75 @@ void Canvas::triangle(SDL_Point a, SDL_Point b, SDL_Point c, Color color) {
 }
 void Canvas::clip(const Rect* rect) { check(SDL_RenderSetClipRect(renderer_,rect)); }
 void Canvas::present() { SDL_RenderPresent(renderer_); }
+
+void Controls::track(const SDL_Event& event) {
+    if (event.type == SDL_MOUSEMOTION) pointer = {event.motion.x,event.motion.y};
+    if (event.type == SDL_MOUSEBUTTONDOWN) pointer = {event.button.x,event.button.y};
+    if (event.type == SDL_KEYDOWN || (event.type == SDL_WINDOWEVENT &&
+        (event.window.event == SDL_WINDOWEVENT_LEAVE || event.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+         event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED))) pointer = {-1,-1};
+}
+
+void Controls::button(Canvas& c, Rect box, std::string_view label, SDL_Scancode action, bool selected) {
+    c.button(box,label,hovered(box),selected);
+    bind(box,action);
+}
+
+void Controls::launcher(Canvas& c) {
+    button(c,{1056,20,144,40},"Controls",SDL_SCANCODE_F1,open);
+}
+
+void Controls::menu(Canvas& c, const std::vector<Item>& items, bool compact) {
+    using namespace palette;
+    clear();
+    int y = 76;
+    // Leave the current home selection visible below its shorter menu.
+    const int stride = compact ? 206/std::max(1,int(items.size())) : 43;
+    Rect popup{850,y-6,406,int(items.size())*stride+12};
+    c.fill(popup,panel);
+    c.outline(popup,edge);
+    for (const auto& item : items) {
+        Rect row{856,y,394,stride};
+        bool enabled = item.action != SDL_SCANCODE_UNKNOWN;
+        if (enabled) {
+            if (hovered(row)) c.fill(row,raised);
+            bind(row,item.action);
+        }
+        const int top = y+(stride-15)/2;
+        c.text(868,top,item.title,13,enabled ? light : grey);
+        c.right(1236,top,item.key,13,grey);
+        y += stride;
+    }
+}
+
+bool Controls::repeatable(SDL_Scancode code) {
+    return code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_LEFT ||
+           code == SDL_SCANCODE_RIGHT || code == SDL_SCANCODE_PAGEUP || code == SDL_SCANCODE_PAGEDOWN;
+}
+
+bool Controls::key(SDL_Scancode code) {
+    if (code == SDL_SCANCODE_F1 || code == SDL_SCANCODE_SLASH) {
+        open = !open;
+        clear();
+        return true;
+    }
+    if (!open) return false;
+    open = false;
+    clear();
+    return code == SDL_SCANCODE_ESCAPE;
+}
+
+SDL_Scancode Controls::click(SDL_Point point) {
+    for (auto target : targets_) {
+        if (!SDL_PointInRect(&point,&target.box)) continue;
+        // A menu action uses the same handler as its keyboard equivalent.
+        // Esc on a menu row specifically means Home or Close.
+        if (open) {
+            open = false;
+            clear();
+        }
+        return target.action;
+    }
+    return open ? SDL_SCANCODE_F1 : SDL_SCANCODE_UNKNOWN;
+}
 }

@@ -106,8 +106,9 @@ static Configuration load_configuration(const Json& c, const AssetCatalog& asset
 static VehiclePose read_start_pose(const Json& start, const Configuration& configuration) {
     Vec position{number(start,"x",-1000,1000),number(start,"z",-1000,1000)};
     double angle = number(start,"headingRadians",-2*pi,2*pi);
-    validate_vehicle_pose(position,configuration.vehicle.radius,*configuration.map);
-    return {position,{std::cos(angle),std::sin(angle)}};
+    Vec direction{std::cos(angle),std::sin(angle)};
+    validate_vehicle_pose(position,configuration.vehicle.radius,*configuration.map,direction);
+    return {position,direction};
 }
 
 static std::pair<VehiclePose,double> read_tour_start(const Json& start, const Configuration& configuration) {
@@ -233,7 +234,7 @@ Json World::configure(const Json& patch) {
     next.merge_patch(patch);
     auto candidate = load_configuration(next,*assets);
     if (candidate.vehicle.radius > configuration.vehicle.radius) validate_start_poses(candidate);
-    validate_vehicle_pose(pose.position,candidate.vehicle.radius,*candidate.map);
+    validate_vehicle_pose(pose.position,candidate.vehicle.radius,*candidate.map,pose.direction);
     if (playing) pending_ = std::move(candidate);
     else apply_configuration(std::move(candidate));
     return {{"configurationRevision",revision+(playing ? 1 : 0)}, {"effectiveFrameIndex",frame+(playing ? 1 : 0)}};

@@ -1,8 +1,10 @@
 #include "lab/survey.hpp"
 #include "scene/asset_loader.hpp"
+#include "scene/asset_json.hpp"
 #include "server/world.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 
@@ -166,8 +168,46 @@ static void check_boundaries() {
     check_grid(survey);
 }
 
+static void check_slalom(const std::filesystem::path& maps, const std::shared_ptr<const sim::AssetCatalog>& assets) {
+    auto post = assets->objects.at("slalom");
+    const auto& foot = post->visuals.at(0);
+    check(foot.shape == sim::Shape::cylinder && foot.width == .38 && foot.depth == .38 &&
+          foot.offset.x == 0 && foot.offset.z == 0 && post->collision && post->collision->circular &&
+          post->collision->width == foot.width && post->collision->depth == foot.depth,
+          "Footprint differs from the visible slalom base");
+    for (const auto& part : post->visuals)
+        check(part.shape == sim::Shape::cylinder && part.width <= foot.width && part.depth <= foot.depth &&
+              part.offset.x == 0 && part.offset.z == 0 && part.pitch == 0 && part.roll == 0,
+              "Slalom geometry overhangs the foot");
+    for (const auto& bad : std::vector<sim::Json>{
+            {{"type","circle"},{"diameter",0}}, {{"type","circle"},{"diameter",true}},
+            {{"type","circle"},{"diameter",.38},{"width",.38}},
+            {{"type","circle"},{"width",.38},{"depth",.38}},
+            {{"type","box"},{"width",.38},{"depth",.38},{"diameter",.38}}}) {
+        bool rejected = false;
+        try { sim::read_collision(bad); } catch (const std::exception&) { rejected = true; }
+        check(rejected,"Invalid collision shape accepted");
+    }
+
+    sim::World world(sim::read_json(maps/"switchyard.json"),assets);
+    const auto& map = *world.configuration.map;
+    Survey survey;
+    constexpr double x = .92, z = 1.46, radius = .19;
+    for (double offset : {0.,-.12,.12,-radius,radius}) {
+        survey.observe(map,{{x+offset,z+1},{0,-1}});
+        auto ray = survey.fan()[Survey::ray_count/2];
+        check(ray.hit && close(ray.end.z,z+std::sqrt((radius-offset)*(radius+offset))) &&
+              close(std::hypot(ray.end.x-x,ray.end.z-z),radius),"Ray missed round foot surface");
+    }
+    // The old corner lay on this line but the circle is .225 U away.
+    double u = 1/std::sqrt(2.);
+    survey.observe(map,{{x+1.225*u,z-.775*u},{-u,u}});
+    check(!survey.fan()[Survey::ray_count/2].hit,"Survey returned a phantom corner");
+}
+
 static void check_world(const char* path, const char* directory) {
     auto assets = std::make_shared<const sim::AssetCatalog>(sim::load_asset_catalog(directory));
+    check_slalom(std::filesystem::path(path).parent_path(),assets);
     sim::World world(sim::read_json(path), assets);
     const auto before = world.native_state();
     Survey survey;

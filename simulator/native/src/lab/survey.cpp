@@ -12,8 +12,17 @@ double boundary(double position, double direction, double half) {
     return (std::copysign(half, direction) - position) / direction;
 }
 
-// Intersect the forward ray with both slabs of a box in object coordinates.
-double entry(Vec origin, Vec direction, CollisionBox box) {
+// Unit ray in object coordinates. Survey measures the obstacle itself,
+// without the extra clearance needed by the moving vehicle.
+double entry(Vec origin, Vec direction, const CollisionBox& box) {
+    if (box.circular) {
+        double radius = box.width/2;
+        double across = std::abs(origin.x*direction.z - origin.z*direction.x);
+        if (across > radius + 1e-12) return infinity;
+        double along = -origin.x*direction.x - origin.z*direction.z;
+        double half = across >= radius-1e-12 ? 0 : std::sqrt(radius*radius-across*across);
+        return along+half < 0 ? infinity : std::max(0.,along-half);
+    }
     double near = 0, far = infinity;
     auto clip = [&](double position, double delta, double half) {
         if (std::abs(delta) < 1e-12) return std::abs(position) <= half;

@@ -1,5 +1,5 @@
 #pragma once
-#include "lab/desktop/canvas.hpp"
+#include "lab/desktop/markup.hpp"
 #include "server/world.hpp"
 #include <bitset>
 #include <deque>
@@ -9,8 +9,6 @@
 #include <optional>
 
 namespace sim::lab {
-class Markup;
-
 // Resolve the shared desktop destination only when writing a run or report.
 std::filesystem::path runs_directory(std::filesystem::path root);
 
@@ -27,6 +25,7 @@ public:
     void event(uint64_t frame, const char* action, Json details = nullptr);
     void tick(const World& a, const World* b, bool observer = false);
 
+    bool open(uint64_t frame, const char* source);
     bool active() const { return bool(markup_); }
     bool saving() const { return save_; }
     bool handle(const SDL_Event& event, uint64_t frame);
@@ -49,8 +48,8 @@ private:
     void close();
     SDL_Renderer* renderer_;
     std::unique_ptr<Markup> markup_;
-    std::string status_;
-    bool save_ = false;
+    MarkupStatus status_ = MarkupStatus::none;
+    bool save_ = false, hovering_ = false, focused_ = true;
     std::bitset<SDL_NUM_SCANCODES> pressed_;
     const uint64_t origin_ = monotonic_us();
     uint64_t id_ = 0, run_ = 0, opened_us_ = 0, lost_events_ = 0, lost_ticks_ = 0;

@@ -10,11 +10,9 @@ static double step_yaw(double distance, double steering, double max_angle, doubl
         return distance / wheelbase * std::tan(steering * max_angle);
     return 0;
 }
-static Vec vehicle_motion(Vec position, Vec direction, double distance, double steering, double max_angle,
-                   double wheelbase, Vec& next_direction) {
+static Vec vehicle_motion(Vec position, Vec direction, double distance, double yaw, Vec& next_direction) {
     next_direction = direction;
     Vec travel = direction;
-    double yaw = step_yaw(distance, steering, max_angle, wheelbase);
     if (yaw != 0) {
         double angle = std::atan2(direction.z, direction.x);
         // Chase measures heading atan2(x,z); in our atan2(z,x) representation
@@ -101,8 +99,98 @@ static double entry_fraction(Vec start, Vec end, double width, double depth) {
     if (entry >= exit-1e-12 || exit <= 1e-12 || entry > 1) return 1;
     return std::max(0.0,entry);
 }
-static double contact_fraction(Vec end, Vec start, double radius, const Map& map) {
+
+// A rounded chassis against a post is equivalent to its rectangular core
+// against a circle enlarged by the corner radius. Local x is longitudinal.
+struct PostClearance {
+    Vec half;
+    double radius;
+};
+
+static PostClearance clearance(double car_radius, double diameter) {
+    double scale = car_radius/body_radius;
+    return {{(body_half_length-body_corner)*scale,(body_half_width-body_corner)*scale},
+            diameter/2 + body_corner*scale};
+}
+
+static Vec outside(Vec p, Vec half) {
+    return {p.x-std::clamp(p.x,-half.x,half.x),p.z-std::clamp(p.z,-half.z,half.z)};
+}
+
+static double norm(Vec p) {
+    return std::sqrt(p.x*p.x+p.z*p.z);
+}
+
+double circle_clearance(VehiclePose pose, double car_radius, Vec center, double diameter) {
+    Vec p{center.x-pose.position.x,center.z-pose.position.z};
+    auto body = clearance(car_radius,diameter);
+    if (pose.direction.x == 0 && pose.direction.z == 0)
+        return norm(p)-body.half.z-body.radius;
+    return norm(outside(rotate(p,pose.direction.x,pose.direction.z),body.half))-body.radius;
+}
+
+static double circle_entry(VehiclePose pose, Vec end, double turn, Vec center, PostClearance body) {
+    Vec half = body.half;
+    double radius = body.radius;
+    Vec origin = rotate({center.x-pose.position.x,center.z-pose.position.z},pose.direction.x,pose.direction.z);
+    Vec step = rotate({end.x-pose.position.x,end.z-pose.position.z},pose.direction.x,pose.direction.z);
+    if (turn == 0) {
+        // Straight motion has constant lateral separation. A tangent is free.
+        double side = std::max(0.,std::abs(origin.z)-half.z);
+        if (side >= radius-1e-12 || origin.x*step.x <= 0) return 1;
+        double gap = std::abs(origin.x)-half.x-std::sqrt((radius-side)*(radius+side));
+        if (gap <= 1e-12) return 0;
+        return gap >= std::abs(step.x)-1e-12 ? 1 : gap/std::abs(step.x);
+    }
+
+    // Both drives translate along a chord while rotating. In the car frame
+    // the post follows q(t) = R(turn*t) (origin - t*step). Its deviation
+    // from a chord over span h is at most max|q''| h²/8.
+    auto at = [&](double t) {
+        return rotate({origin.x-step.x*t,origin.z-step.z*t},std::cos(turn*t),-std::sin(turn*t));
+    };
+    double length = norm(step);
+    double reach = std::max(norm(origin),norm({origin.x-step.x,origin.z-step.z}));
+    double speed = length+std::abs(turn)*reach;
+    double error = std::abs(turn)*(speed+length)/8;
+    // A supporting line at either closest point can certify the whole
+    // interval clear, including when departing from a previous contact.
+    auto clear = [&](Vec a, Vec b, double margin) {
+        Vec n = outside(a,half);
+        double d = norm(n);
+        return d >= margin && (b.x-a.x)*n.x+(b.z-a.z)*n.z >= (margin-d)*d;
+    };
+    auto search = [&](auto&& visit, double lo, Vec a, double hi, Vec b, double deviation) -> double {
+        double margin = radius+deviation-1e-12;
+        if (clear(a,b,margin) || clear(b,a,margin)) return 1;
+        double mid = (lo+hi)/2;
+        if ((hi-lo)*speed <= 1e-12 || mid == lo || mid == hi) return lo;
+        Vec p = at(mid);
+        double hit = visit(visit,lo,a,mid,p,deviation/4);
+        return hit < 1 ? hit : visit(visit,mid,p,hi,b,deviation/4);
+    };
+    double hit = search(search,0,origin,1,at(1),error);
+    if (hit == 1 || norm(outside(at(hit),half)) >= radius) return hit;
+    // A grazing approach may round just inside. Keep the last exterior pose
+    // so holding drive cannot creep and reversing can immediately separate.
+    double lo = 0;
+    for (int i = 0; i < 52; ++i) {
+        double mid = (lo+hit)/2;
+        if (norm(outside(at(mid),half)) < radius) hit = mid;
+        else lo = mid;
+    }
+    return lo;
+}
+
+struct Contact {
+    double fraction;
+    bool circular;
+};
+
+static Contact contact_fraction(Vec end, VehiclePose pose, double radius, double turn, const Map& map) {
+    Vec start = pose.position;
     double fraction = 1;
+    bool circular = false;
     for (auto axis : {std::array<double,3>{start.x, end.x, map.columns/2-radius},
                       std::array<double,3>{start.z, end.z, map.rows/2-radius}}) {
         auto [a,b,half] = axis;
@@ -114,29 +202,43 @@ static double contact_fraction(Vec end, Vec start, double radius, const Map& map
     for (const auto& object : map.objects) {
         const auto& shape = object.asset->collision;
         if (!shape) continue;
-        // Either rotated half-extent is bounded by the sum of the two
-        // expanded half-extents. Reject only boxes clear of the whole sweep.
-        double bound = (shape->width+shape->depth)/2 + 2*radius;
+        // Bound the whole sweep independently of rotation. A circle needs
+        // at most the chassis half-diagonal beyond the radius of the foot.
+        double bound = shape->circular
+            ? shape->width/2 + norm({body_half_length,body_half_width})*(radius/body_radius)
+            : (shape->width+shape->depth)/2 + 2*radius;
         Vec center = object.pose.position;
         if (center.x+bound < low.x || center.x-bound > high.x ||
             center.z+bound < low.z || center.z-bound > high.z) continue;
-        fraction = std::min(fraction,entry_fraction(local(start,object.pose),local(end,object.pose),
-                                                    shape->width+2*radius,shape->depth+2*radius));
-        if (fraction <= 0) return 0;
+        double entry = shape->circular
+            ? circle_entry(pose,end,turn,center,clearance(radius,shape->width))
+            : entry_fraction(local(start,object.pose),local(end,object.pose),
+                             shape->width+2*radius,shape->depth+2*radius);
+        if (entry < fraction) {
+            fraction = entry;
+            circular = shape->circular;
+        }
+        if (fraction <= 0) break;
     }
-    return std::max(0.0,fraction);
+    return {std::max(0.0,fraction),circular};
 }
-void validate_vehicle_pose(Vec position, double radius, const Map& map) {
+
+void validate_vehicle_pose(Vec position, double radius, const Map& map, Vec direction) {
     // Swept contact can land a rounding unit past the exact boundary.
     if (std::abs(position.x) > map.columns/2-radius+1e-12 || std::abs(position.z) > map.rows/2-radius+1e-12)
         throw std::invalid_argument("Vehicle pose is outside the map");
     for (const auto& object : map.objects) {
         const auto& shape = object.asset->collision;
         if (!shape) continue;
-        auto point = local(position,object.pose);
-        if (std::abs(point.x) < shape->width/2+radius-1e-12 &&
-            std::abs(point.z) < shape->depth/2+radius-1e-12)
-            throw std::invalid_argument("Vehicle pose intersects obstacle " + object.id);
+        bool overlap;
+        if (shape->circular) {
+            overlap = circle_clearance({position,direction},radius,object.pose.position,shape->width) < -1e-12;
+        } else {
+            auto point = local(position,object.pose);
+            overlap = std::abs(point.x) < shape->width/2+radius-1e-12 &&
+                      std::abs(point.z) < shape->depth/2+radius-1e-12;
+        }
+        if (overlap) throw std::invalid_argument("Vehicle pose intersects obstacle " + object.id);
     }
 }
 
@@ -147,17 +249,20 @@ StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const Ve
     // Idle and delayed starts have no sweep. Avoid scanning the scene.
     if (distance == 0) return {pose,distance};
     Vec next_direction;
-    Vec intended = vehicle_motion(position,direction,distance,input.steering,
-                                  vehicle.max_steering_angle,vehicle.wheelbase,next_direction);
+    auto yaw_for = [&](double d) {
+        return step_yaw(d,input.steering,vehicle.max_steering_angle,vehicle.wheelbase);
+    };
+    double yaw = yaw_for(distance);
+    Vec intended = vehicle_motion(position,direction,distance,yaw,next_direction);
     if (map.raised_floor) {
         double projected = projected_distance(position,intended,distance,*map.raised_floor);
         if (projected != distance) {
             distance = projected;
-            intended = vehicle_motion(position,direction,distance,input.steering,
-                                      vehicle.max_steering_angle,vehicle.wheelbase,next_direction);
+            yaw = yaw_for(distance);
+            intended = vehicle_motion(position,direction,distance,yaw,next_direction);
         }
     }
-    double swept_fraction = contact_fraction(intended,position,vehicle.radius,map);
+    auto [swept_fraction,circular] = contact_fraction(intended,pose,vehicle.radius,yaw,map);
     Vec next{position.x+(intended.x-position.x)*swept_fraction,
              position.z+(intended.z-position.z)*swept_fraction};
     double full = std::hypot(intended.x-position.x,intended.z-position.z);
@@ -167,13 +272,14 @@ StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const Ve
     if (fraction == 0) {
         next_direction = direction;
         applied_distance = 0;
+        yaw = 0;
     } else if (fraction < 1) {
         applied_distance = distance * fraction;
-        vehicle_motion(position,direction,applied_distance,input.steering,
-                       vehicle.max_steering_angle,vehicle.wheelbase,next_direction);
+        // Even a short clipped turn must keep the orientation used in the sweep.
+        yaw = circular ? yaw*swept_fraction : yaw_for(applied_distance);
+        vehicle_motion(position,direction,applied_distance,yaw,next_direction);
     }
     bool contact_limited = full > 0 && swept_fraction < 1;
-    double yaw = step_yaw(applied_distance,input.steering,vehicle.max_steering_angle,vehicle.wheelbase);
     double yaw_delta = yaw == 0 ? 0.0 : -yaw;
     return {{next,next_direction},distance,applied_distance,yaw_delta,full > 0 ? swept_fraction : 1.0,contact_limited};
 }
@@ -219,7 +325,7 @@ StepOutcome rc_sweep(VehiclePose pose, const Map& map, double radius, double dis
         distance = projected_distance(pose.position,end,distance,*map.raised_floor);
         end = endpoint(distance);
     }
-    double fraction = contact_fraction(end,pose.position,radius,map);
+    double fraction = contact_fraction(end,pose,radius,curvature*distance,map).fraction;
     Vec next{pose.position.x+fraction*(end.x-pose.position.x),
              pose.position.z+fraction*(end.z-pose.position.z)};
     double moved = distance*fraction, turn = curvature*moved;

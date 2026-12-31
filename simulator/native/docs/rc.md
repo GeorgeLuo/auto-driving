@@ -146,6 +146,40 @@ are non-sensor diagnostics. The camera payload remains image-only.
 | `reverseDelayRemainingSeconds` | Remaining interlock for the direction opposite the prior motion |
 | `tractionLimited` | At least one sweep reached the lateral limit |
 
+## Round posts and clearance
+
+Both drive models check the whole motion against a circular asset’s
+ground footprint. For example, the black foot of a Switchyard slalom
+post has a diameter of 0.38 U. Use the foot when judging clearance.
+The striped shaft above it is narrower.
+
+At a vehicle radius of 0.26 U the car uses a 0.34 × 0.47 U rounded
+rectangle with 0.034 U corner radii. These dimensions scale with the
+configured radius. This is a fixed planar envelope of the car and wheels.
+It rotates with the car. Steering, pitch and lifted wheels do not reshape
+the envelope. Boxes and the perimeter retain the existing radius margins.
+
+Along a straight pass the minimum center offset is the foot radius plus
+half the car width. Head-on, substitute half the length. At the shipped
+Switchyard scale these limits are 0.359622 U and 0.424478 U. Tangent travel
+is allowed. An offset of 0.40 U gives 0.040378 U of side clearance. A
+0.34 U offset clips a front corner at a longitudinal separation of
+0.292220 U. A sustained push into the foot counts as one contact.
+The [clearance tests](../tests/rc.cpp) cover these cases, turns that
+hit between clear endpoints, reverse motion and stopping at speed.
+
+The sweep tests the post center against the chassis core expanded by the
+combined foot and corner radii. On a turn, each motion segment uses a
+straight chord with interpolated heading. Subdivision bounds the post's
+motion relative to the turning chassis. The lab's 8× ground truth view
+reports the **current** gap in U to the nearest visible circular footprint.
+This display uses the same geometry as pose validation. It never changes
+camera observations or vehicle control.
+
+Earlier Switchyard recordings may replay differently if they reached
+the former square margins. Keep the original executable and assets for
+comparisons with earlier physics or camera images.
+
 ## Reproduce the checks
 
 Use a configured [native build](../README.md) from the repository root.

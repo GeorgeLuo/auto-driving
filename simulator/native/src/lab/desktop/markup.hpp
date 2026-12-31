@@ -6,6 +6,7 @@
 
 namespace sim::lab {
 enum class MarkupAction { none, changed, save, close };
+enum class MarkupStatus { none, saved, failed };
 
 // One frozen view, in Canvas logical pixels. Save commits the label being
 // edited. Only paint() and document() belong in an export.
@@ -13,7 +14,7 @@ class Markup {
 public:
     MarkupAction handle(const SDL_Event& event);
     void paint(Canvas& canvas);
-    void tools(Canvas& canvas, std::string_view status);
+    void tools(Canvas& canvas, MarkupStatus status = MarkupStatus::none);
     // Ordered items share type and rgb. Strokes carry width and [x,y] points.
     // Labels carry x,y (click anchor), size and text, fitted inside the view.
     Json document() const;
@@ -34,7 +35,11 @@ private:
     std::optional<Draft> draft_;
     SDL_Point pointer_{-1,-1};
     int color_ = 0;
-    bool text_ = false, drawing_ = false, hidden_ = false, focused_ = true;
+    bool text_ = false, drawing_ = false, focused_ = true;
+    bool expanded_ = false, left_ = false, hidden_ = false;
+
+    Rect place(Rect box) const;
+    Rect selector() const;
 
     bool full() const;
     bool has_text() const;

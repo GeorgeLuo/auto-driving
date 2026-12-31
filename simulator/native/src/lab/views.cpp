@@ -1,67 +1,135 @@
 #include "lab/views.hpp"
 #include "server/protocol.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
 
 namespace sim::lab {
 namespace {
-// Display geometry only. The car faces local -Z. Rotate the base of each
-// primitive with the deck so the wheels and body share its pitch.
-using Color = std::array<int,3>;
+// Display geometry only. Dimensions are in the deck frame, facing local -Z.
 std::shared_ptr<const Asset> car(double scale, double lift, double pitch,
                                  double steering, bool reverse) {
+    const Material paint{{196,207,205},{},.48}, trim{{29,36,43},{},.18}, glass{{48,73,89},{},.82};
+    const Material rubber{{21,22,24},{}}, alloy{{175,186,191},{},.56};
+    const Material white{{244,251,255},{},0,1}, red{{246,44,33},{},0,1};
     auto asset = std::make_shared<Asset>();
-    constexpr Color paint{29,211,187}, trim{24,34,44}, glass{37,62,85};
-    constexpr Color stripe{254,196,61}, rubber{21,23,29}, white{248,252,247};
-    auto add = [&](Color color, Vec3 p, Vec3 size, double rake = 0., double turn = 0.,
-                   Shape shape = Shape::box, double roll = 0.) {
-        VisualPart part;
-        const double c = std::cos(pitch), s = std::sin(pitch);
-        part.offset = {scale*p.x, lift+scale*(c*p.y-s*p.z), scale*(s*p.y+c*p.z)};
+    asset->visuals.reserve(74);
+    const double c = std::cos(pitch), s = std::sin(pitch);
+    auto add = [&](const Material& material, Vec3 base, Vec3 size, double bevel = 0.) -> VisualPart& {
+        auto& part = asset->visuals.emplace_back();
+        part.offset = {scale*base.x, lift+scale*(c*base.y-s*base.z), scale*(s*base.y+c*base.z)};
         part.width = scale*size.x;
         part.height = scale*size.y;
         part.depth = scale*size.z;
-        part.pitch = pitch + rake;
-        part.rotation = turn;
-        part.roll = roll;
-        part.shape = shape;
-        part.embedded_material = Material{color,{}};
-        asset->visuals.push_back(std::move(part));
+        part.pitch = pitch;
+        part.edge_radius = scale*bevel;
+        part.embedded_material = material;
+        return part;
     };
-    add(trim, {0,.034,0}, {.247,.050,.446});
-    add(paint, {0,.075,0}, {.254,.058,.435});
-    add(glass, {0,.13,.008}, {.210,.066,.182});
-    add(trim, {0,.13,.034}, {.214,.066,.014});
-    add(glass, {0,.131,-.116}, {.211,.076,.012}, .54);
-    add(glass, {0,.135,.122}, {.211,.071,.012}, -.43);
-    add(paint, {0,.196,.012}, {.223,.012,.183});
-    add(stripe, {-.04,.208,.012}, {.043,.002,.183});
-    add(stripe, {-.04,.133,-.164}, {.043,.002,.105});
-    add(trim, {-.003,.208,.012}, {.012,.002,.183});
-    add(trim, {-.003,.133,-.164}, {.012,.002,.105});
-    add(trim, {0,.155,.196}, {.285,.013,.055}, -.12);
-    add(trim, {0,.055,.221}, {.265,.039,.022});
-    add(white, {0,.072,.233}, {.06,.022,.003});
-    add(trim, {0,.113,.219}, {.056,.004,.004});
+
+    // Join two chamfered outlines. The belt, glazing and roof each taper in
+    // both directions, including the raked windscreen and rear hatch.
+    struct Section { double y; std::array<Vec,8> corners; };
+    auto panel = [](double y, double w, double f, double b, double cut, double taper = 0.) {
+        const double n = w-taper;
+        return Section{y,{{{-n+cut,f},{n-cut,f},{n,f+cut},{w,b-cut},
+                           {w-cut,b},{-w+cut,b},{-w,b-cut},{-n,f+cut}}}};
+    };
+    auto shell = [&](const Material& material, const Section& bottom, const Section& top) {
+        auto mesh = std::make_shared<TriangleMesh>();
+        mesh->positions.reserve(16);
+        mesh->triangles.reserve(28);
+        for (const Section* ring : {&bottom,&top})
+            for (Vec p : ring->corners)
+                mesh->positions.push_back({scale*p.x,scale*ring->y,scale*p.z});
+        for (uint32_t i=0;i<8;++i) {
+            uint32_t j = (i+1)%8;
+            mesh->triangles.push_back({i,i+8,j+8});
+            mesh->triangles.push_back({i,j+8,j});
+            if (i>0 && i<7) {
+                mesh->triangles.push_back({0,i,j});
+                mesh->triangles.push_back({8,j+8,i+8});
+            }
+        }
+        auto& part = add(material,{},{});
+        part.shape = Shape::mesh;
+        part.mesh = std::move(mesh);
+    };
+
+    // Narrow undertray and short sills leave the front wheel wells open at full lock.
+    add(trim, {0,.025,0}, {.098,.092,.440}, .009);
+    add(trim, {0,.027,0}, {.278,.019,.163}, .006);
+    add(paint,{0,.044,0}, {.274,.073,.164}, .007);
+    shell(paint, panel(.114,.147,-.226,.226,.021,.013), panel(.137,.132,-.206,.211,.018,.004));
+    shell(trim, panel(.136,.125,-.142,.176,.017), panel(.144,.120,-.130,.165,.016));
+    shell(glass, panel(.143,.119,-.129,.164,.017), panel(.201,.107,-.060,.098,.011));
+    shell(paint, panel(.198,.113,-.068,.119,.013), panel(.211,.099,-.055,.109,.011));
+    for (double end : {-1.,1.}) {
+        // Wrap the bumper around the same corners that meet a slalom foot.
+        // The inner edge clears the swept front tires even at full lock.
+        auto bumper = [&](double y, double inset) {
+            const double l = body_half_length-inset;
+            const double w = body_half_width-inset;
+            Section ring{y,{{{-w+.002,.203},{w-.002,.203},{w-.004,l-.018},{w-.012,l-.009},
+                             {.136,l},{-.136,l},{-w+.012,l-.009},{-w+.004,l-.018}}}};
+            for (auto& p : ring.corners) p = {p.x*end,p.z*end};
+            return ring;
+        };
+        shell(trim,bumper(.029,.003),bumper(.053,0));
+        shell(paint,bumper(.053,.006),bumper(.115,.009));
+        add(trim, {0,.079,end*.228}, {.222,.032,.012}, .004);
+    }
+    add(trim,{0,.195,.111}, {.203,.009,.042}, .003);
+    add(trim,{0,.044,-.228}, {.135,.022,.013}, .004);
+    add(trim,{0,.048,.229}, {.074,.027,.006}, .002);
+    add(alloy,{0,.052,.232}, {.061,.019,.005}, .002);
+
     for (double side : {-1.,1.}) {
-        add(stripe, {side*.127,.08,0}, {.002,.012,.142});
-        add(trim, {side*.127,.114,.008}, {.004,.006,.024});
-        add(trim, {side*.083,.13,.191}, {.015,.03,.03});
-        add(reverse ? white : Color{255,63,46}, {side*.084,.099,.218}, {.073,.025,.012});
-        add(white, {side*.084,.088,-.221}, {.074,.032,.011});
-        for (double z : {-.135,.135}) {
-            double angle = z < 0 ? steering : 0;
-            auto wheel = [&](Color color, double radius, double depth) {
-                double x = side*.137+depth*std::cos(angle);
-                add(color, {x,.063,z-depth*std::sin(angle)}, {2*radius,2*depth,2*radius},
-                    0,angle,Shape::cylinder,pi/2);
+        add(trim,{side*.118,.143,.028}, {.010,.057,.014}, .002).roll = side*.204;
+        add(trim,{side*.138,.093,.043}, {.006,.006,.031}, .002);
+        add(trim,{side*.136,.144,-.078}, {.045,.010,.014}, .003);
+        add(trim,{side*.148,.148,-.078}, {.040,.023,.028}, .009);
+        add(alloy,{side*.148,.152,-.064}, {.029,.014,.003}, .001);
+        add(white,{side*.076,.089,-.233}, {.060,.014,.004});
+        add(red,{side*.089,.086,.233}, {.036,.018,.004});
+        add(reverse ? white : red,{side*.050,.086,.233}, {.036,.018,.004});
+    }
+
+    constexpr double tire_radius = .056;
+    for (bool front : {true,false}) {
+        // The tire sweeps at most hypot(.056,.019) from its steering axis.
+        const double half_track = front ? .1105 : .136, z = front ? -.143 : .145;
+        const double half = front ? .019 : .026;
+        auto& axle = add(trim,{half_track,tire_radius,z},{.028,2*half_track,.028});
+        axle.shape = Shape::cylinder;
+        axle.roll = pi/2;
+
+        // Each cylinder starts at its +X cap. Orient the axis after steering
+        // and deck pitch so both rims stay centered on their wheel hubs.
+        const double turn = front ? steering : 0;
+        const double u = std::cos(turn), v = std::sin(turn);
+        const double yaw = std::atan2(c*v,u), roll = pi/2+std::asin(s*v);
+        for (double side : {-1.,1.}) {
+            auto wheel = [&](const Material& finish, double radius, double depth,
+                             double dy = 0., double dz = 0.) {
+                Vec3 cap{side*half_track+depth*u+dz*v,tire_radius+dy,z-depth*v+dz*u};
+                auto& part = add(finish,cap,{2*radius,2*depth,2*radius});
+                part.shape = Shape::cylinder;
+                part.pitch = 0;
+                part.rotation = yaw;
+                part.roll = roll;
             };
-            wheel(rubber,.063,.027);
-            wheel(stripe,.042,.029);
-            wheel(trim,.031,.030);
-            wheel(white,.009,.032);
+            wheel(rubber,tire_radius,half);
+            wheel(trim,.050,half+.002);
+            wheel(alloy,.038,half+.004);
+            wheel(trim,.009,half+.006);
+            wheel(alloy,.005,half+.007);
+            for (int i=0;i<5;++i) {
+                double a = i*2*pi/5;
+                wheel(trim,.011,half+.005,.022*std::cos(a),.022*std::sin(a));
+            }
         }
     }
     return asset;
@@ -69,8 +137,12 @@ std::shared_ptr<const Asset> car(double scale, double lift, double pitch,
 
 CameraPose spectator(const Map& map, VehiclePose pose, View view, double scale, double lift) {
     const auto p = pose.position;
+    // Keep the model proportional to the same body used for clearance,
+    // including the small car in Room 06. Only the clipping planes adapt.
+    const double near_plane = std::min(.01,.01*scale);
+    const double far_plane = std::max(30.,10*scale);
     if (view == View::overhead)
-        return {{p.x,3.6*scale+lift,p.z}, {0,-1}, {pi/2,55,.01,20}};
+        return {{p.x,3.6*scale+lift,p.z}, {0,-1}, {pi/2,55,near_plane,far_plane}};
     auto d = pose.direction;
     const bool preview = view == View::preview;
     if (preview) d = rotate(d,std::cos(.72),std::sin(.72));
@@ -84,7 +156,7 @@ CameraPose spectator(const Map& map, VehiclePose pose, View view, double scale, 
     double height = (preview ? .42 : 1.24-.53*extension)*scale;
     double ahead = (preview ? .045 : .12+.22*extension)*scale;
     double pitch = std::atan2(height - .09*scale, arm + ahead);
-    return {{back.position.x,height+lift,back.position.z},d,{pitch,preview ? 35. : 55.,.01,30}};
+    return {{back.position.x,height+lift,back.position.z},d,{pitch,preview ? 35. : 55.,near_plane,far_plane}};
 }
 }
 
@@ -152,7 +224,7 @@ CameraFrame Views::render(Job job) const {
     } else if (frame.view != View::front) {
         auto copy = std::make_shared<Map>(*scene);
         const auto d = job.pose.direction;
-        double scale = std::clamp(job.radius/.26,.32,1.25);
+        double scale = job.radius/body_radius;
         job.camera = spectator(*copy,job.pose,frame.view,scale,job.lift);
         auto model = car(scale,job.lift,job.pitch,job.steering,job.reverse);
         copy->objects.push_back({"chaser",{job.pose.position,-pi/2-std::atan2(d.z,d.x)},

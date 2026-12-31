@@ -10,15 +10,21 @@ using namespace palette;
 constexpr std::size_t max_items = 128, max_points = 4096, max_letters = 48;
 constexpr int pen_radius = 2, font = 17;
 constexpr Color colors[] = {coral, gold, mint, {117,184,255,255}, light};
-constexpr Rect bar{0,692,1280,108};
-enum Control { Pen, Label, Undo, Redo, Export, Hide, Close, Swatch };
-struct Button { Rect box; const char* title; };
+
+// All controls share the flyout's horizontal origin, including hit tests.
+constexpr int margin = 24;
+// Even expanded, the right flyout stays inside the driving sidebar.
+constexpr Rect flyout{0,68,210,220}, swatches{5,118,200,40};
+constexpr int swatch_width = swatches.w/std::size(colors);
+enum Control { Pen, Label, Undo, Redo, Move, Hide, Close, Export, Swatch };
+struct Button { Rect box; const char* title; const char* hint = ""; };
 constexpr Button buttons[] = {
-    {{142,706,86,40},"PEN"}, {{234,706,90,40},"TEXT"},
-    {{568,706,82,40},"UNDO"}, {{656,706,82,40},"REDO"},
-    {{766,706,112,40},"EXPORT"}, {{884,706,140,40},"HIDE  [TAB]"}, {{1030,706,108,40},"CLOSE"}
+    {{8,78,94,36},"Pen","P"},       {{108,78,94,36},"Text","T"},
+    {{8,162,94,36},"Undo"},         {{108,162,94,36},"Redo"},
+    {{8,202,94,36},"Move"},         {{108,202,94,36},"Hide","Tab"},
+    {{8,242,94,36},"Close","F2"},   {{108,242,94,36},"Save"}
 };
-constexpr Rect swatches{346,706,200,40};
+static_assert(std::size(buttons) == Swatch);
 
 void stroke(Canvas& c, const std::vector<SDL_Point>& points, int radius, Color color) {
     // Filled segments keep their width when SDL downsizes the canvas.
@@ -50,12 +56,22 @@ void label(Canvas& c, SDL_Point anchor, Color color, std::string_view text,
     auto display = empty ? std::string_view("Type a label") : text;
     int width = c.measure(display,font)+24;
     int x = std::min(anchor.x,Canvas::width-width), y = std::min(anchor.y,Canvas::height-36);
-    c.fill({x,y,width,36},{8,16,24,233});
+    c.fill({x,y,width,36},{ink.r,ink.g,ink.b,233});
     c.fill({x,y,4,36},color);
     c.text(x+13,y+7,display,font,empty ? grey : color);
     if (cursor != std::string_view::npos)
         c.fill({x+11+c.measure(text.substr(0,cursor),font),y+6,2,24},light);
 }
+}
+
+Rect Markup::place(Rect box) const {
+    box.x += left_ ? margin : Canvas::width-margin-flyout.w;
+    return box;
+}
+
+Rect Markup::selector() const {
+    constexpr int width = 108;
+    return place({left_ ? 0 : flyout.w-width,20,width,40});
 }
 
 bool Markup::full() const {
@@ -108,8 +124,10 @@ void Markup::finish() {
 
 MarkupAction Markup::select(int control) {
     if (!enabled(control)) return MarkupAction::none;
-    if (control == Hide) {
-        hidden_ = !hidden_;
+    if (control == Move || control == Hide) {
+        expanded_ = false;
+        if (control == Move) left_ = !left_;
+        else hidden_ = !hidden_;
     } else if (control >= Swatch) {
         color_ = control-Swatch;
     } else {
@@ -124,7 +142,7 @@ MarkupAction Markup::select(int control) {
             points_ += items_[visible_++].points.size();
             break;
         case Export:
-            hidden_ = false; // show success or failure even after a full-screen preview
+            expanded_ = hidden_ = false; // show success or failure even after a full-screen preview
             return MarkupAction::save;
         case Close: return MarkupAction::close;
         }
@@ -161,7 +179,10 @@ MarkupAction Markup::key(const SDL_KeyboardEvent& event) {
     auto& cursor = draft_->cursor;
     switch (code) {
     case SDL_SCANCODE_RETURN:
-    case SDL_SCANCODE_KP_ENTER: finish(); break;
+    case SDL_SCANCODE_KP_ENTER:
+        if (event.repeat) return MarkupAction::none;
+        finish();
+        break;
     case SDL_SCANCODE_BACKSPACE: if (cursor) text.erase(--cursor,1); break;
     case SDL_SCANCODE_DELETE: text.erase(cursor,1); break;
     case SDL_SCANCODE_LEFT: if (cursor) --cursor; break;
@@ -179,6 +200,8 @@ MarkupAction Markup::handle(const SDL_Event& event) {
             focused_ = drawing_ = false;
             pointer_ = {-1,-1};
         } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) focused_ = true;
+        else if (event.window.event == SDL_WINDOWEVENT_LEAVE ||
+                 event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) pointer_ = {-1,-1};
     }
     if (!focused_) return MarkupAction::none;
     switch (event.type) {
@@ -195,14 +218,22 @@ MarkupAction Markup::handle(const SDL_Event& event) {
         if (event.button.button == SDL_BUTTON_RIGHT) return select(Hide);
         if (event.button.button != SDL_BUTTON_LEFT) break;
         drawing_ = false; // a second press supersedes any missing release
-        if (!hidden_ && SDL_PointInRect(&pointer_,&bar)) {
-            if (SDL_PointInRect(&pointer_,&swatches)) return select(Swatch+(pointer_.x-swatches.x)/40);
-            for (int i=0;i<Swatch;++i)
-                if (SDL_PointInRect(&pointer_,&buttons[i].box)) return select(i);
-            break;
-        }
         if (pointer_.x < 0 || pointer_.x >= Canvas::width || pointer_.y < 0 || pointer_.y >= Canvas::height)
             break;
+        auto hit = [&](Rect box) { return SDL_PointInRect(&pointer_,&box); };
+        if (!hidden_ && hit(selector())) {
+            expanded_ = !expanded_;
+            return MarkupAction::changed;
+        }
+        if (expanded_ && hit(place(flyout))) {
+            auto row = place(swatches);
+            if (hit(row)) return select(Swatch+(pointer_.x-row.x)/swatch_width);
+            for (int i=0;i<Swatch;++i)
+                if (hit(place(buttons[i].box))) return select(i);
+            break; // panel padding
+        }
+        // A press outside the tools starts the mark on the very same event.
+        expanded_ = false;
         finish();
         if (full()) {
             hidden_ = false;
@@ -259,77 +290,64 @@ Json Markup::document() const {
     return {{"items",std::move(items)}};
 }
 
-void Markup::tools(Canvas& c, std::string_view status) {
-    if (draft_) label(c,draft_->anchor,colors[color_],draft_->text,draft_->cursor);
-    if (hidden_) return;
+void Markup::tools(Canvas& c, MarkupStatus status) {
+    // Preview the prospective export without committing or cancelling the draft.
+    if (draft_ && (!hidden_ || has_text()))
+        label(c,draft_->anchor,colors[color_],draft_->text,hidden_ ? std::string_view::npos : draft_->cursor);
+    if (hidden_ || drawing_) return;
 
-    c.fill({0,bar.y-5,bar.w,5},{0,0,0,72});
-    c.fill(bar,panel);
-    c.fill({0,bar.y,bar.w,2},edge);
-    c.text(27,716,"MARKS",11,grey,1);
-    c.text(27,741,std::to_string(visible_)+"/"+std::to_string(max_items),13,light);
-    c.fill({118,710,1,65},edge);
-    c.fill({1161,710,1,65},edge);
-    c.text(1180,716,"F2",12,mint,1);
-    c.text(1180,741,"TOGGLE",11,grey);
-    for (int x : {338,554,752}) c.fill({x,710,1,32},edge);
+    auto r = selector();
+    c.button(r,"",SDL_PointInRect(&pointer_,&r),expanded_);
+    const int y = r.y+r.h/2, arrow = r.x+r.w-18, sign = expanded_ ? -1 : 1;
+    c.circle(r.x+17,y,6,colors[color_]);
+    c.text(r.x+32,y-8,text_ ? "Text" : "Pen",14,light);
+    c.triangle({arrow-6,y-3*sign},{arrow+6,y-3*sign},{arrow,y+4*sign},light);
+
+    if (status != MarkupStatus::none || full()) {
+        const bool failed = status == MarkupStatus::failed, saved = status == MarkupStatus::saved;
+        const char* title = failed ? "Save failed" : saved ? "Saved" : "Limit reached";
+        const int w = c.measure(title,13)+40;
+        const int x = left_ ? r.x+r.w+8 : r.x-w-8;
+        c.fill({x,r.y,w,r.h},panel);
+        c.outline({x,r.y,w,r.h},edge);
+        c.circle(x+15,y,4,failed ? coral : saved ? mint : gold);
+        c.text(x+28,y-8,title,13,light);
+    }
+    if (!expanded_) return;
+
+    c.fill(place(flyout),panel);
+    c.outline(place(flyout),edge);
     for (int i=0;i<Swatch;++i) {
-        const auto& [r,title] = buttons[i];
+        auto box = place(buttons[i].box);
         bool selected = i == (text_ ? Label : Pen);
         bool active = enabled(i);
-        bool hover = active && SDL_PointInRect(&pointer_,&r);
-        Color bg = i == Export ? mint : selected ? Color{24,74,76,255} : hover ? edge : raised;
-        Color fg = i == Export ? ink : selected ? mint : active ? light : grey;
-        c.fill(r,active ? bg : panel);
-        if (hover || selected) c.fill({r.x,r.y+r.h-3,r.w,3},selected ? mint : light);
-        int icon = (i == Pen || i == Label || i == Export || i == Close) ? 22 : 0;
-        int x = r.x+(r.w-icon-c.measure(title,13))/2, y = r.y+20;
-        if (i == Pen) {
-            for (int k=0;k<4;++k) c.line(x+1+k,y+4,x+11+k,y-6,fg);
-            c.triangle({x+1,y+4},{x+5,y+4},{x,y+8},fg);
-            c.line(x+13,y-8,x+16,y-8,fg);
-        } else if (i == Label) {
-            c.fill({x,y-8,15,3},fg);
-            c.fill({x+6,y-8,3,17},fg);
-        } else if (i == Export) {
-            c.fill({x+6,y-8,3,11},fg);
-            c.triangle({x+2,y-1},{x+13,y-1},{x+7,y+5},fg);
-            c.fill({x,y+7,15,2},fg);
-        } else if (i == Close) {
-            for (int k=0;k<2;++k) {
-                c.line(x+k,y-6,x+12+k,y+6,fg);
-                c.line(x+k,y+6,x+12+k,y-6,fg);
-            }
+        bool hover = active && SDL_PointInRect(&pointer_,&box);
+        if (i == Export) {
+            c.fill(box,hover ? grey : light);
+            c.center(box,buttons[i].title,13,ink);
+            continue;
         }
-        c.text(x+icon,y-7,title,13,fg);
+        if (selected || hover || (active && (i == Undo || i == Redo))) c.fill(box,hover ? edge : raised);
+        if (selected) c.fill({box.x,box.y,3,box.h},colors[color_]);
+        c.text(box.x+8,box.y+10,buttons[i].title,13,active ? light : grey);
+        // P and T are characters while the label owns keyboard input.
+        if (!draft_ || (i != Pen && i != Label))
+            c.right(box.x+box.w-7,box.y+11,buttons[i].hint,11,grey);
+        if (i == Move) {
+            const int x = box.x+box.w-19, mid = box.y+box.h/2, dir = left_ ? 1 : -1;
+            c.fill({x-6,mid-1,12,2},light);
+            c.triangle({x+9*dir,mid},{x+2*dir,mid-6},{x+2*dir,mid+6},light);
+        }
     }
+    auto row = place(swatches);
     for (int i=0;i<int(std::size(colors));++i) {
-        int x = swatches.x+40*i+20, y = swatches.y+20;
-        Rect hit{x-20,y-20,40,40};
+        Rect hit{row.x+i*swatch_width,row.y,swatch_width,row.h};
+        const int cx = hit.x+hit.w/2, cy = hit.y+hit.h/2;
         if (i == color_ || SDL_PointInRect(&pointer_,&hit)) {
-            c.circle(x,y,17,i == color_ ? light : grey);
-            c.circle(x,y,15,panel);
+            c.circle(cx,cy,16,i == color_ ? light : grey);
+            c.circle(cx,cy,14,panel);
         }
-        c.circle(x,y,12,colors[i]);
-        if (i == color_) {
-            for (int k=0;k<3;++k) {
-                c.line(x-6,y-1+k,x-2,y+3+k,ink);
-                c.line(x-2,y+3+k,x+6,y-5+k,ink);
-            }
-        }
+        c.circle(cx,cy,11,colors[i]);
     }
-
-    c.text(144,758,"FEEDBACK",12,mint,1);
-    if (full()) c.text(260,758,"Limit reached. Undo a mark to continue.",12,gold);
-    else if (draft_) {
-        auto count = std::to_string(draft_->text.size())+"/"+std::to_string(max_letters);
-        c.text(260,758,"Enter  Place     Esc  Cancel     ASCII  "+count,12,light);
-    } else {
-        c.text(260,758,text_ ? "Click for a label" : "Drag to draw",12,light);
-        c.text(430,758,"P  Pen     T  Text     1-5  Color",12,grey);
-    }
-    if (!status.empty())
-        c.right(1136,758,status,12,status.find("FAILED") == std::string_view::npos ? mint : coral);
-    else c.right(1136,758,draft_ ? "Ctrl/Cmd+S  Place and export" : "Ctrl/Cmd+S  Export     Esc  Close",12,grey);
 }
 }

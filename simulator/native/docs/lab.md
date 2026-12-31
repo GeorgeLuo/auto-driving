@@ -1,10 +1,10 @@
 # Chase Lab
 
-Choose **Free Drive**, press Enter and steer with WASD. Try **Survey Sprint**
+Choose **Free drive**, press Enter and steer with WASD. Try **Survey sprint**
 to map free floor in 45 simulated seconds. Both use the native Chase vehicle,
 collision model, scenes and software renderer. The menu, observer cameras
-and HUD run locally. A normal drive opens no network listener. Click
-**Feedback** or press F2 to freeze the view, draw or type a note, and
+and HUD run locally. A normal drive opens no network listener. Click the
+pen in the upper right or press F2 to hold the view, annotate it and
 [export and verify the report](feedback.md).
 
 ## Install and launch
@@ -79,9 +79,15 @@ terminal to observe it. Stop the host with Ctrl+C.
 
 ## Controls
 
+Use **Controls** in the upper right, F1 or / for actions in the current
+view. Click a bright row to run it. Dim rows identify keyboard or drag
+gestures. Escape or an outside click dismisses the menu. Opening Controls
+leaves the clock running. Pause first if you need time to look around.
+
 Click menu rows or use W/S or the up/down arrows, then Enter. In **Options**
-use the chevrons, A/D or left/right. Type up to three digits on **Seed**.
-Esc accepts the settings and returns to the menu. Esc at the menu quits.
+click **Track** or **Car + video**, or switch panels with Tab. Use the
+chevrons, A/D or left/right to adjust the selection. Type up to three digits
+on **Seed**. Done or Esc returns to the menu. Esc at the menu quits.
 
 | In a drive | Action |
 | --- | --- |
@@ -90,8 +96,8 @@ Esc accepts the settings and returns to the menu. Esc at the menu quits.
 | Shift, Space | Hold Shift for 32% throttle. Space centres the steering and sends neutral (stop in Ideal, coast in RC). |
 | P, period | Pause or play. While paused, hold the desired controls and press period to step one tick. Losing focus pauses a local run and clears keys. |
 | 1, 2, 3, 4 | Front camera, follow, north-up overhead, rear. C, Tab or a click on the image cycles views. |
-| M, Z | M or a click on the map switches the known floor and ground truth. Z switches the fixed overview and a 2× view centred on the car. |
-| T | Show or hide the last four simulated seconds. A click on the instrument panel also toggles this trace. |
+| M, Z | M or a click on the map switches the known floor and ground truth. Z cycles the fixed overview and a 2× view centred on the car. Ground truth adds 8× on maps with circular footprints. |
+| T | Toggle **Motion trace** and telemetry. You can also click the instrument panel. |
 | R, L | Restart the current mode from spawn, or replay the drive from the beginning. |
 | F | Finish an active player episode. |
 | K | Save the recorded commands through this step. At the menu K saves the last run. |
@@ -107,29 +113,38 @@ adds a traversable platform. **Start lag** delays motor engagement. See
 
 ## Reading the drive
 
-The main step counter, timer and instruments follow simulation time. Local
+The timer, step counter and instruments follow simulation time. Local
 drives use fixed steps with at most eight catch-up steps per display update.
 A long stall slows the run without skipping commands. **View size** sets
 the spectator resolution. Reduce it for faster refresh. The display can
-skip intermediate poses while rendering. **Image** identifies the rendered
-step. **Held** means the same view still applies at a later step.
+skip intermediate poses while rendering. Open **Motion trace** for the last
+four simulated seconds and the current settings. **Step** counts simulation
+ticks. **Image** identifies the rendered step. **Held image** means that
+the same view still applies at a later step.
 
 - **Camera RGB** is the front camera before JPEG at the selected resolution.
   The remaining angles show explicitly labelled ground truth. The car
   model and observer lighting exist only in display copies of the scene.
 - **Known floor** accumulates a [virtual planar scan](survey.md) registered
-  with exact pose. Dark cells are unknown, teal is observed free floor,
+  with exact pose. Dark cells are unknown, grey is observed free floor,
   gold marks returns, and the white trail follows your recent path. This
-  is a privileged diagnostic independent of camera perception. **Ground
-  truth** shows the room perimeter, collision boxes and raised pad. Switching
-  layers never changes the scan, score, sensors or vehicle.
+  is a privileged diagnostic independent of camera perception.
+  **Ground truth** shows the perimeter, collision footprints and raised pad.
+  Switching layers never changes the scan, score, sensors or vehicle.
+- To inspect a close pass in Switchyard, pause, select overhead with **3**,
+  switch to **Ground truth** and use **Z** to reach 8×. The white silhouette
+  of the car follows the [rounded chassis](rc.md#round-posts-and-clearance).
+  **Circle gap** measures the distance to the nearest visible circular foot
+  in U. A tangent can read 0.000 while moving. **Contact** signals that
+  an obstacle actually limited the step. Returning to Known floor drops
+  the close-up and its geometry.
 - **U** means a Chase world unit (roughly a metre). Speed in U/s uses the
   last step’s signed planar travel per simulated second. The direction label
   shows the command locally and motor duty in the remote view.
   The trace compares commanded throttle (gold) and travel as a fraction of
-  full speed (teal). Red bands mark contact-limited steps. Steering is
+  full speed (green). Red bands mark contact-limited steps. Steering is
   positive left. Lift is in U, body pitch in degrees and delay in simulated ms.
-- **Survey Sprint** scores one point per observed free square U, minus two
+- **Survey sprint** scores one point per observed free square U, minus two
   per new contact, with a minimum of zero. Holding against a wall counts
   once. A later hit can replace a free cell. Use the same course and settings
   when comparing scores. This is a game score based on sampled cells.
@@ -142,7 +157,7 @@ step. **Held** means the same view still applies at a later step.
    parent is normally `~/Library/Application Support/Automa/Chase Lab`.
    A terminal launch prints the complete path when saving.
 2. In Options choose Switchyard, seed 7, wood, raised pad and 200 ms lag.
-   Start Free Drive. Pause with P, hold W and advance with period. At 60 Hz
+   Start Free drive. Pause with P, hold W and advance with period. At 60 Hz
    the first 12 powered steps are stationary. Step 13 moves. By powered step
    30 the car is on the pad. Press T to inspect the response and K to save.
 3. Return to Options, set just lag to 0 and choose Replay. **A** uses the
@@ -179,8 +194,8 @@ host before closing the app. Esc closes the watcher and its server.
 
 Only WebSocket commands drive or change the simulation. The desktop reads
 world copies. It accepts view and map controls, ignores local vehicle keys,
-and never pauses the server on focus loss. **WS command** is the last
-applied command sequence. Contacts report the latest sampled step.
+and never pauses the server on focus loss. **Command** is the last
+applied command sequence. Click **Details** or press I for telemetry. Contacts report the latest sampled step.
 Coverage and trails sample the states the window actually observes, so
 skipped frames can change them. A new simulation epoch clears the survey.
 The HUD, exact pose and extra views stay out of the camera feed. Use the
@@ -189,7 +204,7 @@ standard headless server for unattended timing runs to avoid display work.
 ## Track, vehicle and sensors
 
 In Options, click the tabs or press Tab to switch between **Track** and
-**Car + Video**. The six courses include [Studio](studio.md), a furnished
+**Car + video**. The six courses include [Studio](studio.md), a furnished
 room with a window, colored lights and a mix of soft and sharp shadows.
 Use **Scene** lighting for the authored map. **Fast** removes local lamps
 and directional shadows when creating the scene. It leaves the obstacles
@@ -198,7 +213,7 @@ The RC camera size controls the front RGB view and episode JPEGs. Wide
 frames are letterboxed. The JPEG quality setting changes encoding, not
 the uncompressed preview.
 
-**Ideal** uses the original per-frame speed. [RC Car](rc.md) adds motor
+**Ideal** uses the original per-frame speed. [RC car](rc.md) adds motor
 torque, drag, servo and traction constraints. Releasing the controls in
 RC lets the vehicle coast. Pressing Space sends neutral with centered
 steering. To brake, request the opposite direction. Release before the
@@ -215,13 +230,13 @@ See [remote viewing and agent control](remote.md) for separate processes.
 
 ## Record a player episode
 
-1. Set **Record Run** to **On** in **Car + Video**. Select a camera
+1. Set **Record run** to **On** in **Car + video**. Select a camera
    resolution, device, rate and JPEG quality. Start a free drive or sprint.
-2. Drive normally. **REC** confirms capture. **REC / SYNC** means the
+2. Drive normally. **Rec** confirms capture. **Rec sync** means the
    camera worker is catching up. The simulated clock waits to
    keep exposures on their sampling grid. Lower the sample rate or resolution
    for a smoother drive. Use P and period to inspect individual ticks.
-   **Queue** counts pending steps (up to 128). Each stores its keys and
+   **Queued** counts pending steps (up to 128). Each stores its keys and
    view. K and F apply after the steps requested so far. Let the queue
    drain before leaving the drive to include those steps in the run.
 3. Press F to finish the recording and keep driving. Returning to the menu,

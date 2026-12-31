@@ -1,19 +1,24 @@
 # Feedback reports
 
-Press **F2** or click **Feedback** over a menu, a drive, a replay, a watch
+Press **F2** or click the pen in the upper right over a menu, a drive, a replay, a watch
 or the [slice inspector](inspect.md). Ctrl/Cmd+Shift+F also works. Chase Lab
 holds the current view for drawing. In a local drive or inspection it stops
 advancing time without sending a pause or neutral command. On a watch it
 holds **only this display**. The host and other clients can keep driving.
 
+Start drawing immediately, or open the **Pen** selector for tools and colors.
+**Move** switches corners. The tools disappear during a stroke. A press
+outside the menu starts a mark at that point. To mark the selector's own
+position or see the export without controls, use Tab or right-click.
+
 | In feedback | Action |
 | --- | --- |
 | Drag / P | Draw with the pen. |
 | T, click, type, Enter | Place a label. Use the arrows, Home, End, Backspace and Delete to edit. Escape cancels the draft. |
-| 1–5 or a swatch | Select a color. Use the toolbar while typing. |
+| 1–5 or a swatch | Select a color. Use the swatches while typing. |
 | Ctrl/Cmd+Z, Ctrl/Cmd+Y | Undo or redo one mark. Ctrl/Cmd+Shift+Z also redoes. |
-| Tab or right-click | Hide or restore the toolbar. Hide it to draw along the bottom edge. |
-| Export or Ctrl/Cmd+S | Commit a nonblank draft and save a new report. Continue editing for a second export. |
+| Tab or right-click | Hide or restore tools. Preview shows a nonblank draft without its caret. |
+| Save or Ctrl/Cmd+S | Commit a nonblank draft and save a new report. Continue editing for a second export. |
 | Close, F2 or Escape outside a label | Leave feedback and discard the working marks. |
 
 Press driving keys again after leaving. Held keys are cleared on entry so
@@ -44,9 +49,11 @@ the 30 requested and applied control pairs. The macOS build artifact includes
 the two screenshots from this check in `Feedback/`.
 
 `--feedback` opens the two saved images and the recent interaction timeline.
-Press Space to switch images or F for an unobstructed view. Click an event,
+Use **Original** and **Marked**, click the image or press Space to compare.
+Click **Full view** or press F for the image alone. Click again or press F
+to return. Open **Controls** with F1 or /. Click an event,
 scroll, use the arrow keys or page through the history. Home and End jump to
-the ends. T includes control samples. Selecting an event changes the details
+the ends. **All inputs** or T includes control samples. Selecting an event changes the details
 below the image. The image always represents the export instant. Escape closes
 the review. Use `--replay` on the tape for a moving local replay of A.
 
@@ -60,7 +67,7 @@ Keep the directory together. All files are **non-sensor** evidence.
 | File | Contents |
 | --- | --- |
 | `view.png` | Full drawable before the ink pass, including the HUD and any letterboxes. |
-| `annotated.png` | Same back buffer with ink, before toolbar, cursor and presentation. Both files are lossless RGB8. |
+| `annotated.png` | Same back buffer with ink, before the editor controls, cursor and presentation. Both files are lossless RGB8. |
 | `report.json` | Version 1 capture, view, annotation document, state and interaction history. |
 | `tape.json` | Local drive, sprint or replay only. A's commands from spawn through the capture, including an empty prefix at spawn. |
 

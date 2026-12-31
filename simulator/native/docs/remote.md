@@ -49,8 +49,8 @@ matched. There is no asset synchronization or content negotiation.
 Only one request can be outstanding. Polling is capped at 30 Hz and can
 be slower depending on the network and local event loop. **RTT** measures
 the observer request through reply receipt on one clock, excluding display
-and rendering. The HUD identifies the latest received step and the rendered
-image step separately. Frames can be skipped. The client never integrates
+and rendering. Click **Details** or press I to see RTT, the latest
+received step and the rendered image step separately. Frames can be skipped. The client never integrates
 its own physics, interpolates a pose or replays missed observations. The
 known-floor overlay therefore reflects only locally observed poses. The
 front display is a local reconstruction, independent of the JPEG stream

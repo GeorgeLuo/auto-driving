@@ -184,18 +184,18 @@ void smoke(Application& app, bool save) {
     };
     key(SDL_SCANCODE_F2);
     // Point to the measured gap between requested power and travel.
-    click(736,630);
+    click(834,705);
     SDL_Event move{};
     move.type = SDL_MOUSEMOTION;
     move.motion.state = SDL_BUTTON_LMASK;
-    for (SDL_Point point : {SDL_Point{774,626},{809,600},{793,603},{809,600}}) {
+    for (SDL_Point point : {SDL_Point{876,698},{942,678},{924,673},{942,678}}) {
         move.motion.x = point.x;
         move.motion.y = point.y;
         check(SDL_PushEvent(&move) == 1,"feedback stroke");
     }
-    click(800,615,SDL_MOUSEBUTTONUP);
+    click(929,690,SDL_MOUSEBUTTONUP);
     key(SDL_SCANCODE_T);
-    click(426,613);
+    click(500,689);
     key(SDL_SCANCODE_W); key(SDL_SCANCODE_P); key(SDL_SCANCODE_PERIOD);
     key(SDL_SCANCODE_C); key(SDL_SCANCODE_M); key(SDL_SCANCODE_R);
     SDL_Event text{};

@@ -12,7 +12,6 @@ namespace sim::lab {
 namespace {
 namespace fs = std::filesystem;
 int cycle(int index, int delta, int count) { return (index + delta + count) % count; }
-constexpr int home_count = 4, options_count = 8;
 
 Json controls(Keys keys) {
     return {{"forward",keys.forward},{"reverse",keys.reverse},{"left",keys.left},{"right",keys.right},
@@ -134,7 +133,10 @@ void Application::watch(World world) {
         view_ = View::front;
         drive_.emplace(std::move(world),Mode::watch);
     } else {
-        if (drive_->world().epoch != world.epoch) truth_ = false;
+        if (drive_->world().epoch != world.epoch) {
+            truth_ = false;
+            zoom_ = 1;
+        }
         drive_->observe(std::move(world));
     }
 }
@@ -146,7 +148,7 @@ void Application::remember() {
 void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
     if (mode == Mode::replay && !replay) replay = last_;
     if (mode == Mode::replay && !replay) {
-        notify("DRIVE FIRST OR DROP A RUN FILE HERE");
+        notify("Drive first or drop a saved JSON run here");
         return;
     }
     queued_.clear();
@@ -170,9 +172,12 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
     keys_.fill(false);
     view_ = static_cast<View>(options_.angle);
     truth_ = false;
+    zoom_ = std::min(zoom_,2);
     trace_ = false;
     page_ = Page::run;
-    flash_ = notice_seconds_ = 0;
+    controls_.open = watch_details_ = false;
+    controls_.clear();
+    notice_seconds_ = 0;
     if (options_.record && mode != Mode::replay) begin_recording();
     feedback_.event(0,"start",navigation());
 }
@@ -187,6 +192,8 @@ void Application::home() {
     keys_.fill(false);
     selection_ = 0;
     page_ = Page::home;
+    controls_.open = false;
+    controls_.clear();
     feedback_.new_run();
     feedback_.event(0,"menu",navigation());
     notice_seconds_ = 0;
@@ -228,7 +235,7 @@ void Application::begin_recording() {
         };
     } catch (const std::exception& error) {
         std::cerr << "Recording failed: " << error.what() << '\n';
-        notify("RECORDING FAILED  /  CHECK RUNS DIRECTORY");
+        notify("Recording failed. Check the runs directory.");
     }
 }
 
@@ -263,28 +270,28 @@ void Application::check_export(bool wait) {
         exporting_->join();
         if (fs::exists(exporting_->path())) {
             std::cout << "Saved episode " << exporting_->path() << std::endl;
-            notify("EPISODE SAVED  /  RUNS DIRECTORY");
+            notify("Episode saved in runs");
         }
     } catch (const std::exception& error) {
         std::cerr << "Episode export failed: " << error.what() << '\n';
-        notify("EPISODE FAILED  /  K SAVES THE TAPE");
+        notify("Export failed. Press K to save the drive.");
     }
     exporting_.reset();
 }
 
 bool Application::save() {
     const Tape* tape = drive_ ? drive_->tape() : last_.get();
-    if (!tape || !tape->size()) { notify("NO DRIVE TO SAVE"); return false; }
+    if (!tape || !tape->size()) { notify("No drive to save"); return false; }
     try {
         auto path = runs_directory(saves_)/("drive-"+std::to_string(monotonic_us())+".json");
         if (fs::exists(path)) throw std::runtime_error("Drive file already exists");
         tape->save(path);
         std::cout << "Saved " << path << std::endl;
-        notify("SAVED  /  DRIVE-" + path.stem().string().substr(6) + ".JSON");
+        notify("Saved "+path.filename().string());
         return true;
     } catch (const std::exception& error) {
         std::cerr << "Save failed: " << error.what() << '\n';
-        notify("SAVE FAILED  /  CHECK RUNS DIRECTORY");
+        notify("Save failed. Check the runs directory.");
         return false;
     }
 }
@@ -317,15 +324,17 @@ Json Application::navigation() const {
     }
     static constexpr const char* modes[] = {"drive","sprint","replay","watch"};
     return {{"page","run"},{"mode",modes[int(drive_->mode())]},{"camera",angles[int(view_)]},
-            {"floor",truth_ ? "ground-truth" : "known"},{"zoom",zoom_ ? 2 : 1},{"trace",trace_},
+            {"floor",truth_ ? "ground-truth" : "known"},{"zoom",zoom_},{"trace",trace_},
             {"comparison",bool(drive_->comparison())},{"alternate",alternate_},{"paused",drive_->paused()},
-            {"finished",drive_->finished()},{"resolution",camera_modes[options_.mode].name}};
+            {"finished",drive_->finished()},{"resolution",camera_modes[options_.mode].name},
+            {"details",trace_ || watch_details_}};
 }
 
 Json Application::feedback_context(const fs::path& dir) const {
     if (remote_rtt_us_ && !drive_)
         return {{"view",{{"page","connecting"}}},{"state",nullptr}};
     Json view = navigation();
+    view["controlsOpen"] = controls_.open;
     if (page_ != Page::run) {
         view["replayAvailable"] = bool(last_);
         view["seedEntryDigits"] = seed_digits_;
@@ -352,6 +361,7 @@ Json Application::feedback_context(const fs::path& dir) const {
 }
 
 void Application::key(SDL_Scancode code) {
+    if (controls_.key(code)) return;
     if (page_ != Page::run) {
         if (page_ == Page::options && code == SDL_SCANCODE_TAB) {
             equipment_ = !equipment_;
@@ -386,10 +396,20 @@ void Application::key(SDL_Scancode code) {
         view_ = static_cast<View>(cycle(int(view_),1,std::size(angles)));
     if (code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_4)
         view_ = static_cast<View>(code - SDL_SCANCODE_1);
-    if (code == SDL_SCANCODE_M) truth_ = !truth_;
-    if (code == SDL_SCANCODE_Z) zoom_ = !zoom_;
+    if (code == SDL_SCANCODE_M) {
+        truth_ = !truth_;
+        if (!truth_) zoom_ = std::min(zoom_,2);
+    }
+    if (code == SDL_SCANCODE_Z) {
+        const auto& objects = world().configuration.map->objects;
+        bool has_circles = truth_ && zoom_ == 2 && std::any_of(objects.begin(),objects.end(),[](const auto& o) {
+            return o.asset->collision && o.asset->collision->circular;
+        });
+        zoom_ = zoom_ == 1 ? 2 : has_circles ? 8 : 1;
+    }
     if (code == SDL_SCANCODE_T && drive_->mode() != Mode::watch) trace_ = !trace_;
     if (drive_->mode() == Mode::watch) {
+        if (code == SDL_SCANCODE_I) watch_details_ = !watch_details_;
         if (code == SDL_SCANCODE_V) options_.adjust(10,1);
         if (code == SDL_SCANCODE_ESCAPE) running_ = false;
         return;
@@ -398,9 +418,8 @@ void Application::key(SDL_Scancode code) {
     case SDL_SCANCODE_B:
         if (drive_->comparison()) {
             alternate_ = !alternate_;
-            flash_ = 0;
         } else if (drive_->mode() == Mode::replay)
-            notify("CHANGE OPTIONS BEFORE REPLAY");
+            notify("Change the floor, pad, lag or drivetrain before replay.");
         break;
     case SDL_SCANCODE_ESCAPE: home(); break;
     case SDL_SCANCODE_P:
@@ -411,7 +430,7 @@ void Application::key(SDL_Scancode code) {
         break;
     case SDL_SCANCODE_PERIOD:
         if (drive_->paused() && !drive_->finished()) {
-            if (queued_.size() == 128) notify("STEP QUEUE FULL");
+            if (queued_.size() == 128) notify("Step queue full");
             else {
                 feedback_.event(world().frame,"step-request",{{"controls",controls(keys())},{"camera",angles[int(view_)]}});
                 queued_.push_back({keys(),view_});
@@ -435,43 +454,14 @@ void Application::key(SDL_Scancode code) {
     }
 }
 
-void Application::click(SDL_Point point, bool pressed) {
-    if (pressed) {
-        for (const auto& shortcut : shortcuts_) {
-            if (SDL_PointInRect(&point,&shortcut.box)) {
-                key(shortcut.action);
-                return;
-            }
-        }
-    }
-    if (page_ == Page::run) {
-        if (!pressed) return;
-        if (point.x >= 936 && point.y >= 64 && point.y < 435) truth_ = !truth_;
-        else if (point.x >= 936 && point.y >= 435 && point.y < 736) key(SDL_SCANCODE_T);
-        else if (point.x >= 24 && point.x < 920 && point.y >= 64 && point.y < 736)
-            key(SDL_SCANCODE_C);
-        return;
-    }
-    if (page_ == Page::options && pressed && point.x >= 48 && point.x < 494 &&
-        point.y >= 90 && point.y < 145) {
-        if ((point.x >= 271) != equipment_) key(SDL_SCANCODE_TAB);
-        return;
-    }
-    int y = page_ == Page::home ? 300 : 154;
-    int stride = page_ == Page::home ? 78 : 63;
-    if (point.x < 48 || point.x >= 494 || point.y < y ||
-        (point.y-y) % stride >= stride-8) return;
-    int row = (point.y-y) / stride;
-    if (row >= (page_ == Page::home ? home_count : options_count)) return;
-    if (selection_ != row) seed_digits_ = 0;
-    selection_ = row;
-    if (pressed) activate(point.x >= 240 && point.x < 300 ? -1 : 1);
-}
-
 void Application::handle(const SDL_Event& event) {
     bool editing = feedback_.active();
+    if (!editing) controls_.track(event);
     if (feedback_.handle(event,world().frame)) {
-        if (editing != feedback_.active()) clear_controls();
+        if (editing != feedback_.active()) {
+            clear_controls();
+            if (editing) controls_.pointer = {-1,-1};
+        }
         // Complete export before processing another event, including a
         // second edit, a resize or a request to leave feedback.
         if (feedback_.saving()) draw();
@@ -535,7 +525,7 @@ void Application::handle(const SDL_Event& event) {
         try { replay_file(file.get()); }
         catch (const std::exception& error) {
             std::cerr << "Replay failed: " << error.what() << '\n';
-            notify("INVALID RUN FILE");
+            notify("Invalid run file");
         }
         break;
     }
@@ -571,7 +561,6 @@ void Application::update(double elapsed) {
     if (feedback_.active()) return;
     if (remote_rtt_us_ && !drive_) return;
     notice_seconds_ -= elapsed;
-    flash_ -= elapsed;
     check_export(false);
     if (drive_) {
         bool was_finished = drive_->finished();
@@ -580,7 +569,6 @@ void Application::update(double elapsed) {
         if (drive_->finished() && !was_finished) trace_ = false;
         if (recording_ && (drive_->finished() || recording_->done() || recording_->full(world().frame)))
             end_recording();
-        if (metrics().in_contact) flash_ = .25;
     }
     update_camera();
 }

@@ -9,12 +9,14 @@ without Chrome, Node, or a Metrics UI checkout. Select it with
 [Chase Lab](docs/lab.md) is an optional desktop app built on this simulator.
 Drive with WASD, try a 45-second survey sprint or replay the same inputs
 with different [motor lag and floor settings](docs/fidelity.md).
-Press Tab in Options for the drivetrain, lighting, video and recording
-controls. Use **F2** to annotate the current view and export a reproducible
+Open **Controls** with F1 or / for actions in the current view. In Options,
+Tab switches between track and car settings. Click the pen or press **F2**
+to annotate the current view and export a reproducible
 [feedback report](docs/feedback.md). The default server build runs without SDL.
 
 | Experiment | Starting point |
 | --- | --- |
+| Check a close pass beside a round post | [Ground truth at 8×](docs/lab.md#reading-the-drive) and [clearance](docs/rc.md#round-posts-and-clearance) |
 | Compare acceleration, coasting, braking and steering response | [RC dynamics](docs/rc.md) and [repeatable drives](docs/replay.md) |
 | Measure point lights, occlusion and materials in a furnished room | [Studio](docs/studio.md) |
 | Vary front resolution and estimated Pi 4 capture latency | [Camera profiles](docs/camera.md) |
@@ -180,7 +182,7 @@ Reserve `native-state` for debugging and evaluation.
 
 ## Translation and fidelity
 
-Motion and collision handling follow Metrics UI commit
+The original motion and box collision model follows Metrics UI commit
 `0854fd07030ac42fb82dd04f20e66384ed71df58`. See the
 [MIT license](METRICS-UI-LICENSE) and [motion reference](tests/reference.json).
 
@@ -214,13 +216,16 @@ survey and input replay live above those layers in `src/lab/`.
 - **Objects.** Create `assets/objects/NAME.json` with a `visuals` array of
   boxes, cylinders, ellipsoids or strips. Give each part a material, XYZ
   dimensions (`width`, `height`, `depth`), base center and rotation.
-  Set `collision` to a footprint such as
-  `{"type":"box","width":0.5,"depth":0.4}` or `null` for visual-only
-  objects. See the [office chair](assets/objects/office-chair.json).
+  Set `collision` to a centered footprint such as
+  `{"type":"box","width":0.5,"depth":0.4}` or
+  `{"type":"circle","diameter":0.38}` in map units. Use `null` for
+  visual-only objects. See the [office chair](assets/objects/office-chair.json),
+  [slalom post](assets/objects/slalom.json) and
+  [clearance model](docs/rc.md#round-posts-and-clearance).
 - **Meshes.** Add a static `.gltf` or `.glb` to `assets/objects/`. Use
   uncompressed triangles, Y up, opaque base-color materials and
   `TEXCOORD_0` for textures. Override a glTF material with
-  `"extras":{"nativeMaterial":"NAME"}`. Define the optional collision box
+  `"extras":{"nativeMaterial":"NAME"}`. Define the optional footprint
   under `asset.extras.collision`, as in the [tool case](assets/objects/tool-case.gltf).
 - **Renderers.** Implement [Renderer](src/render/renderer.hpp) under
   `src/render/NAME/`. Return row-major linear RGB with 255 as reference

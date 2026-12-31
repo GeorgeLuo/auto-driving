@@ -10,31 +10,15 @@
 namespace sim::lab {
 namespace {
 using namespace palette;
-constexpr Color blue{129,191,255,255}, black{4,10,17,255};
 constexpr int left = 44, span = 1192;
 constexpr std::array<double,5> speeds{.25,.5,1,2,4};
-constexpr std::array<const char*,5> speed_labels{"0.25X","0.5X","1X","2X","4X"};
+constexpr std::array<const char*,5> speed_labels{"0.25x","0.5x","1x","2x","4x"};
 using std::to_string;
 
-// The desktop stroke font is uppercase ASCII. Keep original records untouched.
+// Preserve recorded field names and case in the single-stroke ASCII font.
 std::string display_text(std::string s) {
-    for (auto& c : s) {
-        if (c >= 'a' && c <= 'z') c -= 'a'-'A';
-        if ((c < 'A' || c > 'Z') && (c < '0' || c > '9') &&
-            std::string_view(" -+/:.%<>_\n").find(c) == std::string_view::npos) c = ' ';
-    }
+    for (auto& c : s) if ((c < ' ' || c > '~') && c != '\n') c = '?';
     return s;
-}
-
-void fit(Canvas& c, int x, int y, int width, std::string s, int size, Color color) {
-    s = display_text(s);
-    std::replace(s.begin(),s.end(),'\n',' ');
-    if (c.measure(s,size) > width) {
-        int dots = c.measure("...",size);
-        while (!s.empty() && c.measure(s,size)+dots > width) s.pop_back();
-        s += "...";
-    }
-    c.text(x,y,s,size,color);
 }
 
 std::vector<std::string> wrap(Canvas& c, const std::string& s, int width) {
@@ -93,9 +77,9 @@ struct Preview {
     }
 
     void paint(Canvas& c, Rect r) const {
-        c.fill(r,black);
+        c.fill(r,panel);
         if (jpeg.empty()) {
-            fit(c,r.x+16,r.y+r.h/2-6,r.w-32,status,12,coral);
+            c.fit(r.x+16,r.y+r.h/2-6,r.w-32,status,12,status == "No image" ? grey : coral);
             return;
         }
         double scale = std::min(double(r.w)/size.width,double(r.h)/size.height);
@@ -107,6 +91,8 @@ struct Preview {
 
 class Player {
     Canvas c;
+    Controls controls;
+    bool closing = false;
     Feedback feedback;
     const std::filesystem::path& saves;
     const Inspection& data;
@@ -140,172 +126,155 @@ class Player {
         origin = double(SDL_GetTicks64())-elapsed(position)/speeds[speed];
     }
 
-    void key(SDL_Keycode k) {
+    void key(SDL_Scancode k) {
         dirty = true;
+        if (controls.key(k)) return;
         switch (k) {
-        case SDLK_LEFT: seek(position-1); return;
-        case SDLK_RIGHT: seek(position+1); return;
-        case SDLK_PAGEUP: seek(position-10); return;
-        case SDLK_PAGEDOWN: seek(position+10); return;
-        case SDLK_HOME: seek(0); return;
-        case SDLK_END: seek(last()); return;
-        case SDLK_UP: scroll = std::max(0,scroll-1); return;
-        case SDLK_DOWN: scroll = std::min(max_scroll,scroll+1); return;
-        case SDLK_SPACE:
+        case SDL_SCANCODE_ESCAPE: closing = true; return;
+        case SDL_SCANCODE_F2: feedback.open(frames[position].index,"menu"); return;
+        case SDL_SCANCODE_LEFT: seek(position-1); return;
+        case SDL_SCANCODE_RIGHT: seek(position+1); return;
+        case SDL_SCANCODE_PAGEUP: seek(position-10); return;
+        case SDL_SCANCODE_PAGEDOWN: seek(position+10); return;
+        case SDL_SCANCODE_HOME: seek(0); return;
+        case SDL_SCANCODE_END: seek(last()); return;
+        case SDL_SCANCODE_UP: scroll = std::max(0,scroll-1); return;
+        case SDL_SCANCODE_DOWN: scroll = std::min(max_scroll,scroll+1); return;
+        case SDL_SCANCODE_SPACE:
             playing = !playing;
             if (playing && position == last()) position = 0;
             reset_clock();
             return;
-        case SDLK_s:
+        case SDL_SCANCODE_S:
             speed = (speed+1)%int(speeds.size());
             reset_clock();
             return;
-        case SDLK_TAB: tab = (tab+1)%int(slice_tabs.size()); break;
+        case SDL_SCANCODE_TAB: tab = (tab+1)%int(slice_tabs.size()); break;
         default:
-            if (k < SDLK_1 || k > SDLK_9) return;
-            tab = k-SDLK_1;
+            if (k < SDL_SCANCODE_1 || k > SDL_SCANCODE_9) return;
+            tab = k-SDL_SCANCODE_1;
         }
         scroll = 0;
     }
 
     void click(int x, int y) {
-        if (y >= 620 && y <= 725) {
+        auto action = controls.click({x,y});
+        if (action != SDL_SCANCODE_UNKNOWN) key(action);
+        else if (y >= 648 && y <= 721) {
             dragging = true;
             scrub(x);
-        } else if (y >= 65 && y < 107 && x >= 24 && x < 1256) {
-            key(SDLK_1+(x-24)/137);
-        } else if (y >= 740 && y < 788 && x >= 24) {
-            if (x < 194) key(SDLK_SPACE);
-            else if (x < 304) key(SDLK_s);
-            else if (x < 374) key(SDLK_LEFT);
-            else if (x < 444) key(SDLK_RIGHT);
         }
     }
 
-    void detail(const SliceFrame& frame, Rect box, Color accent) {
+    void detail(const SliceFrame& frame, Rect box) {
         auto& selected = frame.details[tab];
         c.fill(box,panel);
-        int x = box.x+16, y = box.y+14, w = box.w-32;
-        c.text(x,y,display_text(slice_tabs[tab]),14,accent);
-        auto ms = selected.duration_ms ? decimal_text(*selected.duration_ms)+" MS" : "TIME --";
-        if (c.measure(ms,12) > 132) ms = ">99999 MS";
+        int x = box.x+16, y = box.y+15, w = box.w-32;
+        auto ms = selected.duration_ms ? decimal_text(*selected.duration_ms)+" ms" : "Time --";
+        if (c.measure(ms,12) > 132) ms = ">99999 ms";
         c.right(x+w,y,ms,12,grey);
-        c.line(x,y+27,x+w,y+27,edge);
-        auto reason = selected.reason.empty() ? "Reason unavailable" : "Reason / "+selected.reason;
-        // Wrap machine-readable reasons on word boundaries. The output excerpt
-        // below keeps the original field names and identifiers.
+
+        // Keep identifiers and case in output excerpts. Wrap reasons on
+        // word boundaries and scroll both sides together.
+        auto reason = selected.reason;
         std::replace(reason.begin(),reason.end(),'_',' ');
-        if (tab == 0 && selected.reason.empty()) reason = "Capture metadata";
-        if (tab == 8) reason = "Mapping evidence";
         std::string output = selected.output;
         if (tab == 8 && data.a.lab)
             output = "No SLAM output\nSimulator map is stipulated\nEvaluator pose is separate";
-        if (output.empty()) output = "Output unavailable";
+        c.text(x,y,tab == 0 ? "Capture" : tab == 8 ? "Mapping" :
+               reason.empty() ? "Reason --" : "Reason",12,grey);
         auto lines = wrap(c,reason,w);
         int heading = int(lines.size());
-        auto body = wrap(c,output,w);
+        auto body = wrap(c,output.empty() ? "Output unavailable" : output,w);
         lines.insert(lines.end(),body.begin(),body.end());
-        int visible = (box.h-74)/19;
+        int visible = (box.h-54)/20;
         int extra = std::max(0,int(lines.size())-visible);
         max_scroll = std::max(max_scroll,extra);
         int offset = std::min(extra,scroll);
-        for (int i=offset;i<std::min(int(lines.size()),offset+visible);++i) {
-            Color color = i < heading ? (selected.reason.empty() ? grey : accent) : light;
-            c.text(x,y+41+(i-offset)*19,lines[i],12,color);
-        }
+        for (int i=offset;i<std::min(int(lines.size()),offset+visible);++i)
+            c.text(x,y+30+(i-offset)*20,lines[i],12,i < heading ? light : grey);
         if (extra) {
-            c.text(x,box.y+box.h-22,"UP / DOWN",10,grey,1);
-            c.right(x+w,box.y+box.h-22,to_string(offset+1)+"-"+to_string(offset+visible)+" / "+
-                to_string(lines.size()),11,grey);
+            int height = box.h-14;
+            int thumb = std::max(12,height*visible/int(lines.size()));
+            c.fill({box.x+box.w-6,box.y+7+(height-thumb)*offset/extra,3,thumb},grey);
         }
     }
 
-    void column(const Slice& slice, const Preview& preview, int x, Color accent) {
+    void column(const Slice& slice, const Preview& preview, int x) {
         auto& frame = slice.frames[position];
         bool pair = data.b.has_value();
         int w = pair ? 608 : 1232;
-        int start = x+(pair ? 305 : 666);
-        int room = x+w-start;
-        c.fill({x,119,w,42},raised);
-        c.fill({x,119,4,42},accent);
-        fit(c,x+16,133,w-258,(pair ? (x == 24 ? "A   /   " : "B   /   ") : "")+slice.source,14,accent);
-        auto timing = frame.cycle_ms ? "CYCLE "+decimal_text(*frame.cycle_ms)+" MS" : "FRAME "+to_string(frame.index);
-        if (c.measure(timing,12) <= 220) c.right(x+w-16,134,timing,12,light);
-        else c.right(x+w-16,134,"CYCLE >99999 MS",12,light);
-        int image_w = start-x-12;
-        preview.paint(c,{x,161,image_w,pair ? 218 : 399});
-        int y = pair ? 379 : 560;
-        c.fill({x,y,image_w,40},panel);
-        std::string caption = "No sample";
+        int image_w = pair ? 320 : 580, image_h = image_w*3/4;
+        std::string side = pair ? (x == 24 ? "A    " : "B    ") : "";
+        c.fit(x,132,w-216,side+display_text(slice.source),15,light);
+        if (frame.cycle_ms) {
+            auto timing = "Cycle "+decimal_text(*frame.cycle_ms)+" ms";
+            c.right(x+w,134,c.measure(timing,12) <= 200 ? timing : "Cycle >99999 ms",12,grey);
+        }
+        preview.paint(c,{x,166,image_w,image_h});
         if (!preview.jpeg.empty()) {
             bool held = position != preview.sample;
-            caption = (held ? "HELD " : "FRONT ")+to_string(slice.frames[preview.sample].index)+
-                      "   /   "+to_string(preview.size.width)+"X"+to_string(preview.size.height);
+            int y = 178+image_h;
+            c.text(x,y,(held ? "Held " : "Front ")+to_string(slice.frames[preview.sample].index),
+                   12,held ? gold : grey);
+            c.right(x+image_w,y,to_string(preview.size.width)+" x "+to_string(preview.size.height),12,grey);
         }
-        fit(c,x+14,y+14,image_w-28,caption,12,position != preview.sample ? gold : grey);
         // Keep sensor metadata attached to the displayed exposure on sparse rows.
         auto& detail_frame = tab == 0 && preview.sample >= 0 ? slice.frames[preview.sample] : frame;
-        detail(detail_frame,{start,161,room,pair ? 258 : 231},accent);
+        detail(detail_frame,{x+image_w+16,166,w-image_w-16,276});
 
-        int bx = pair ? x : start, by = pair ? 429 : 402, bw = x+w-bx;
-        c.fill({bx,by,bw,90},panel);
-        const std::array<const char*,3> names{"PROPOSED","REQUESTED","APPLIED"};
+        int bx = pair ? x : x+image_w+16, bw = x+w-bx;
+        c.line(bx,455,bx+bw,455,edge);
+        c.text(bx,469,"Steering / throttle",12,grey);
+        c.right(bx+bw,469,slice.lab ? "Chase   +left" : "Host   +right",12,grey);
+        const std::array<const char*,3> names{"Proposed","Requested","Applied"};
         const std::array<const std::string*,3> values{&frame.proposed,&frame.requested,&frame.applied};
-        c.text(bx+15,by+11,"STEERING / THROTTLE",11,grey,1);
-        c.right(bx+bw-14,by+11,slice.lab ? "CHASE  +LEFT" : "HOST  +RIGHT",11,grey);
         for (int i=0;i<3;++i) {
-            int u = bx+15+i*bw/3;
-            c.text(u,by+35,i == 2 && !slice.lab ? "HOST APPLIED" : names[i],12,i == 2 ? accent : grey);
-            fit(c,u,by+58,bw/3-16,values[i]->empty() ? "Unavailable" : *values[i],pair ? 12 : 11,light);
+            int u = bx+i*bw/3;
+            c.text(u,496,i == 2 && !slice.lab ? "Host applied" : names[i],13,light);
+            c.fit(u,520,bw/3-6,values[i]->empty() ? "Unavailable" : *values[i],12,
+                  values[i]->empty() ? grey : light);
         }
-        by += 100;
-        Color stripe = slice.lab ? gold : blue;
-        c.fill({bx,by,bw,600-by},panel);
-        c.fill({bx,by,3,600-by},frame.contact ? coral : stripe);
-        c.text(bx+16,by+10,slice.lab ? "EVALUATOR ONLY   /   AFTER STEP" : "HOST DELIVERY   /   SERVO UNMEASURED",11,stripe,1);
+
+        c.fill({bx,554,bw,82},panel);
+        c.circle(bx+17,574,4,frame.contact ? coral : slice.lab ? gold : grey);
+        c.text(bx+31,566,slice.lab ? "Evaluator only   /   After step" : "Host delivery   /   Servo unmeasured",12,light);
         auto split = frame.outcome.find('\n');
-        fit(c,bx+16,by+31,bw-32,frame.outcome.empty() ? "Outcome unavailable" : frame.outcome.substr(0,split),
-            12,frame.contact ? coral : light);
-        if (split != std::string::npos) fit(c,bx+16,by+50,bw-32,frame.outcome.substr(split+1),12,light);
+        c.fit(bx+14,590,bw-28,frame.outcome.empty() ? "Outcome unavailable" : display_text(frame.outcome.substr(0,split)),
+              12,frame.contact ? coral : light);
+        if (split != std::string::npos) c.fit(bx+14,611,bw-28,display_text(frame.outcome.substr(split+1)),12,grey);
     }
 
     void timeline() {
-        c.fill({24,615,1232,112},panel);
         int cursor = tick(position);
-        c.text(left,631,"+"+decimal_text(elapsed(position)/1000)+" S   /   "+decimal_text(elapsed(last())/1000)+" S",14,light);
-        c.right(1236,632,"FRAME "+to_string(frames.front().index)+" - "+to_string(frames.back().index),12,grey);
-        c.text(500,633,"IMAGE",11,mint,1);
-        if (data.a.lab) c.text(595,633,"CONTACT LIMIT",11,coral,1);
         for (int i=0;i<=last();++i) {
             int u = tick(i);
-            if (!frames[i].image.empty()) c.line(u,660,u,672,mint);
-            if (frames[i].contact) c.fill({u-1,653,3,19},coral);
+            if (!frames[i].image.empty()) c.fill({u-1,663,2,10},grey);
+            if (frames[i].contact) c.fill({u-1,656,3,17},coral);
             if (data.b) {
                 auto& other = data.b->frames[i];
-                if (!other.image.empty()) c.line(u,688,u,700,blue);
-                if (other.contact) c.fill({u-1,688,3,19},coral);
+                if (!other.image.empty()) c.fill({u-1,691,2,10},grey);
+                if (other.contact) c.fill({u-1,691,3,17},coral);
             }
         }
-        c.fill({left,677,span,6},edge);
-        c.fill({left,677,cursor-left,6},mint);
-        c.fill({cursor-1,653,3,55},light);
-        c.circle(cursor,680,6,light);
-        c.fill({24,741,160,43},mint);
-        c.text(39,755,playing ? "SPACE   PAUSE" : "SPACE   PLAY",13,ink);
-        c.fill({194,741,100,43},raised);
-        c.text(206,756,std::string("S   ")+speed_labels[speed],12,light);
-        for (int i=0;i<2;++i) {
-            c.fill({304+i*70,741,60,43},raised);
-            c.text(329+i*70,754,i ? ">" : "<",15,light);
-        }
-        c.text(461,757,"STEP    PG UP/DN 10    HOME/END    TAB SELECT",12,grey);
-        c.right(1087,756,"ESC   CLOSE",13,light);
+        c.fill({left,680,span,4},edge);
+        c.fill({left,680,cursor-left,4},light);
+        c.fill({cursor-1,655,2,54},light);
+        c.circle(cursor,682,6,light);
+
+        controls.button(c,{24,734,110,44},playing ? "Pause" : "Play",SDL_SCANCODE_SPACE,playing);
+        controls.button(c,{142,734,60,44},"<",SDL_SCANCODE_LEFT);
+        controls.button(c,{210,734,60,44},">",SDL_SCANCODE_RIGHT);
+        controls.button(c,{278,734,90,44},speed_labels[speed],SDL_SCANCODE_S);
+        auto time = decimal_text(elapsed(position)/1000)+" / "+decimal_text(elapsed(last())/1000)+" s";
+        c.fit(397,749,415,time,13,light);
+        c.right(1256,749,"Frames "+to_string(frames.front().index)+" - "+to_string(frames.back().index),13,grey);
     }
 
     Json navigation() const {
         return {{"page","inspect"},{"frame",frames[position].index},{"timeMs",frames[position].time_ms},
                 {"position",position},{"tab",slice_tabs[tab]},{"scroll",scroll},
-                {"playing",playing},{"speed",speeds[speed]}};
+                {"playing",playing},{"speed",speeds[speed]},{"controlsOpen",controls.open}};
     }
 
     Json feedback_context() const {
@@ -333,30 +302,46 @@ class Player {
         a.show(c,data.a,position);
         if (data.b) b.show(c,*data.b,position);
         c.clear(ink);
-        c.fill({24,22,5,25},mint);
-        c.text(42,24,"SLICE",20,light,3);
-        c.text(146,29,to_string(position+1)+" / "+to_string(frames.size()),14,grey);
-        if (data.cut) c.text(338,28,"CUT "+to_string(*data.cut),14,gold);
+        controls.clear();
+        c.text(24,29,"Frame "+to_string(frames[position].index),17,light);
+        c.fit(268,32,232,decimal_text(frames[position].time_ms,3)+" ms",13,grey);
+        if (data.cut) c.text(522,32,"Cut "+to_string(*data.cut),13,grey);
         if (data.b) {
             bool both = !a.jpeg.empty() && !b.jpeg.empty() && a.sample == position && b.sample == position;
-            bool mismatch = data.cut == frames[position].index && both && a.jpeg != b.jpeg;
-            c.text(521,28,!both ? "JPEG PAIR --" : mismatch ? "CUT MISMATCH" :
-                   a.jpeg == b.jpeg ? "SAME JPEG" : "DIFFERENT JPEG",14,mismatch ? coral : blue,1);
+            bool same = both && a.jpeg == b.jpeg;
+            bool mismatch = both && !same && data.cut == frames[position].index;
+            c.circle(744,40,4,mismatch ? coral : same ? mint : grey);
+            c.text(760,32,!both ? "Pair unavailable" : mismatch ? "Cut mismatch" :
+                   same ? "Same JPEG" : "Different JPEGs",13,light);
         }
-        c.right(1256,27,"T   "+decimal_text(frames[position].time_ms,3)+" MS",14,light);
         for (int i=0;i<int(slice_tabs.size());++i) {
-            int x = 24+137*i;
-            bool selected = i == tab;
-            c.fill({x,65,134,42},selected ? raised : panel);
-            if (selected) c.fill({x,104,134,3},mint);
-            c.text(x+9,80,to_string(i+1),11,selected ? mint : grey);
-            c.text(x+23,80,display_text(slice_tabs[i]),i == 2 ? 10 : 11,selected ? mint : light);
+            Rect r{24+137*i,69,136,44};
+            bool hot = controls.hovered(r);
+            if (hot) c.fill(r,raised);
+            std::string title = slice_tabs[i];
+            if (i == 8) title = "SLAM";
+            else title[0] -= 'a'-'A';
+            c.center(r,title,13,i == tab || hot ? light : grey);
+            c.fill({r.x,r.y+r.h-2,r.w,2},i == tab ? light : edge);
+            controls.bind(r,SDL_Scancode(SDL_SCANCODE_1+i));
         }
         max_scroll = 0;
-        column(data.a,a,24,mint);
-        if (data.b) column(*data.b,b,648,blue);
+        column(data.a,a,24);
+        if (data.b) column(*data.b,b,648);
         scroll = std::min(scroll,max_scroll);
         timeline();
+        if (!feedback.active()) controls.launcher(c);
+        if (controls.open) controls.menu(c,{
+            {playing ? "Pause" : "Play","Space",SDL_SCANCODE_SPACE},
+            {"Change speed","S",SDL_SCANCODE_S},
+            {"Step","Left / Right"},
+            {"Jump ten","Page Up / Down"},
+            {"First / last","Home / End"},
+            {"Select tab","1 - 9 or Tab",SDL_SCANCODE_TAB},
+            {"Scroll output","Up / Down"},
+            {"Feedback","F2",SDL_SCANCODE_F2},
+            {"Close","Esc",SDL_SCANCODE_ESCAPE}
+        });
         feedback.button(c);
         if (feedback.active())
             feedback.draw(c,frames[position].index,saves,[this](const auto&) { return feedback_context(); });
@@ -381,14 +366,19 @@ public:
                 }
                 if (position == last()) playing = false;
             }
+            if (closing) return;
             if (dirty) draw();
             SDL_Event event;
             if (!SDL_WaitEventTimeout(&event,playing && !feedback.active() ? 5 : 250)) continue;
             do {
                 bool editing = feedback.active();
+                if (!editing) controls.track(event);
                 if (feedback.handle(event,frames[position].index)) {
                     dragging = false;
-                    if (editing && !feedback.active()) reset_clock();
+                    if (editing && !feedback.active()) {
+                        controls.pointer = {-1,-1};
+                        reset_clock();
+                    }
                     dirty = true;
                     if (feedback.saving()) draw();
                     continue;
@@ -397,17 +387,20 @@ public:
                     SDL_free(event.drop.file);
                     continue;
                 }
-                if (event.type == SDL_MOUSEMOTION && !dragging) continue;
+                if (event.type == SDL_MOUSEMOTION && !dragging) {
+                    dirty = true;
+                    continue;
+                }
                 auto before = navigation();
                 switch (event.type) {
                 case SDL_QUIT: return;
                 case SDL_WINDOWEVENT:
                     if (event.window.event == SDL_WINDOWEVENT_CLOSE) return;
+                    if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) dragging = false;
                     dirty = true;
                     break;
                 case SDL_KEYDOWN:
-                    if (event.key.keysym.sym == SDLK_ESCAPE) return;
-                    key(event.key.keysym.sym);
+                    if (!event.key.repeat || Controls::repeatable(event.key.keysym.scancode)) key(event.key.keysym.scancode);
                     break;
                 case SDL_MOUSEBUTTONDOWN:
                     if (event.button.button == SDL_BUTTON_LEFT) {
@@ -417,7 +410,7 @@ public:
                     break;
                 case SDL_MOUSEBUTTONUP: dragging = false; break;
                 case SDL_MOUSEMOTION: if (dragging) scrub(event.motion.x); break;
-                case SDL_MOUSEWHEEL: key(event.wheel.y > 0 ? SDLK_UP : SDLK_DOWN); break;
+                case SDL_MOUSEWHEEL: key(event.wheel.y > 0 ? SDL_SCANCODE_UP : SDL_SCANCODE_DOWN); break;
                 }
                 auto after = navigation();
                 if (before != after)

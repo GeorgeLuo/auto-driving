@@ -85,16 +85,18 @@ private:
     Page page_ = Page::home;
     std::optional<uint64_t> remote_rtt_us_;
     bool running_ = true, truth_ = false, alternate_ = false;
-    bool zoom_ = false, trace_ = false, equipment_ = false;
+    int zoom_ = 1;
+    bool trace_ = false, equipment_ = false;
     bool awaiting_exposure_ = false;
+    bool watch_details_ = false;
+    Controls controls_;
+    static constexpr int home_count = 4, options_count = 8;
     int selection_ = 0;
     int seed_digits_ = 0;
-    struct Shortcut { Rect box; SDL_Scancode action; };
-    std::vector<Shortcut> shortcuts_;
     View view_ = View::follow;
     std::array<bool,SDL_NUM_SCANCODES> keys_{};
     std::string notice_;
-    double notice_seconds_ = 0, flash_ = 0;
+    double notice_seconds_ = 0;
 
     World spawn() const;
     void remember();
@@ -115,13 +117,14 @@ private:
     void notify(std::string message);
     Keys keys() const;
     View angle() const;
-    void camera();
-    void hint(int x, std::string_view key, std::string_view label, SDL_Scancode action = SDL_SCANCODE_UNKNOWN);
+    void show_controls();
+    void camera(Rect area);
     void menu();
     void hud();
     const Metrics& metrics() const;
-    void floor_plan(Rect bounds);
+    std::optional<double> floor_plan(Rect bounds);
     void comparison_bar();
+    void telemetry();
     void history();
 };
 }

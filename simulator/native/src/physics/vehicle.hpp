@@ -48,7 +48,18 @@ struct StepOutcome {
 StepOutcome step_rc(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map,
                     const RcSettings& settings, double startup_seconds, double dt, RcState& state, Input& applied);
 
-void validate_vehicle_pose(Vec position, double radius, const Map& map);
+// Planar chassis envelope at the reference vehicle radius, scaled with the car.
+// Circular obstacles use this heading-aware body. Legacy boxes use the radius.
+inline constexpr double body_radius = .26, body_half_width = .17, body_half_length = .235;
+// Full width to the rear tire edge (.145 + .056), then round to the bumpers.
+inline constexpr double body_corner = .034;
+
+// Horizontal gap in map units between a rounded chassis and a circular foot.
+// Valid poses have nonnegative clearance, up to numerical tolerance.
+double circle_clearance(VehiclePose pose, double car_radius, Vec center, double diameter);
+
+// With no heading, reject only positions blocked for every orientation.
+void validate_vehicle_pose(Vec position, double radius, const Map& map, Vec direction = {});
 StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map);
 VehiclePose step_vehicle(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map);
 }

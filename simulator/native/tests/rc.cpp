@@ -3,6 +3,7 @@
 #include "server/renderers.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -260,6 +261,133 @@ void floor_and_contact(Json config, const Catalog& assets) {
     check(wall.pose.position.x<hit.position.x && wall.fidelity_state().motor_speed<0,"Reverse away from contact");
 }
 
+void switchyard(Json config, const Catalog& assets) {
+    // Gate-east on the actual track. Keep the expected chassis dimensions
+    // independent of the implementation and use the map's vehicle scale.
+    constexpr double x = .92, z = 1.46, foot = .19;
+    double radius = config.at("vehicle").at("radius");
+    double width = .17*radius/.26, length = .235*radius/.26, corner = .034*radius/.26;
+    auto spawn = [&](double dx, double dz, double heading = -pi/2) {
+        config["spawn"] = {{"x",x+dx},{"z",z+dz},{"headingRadians",heading}};
+        return World(config,assets);
+    };
+    auto validate = [&](const World& w) {
+        validate_vehicle_pose(w.pose.position,radius,*w.configuration.map,w.pose.direction);
+    };
+    auto gap = [&](const World& w) { return circle_clearance(w.pose,radius,{x,z},2*foot); };
+    auto beside = spawn(.40,0);
+    close(gap(beside),.40-width-foot,"Displayed side clearance");
+    validate_vehicle_pose(beside.pose.position,radius,*beside.configuration.map);
+    beside.configure({{"fps",30}});
+    bool rejected = false;
+    try { beside.configure({{"vehicle",{{"radius",.34}}}}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    check(rejected,"Larger body overlaps post");
+    rejected = false;
+    try { spawn(.40,0,pi); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    check(rejected,"Same position facing post overlaps at bumper");
+
+    for (bool rc : {false,true}) {
+        config["fidelity"] = {{"driveModel",rc ? "rc" : "ideal"}};
+        for (double offset : {-.40,.40,width+foot}) {
+            auto pass = spawn(offset,.8);
+            drive(pass,1);
+            for (int i=0;i<(rc ? 70 : 45);++i) {
+                pass.step();
+                check(!pass.last_step.contact_limited && pass.last_step.signed_distance>0 &&
+                      pass.last_step.travel_fraction==1,"Clear side pass reported blocked motion");
+                validate(pass);
+            }
+            check(pass.pose.position.z<z-.8,"Side pass did not clear gate");
+        }
+        for (double offset : {0.,.34}) {
+            auto w = spawn(offset,.8);
+            drive(w,1);
+            for (int i=0;i<70 && !w.last_step.contact_limited;++i) w.step();
+            double side = std::max(0.,offset-width+corner);
+            double stop = z+length-corner+std::sqrt((foot+corner)*(foot+corner)-side*side);
+            check(w.last_step.contact_limited && w.last_step.travel_fraction<1,"Missed round post");
+            close(w.pose.position.z,stop,"Bumper or glancing corner contact");
+            close(gap(w),0,"Displayed clearance at contact");
+            validate(w);
+            w.configure({{"fps",60}});
+            for (int i=0;i<16;++i) {
+                w.step();
+                check(w.last_step.contact_limited && w.last_step.intended_distance>0 &&
+                      w.last_step.travel_fraction==0 && duty(w)>0,"Blocked drive lost contact");
+                close(w.pose.position.z,stop,"Blocked drive crept forward");
+                close(w.fidelity_state().motor_speed,0,"Motor still moving against post");
+            }
+            drive(w,-1);
+            if (rc) {
+                steps(w,7);
+                close(w.pose.position.z,stop,"RC reverse interlock skipped");
+            }
+            w.step();
+            check(!w.last_step.contact_limited && w.last_step.signed_distance<0 &&
+                  w.pose.position.z>stop,"Could not reverse away");
+        }
+
+        // The front swings into the post within .001 U of launch. A clipped
+        // turn must retain that small yaw, including on a restored pose.
+        auto turn = spawn(-width-foot-.00015,.18);
+        drive(turn,0,-1);
+        steps(turn,60);
+        drive(turn,1,-1);
+        turn.step();
+        check(turn.last_step.contact_limited && turn.pose.direction.x>0 &&
+              turn.last_step.signed_distance>0 && turn.last_step.signed_distance<.001,
+              "Missed a short turning contact");
+        validate(turn);
+        turn.configure({{"fps",60}});
+        drive(turn,-1,-1);
+        if (rc) steps(turn,7);
+        turn.step();
+        check(!turn.last_step.contact_limited && turn.last_step.signed_distance<0,
+              "Turning away from a post remained blocked");
+        validate(turn);
+    }
+
+    // A diagonal through (.354,.354) relative to the post is inside the
+    // old expanded square, but even a full-radius disc would clear it.
+    config["fidelity"] = {{"driveModel","ideal"}};
+    config["vehicle"]["speedUnitsPerFrame"] = 1.4;
+    auto diagonal = spawn(-.2/std::sqrt(2.),1.2/std::sqrt(2.),-pi/4);
+    drive(diagonal,1);
+    diagonal.step();
+    check(!diagonal.last_step.contact_limited,"Hit a phantom square corner");
+    close(diagonal.last_step.signed_distance,1.4,"Clipped diagonal");
+
+    // Both endpoint poses are clear and the center moves away. The rear
+    // corner swings into the foot between them during this right turn.
+    config["vehicle"]["speedUnitsPerFrame"] = .15;
+    auto swing = spawn(.365,-.18);
+    double angle = .15*std::tan(swing.configuration.vehicle.max_steering_angle)/.46;
+    validate_vehicle_pose({x+.365+.15*std::sin(angle/2),z-.18-.15*std::cos(angle/2)},
+                          radius,*swing.configuration.map,{std::sin(angle),-std::cos(angle)});
+    drive(swing,1,-1);
+    swing.step();
+    check(swing.last_step.contact_limited,"Missed mid-turn corner strike");
+    close(swing.last_step.travel_fraction,.19674484877592,"First turning contact",1e-9);
+    validate(swing);
+    auto clear = spawn(.370,-.18);
+    drive(clear,1,-1);
+    clear.step();
+    check(!clear.last_step.contact_limited,"Square chassis corner blocked a clear turn");
+
+    config["vehicle"]["speedUnitsPerFrame"] = 1.6;
+    config["fps"] = 1;
+    for (bool rc : {false,true}) {
+        config["fidelity"] = {{"driveModel",rc ? "rc" : "ideal"},{"rc",{{"fullSpeed",8},{"acceleration",50}}}};
+        auto fast = spawn(0,-.8);
+        drive(fast,-1);
+        fast.step();
+        check(fast.last_step.contact_limited,"Tunneled through post in reverse");
+        close(fast.pose.position.z,z-length-foot,"Fast reverse impact");
+    }
+}
+
 void transitions(Json config, const Catalog& assets) {
     config["fidelity"]["startupLagMs"] = 100;
     World w(config,assets);
@@ -339,6 +467,7 @@ int main(int argc, char** argv) {
         turning(road,assets);
         floor_and_contact(road,assets);
         transitions(road,assets);
+        switchyard(sim::read_json(std::filesystem::path(argv[1]).parent_path()/"switchyard.json"),assets);
         return 0;
     } catch (const std::exception& error) {
         std::cerr<<error.what()<<"\n";

@@ -56,6 +56,7 @@ struct VisualPart {
 
 struct CollisionBox {
     double width, depth;
+    bool circular = false; // For a circle both extents equal the diameter.
 };
 
 struct Asset {

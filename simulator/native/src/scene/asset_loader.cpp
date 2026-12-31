@@ -37,6 +37,12 @@ VisualPart read_part(const Json& json) {
 
 std::optional<CollisionBox> read_collision(const Json& json) {
     if (json.is_null()) return std::nullopt;
+    // A centered round footprint has exactly {"type":"circle","diameter":D}.
+    if (json.contains("type") && json.at("type") == "circle") {
+        require_keys(json,{"type","diameter"});
+        double diameter = number(json,"diameter",.001,2000);
+        return CollisionBox{diameter,diameter,true};
+    }
     require_keys(json,{"type","width","depth"});
     if (json.at("type") != "box") throw std::invalid_argument("Unknown collision shape type");
     return CollisionBox{number(json,"width",.001,2000),number(json,"depth",.001,2000)};

@@ -28,6 +28,7 @@ are required. Matching clocks alone do not establish equivalent scenarios.
 
 | Input | Effect |
 | --- | --- |
+| F1, / or Controls | Show actions for this slice. Click outside or press Esc to dismiss. |
 | Space | Play or pause. Play at the end restarts the slice. |
 | Left / Right | Pause and step one record, even at repeated capture times. |
 | Page Up / Page Down | Jump ten records back or forward. |
@@ -38,15 +39,15 @@ are required. Matching clocks alone do not establish equivalent scenarios.
 | Up / Down or mouse wheel | Scroll the output excerpt. |
 | Esc or window close | Leave the inspector. |
 
-Playback starts paused. **T** is the absolute capture or simulation time in
-milliseconds. The timeline shows elapsed seconds since the first selected
+Playback starts paused. The time beside the frame number is the absolute
+capture or simulation time in milliseconds. The timeline shows elapsed seconds since the first selected
 row. Image ticks sit above the bar for A and below for B. Red marks show
 evaluator-reported contact limits. When all timestamps coincide the scrubber
 uses record order. Playback can skip intermediate displays to follow the clock.
 Step manually to examine every decision.
 
 For lab exports the camera shows the front exposure from the selected row.
-Between sparse samples **HELD** gives the index of the preceding image within
+Between sparse samples **Held** gives the index of the preceding image within
 the slice. The Camera tab follows that image. Controls and outcomes always
 refer to the current step. A slice starting in a sampling gap has no image
 until its first sample. Recorded images can come from a different view and
@@ -60,7 +61,8 @@ microseconds. Re-rendered images are reconstructions from a drive tape.
   capture sequence and changes to prior control history.
 - **Perception** through **Action** show
   the six Automa cycle steps. Each tab includes its available output, reason,
-  step duration and plugin timings. The header reports total cycle time.
+  step duration and plugin timings. A dash pair means unavailable. The
+  header reports total cycle time when recorded.
   The Proposal tab summarizes up to three candidates. A lone candidate's
   reason is labeled separately from the plan selector's decision.
   Lab branches expose a proposal and a controller decision. Their Action
@@ -115,8 +117,8 @@ microseconds. Re-rendered images are reconstructions from a drive tape.
   8 MiB each. The reader scans at most 250,000 prefix rows and 128 MiB per
   stream through the selection. JSON lines are limited to 2 MiB. JSON
   depth must stay below 40 with at most 400,000 parser events per document
-  or row. Excerpts are bounded, uppercased for display and rounded. Inspect
-  the original data for full precision and longer plugin outputs.
+  or row. Excerpts are bounded and retain ASCII case. Inspect the
+  original data for full precision and longer plugin outputs.
 - Camera bytes load on demand. Use single-scan color JPEG up to 4096 pixels
   per side and 8 MiB per image. Lab images use the step-derived name in
   `images/` and a per-image checksum. Automa images must be direct files

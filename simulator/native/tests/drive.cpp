@@ -1,9 +1,12 @@
 #include "lab/drive.hpp"
 #include "lab/views.hpp"
+#include "render/software/geometry.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/protocol.hpp"
 #include "server/renderers.hpp"
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -74,6 +77,55 @@ void views(World world) {
     views.request(world,View::rear,160);
     check(wait(views,world,View::rear).step == world.frame,"Display fell behind");
     views.request(world,View::overhead,320); // destruction joins even with pending work
+}
+
+// Check the actual spectator assembly in its local frame on level ground.
+// The convex post-contact envelope must cover the tires even at full lock.
+struct BodyProbe final : Renderer {
+    explicit BodyProbe(double r) : radius(r) {}
+    double radius;
+    std::string_view id() const override { return "body-probe"; }
+    LinearRgbImage render(const std::shared_ptr<const Map>& scene, const CameraPose&, ImageSize size) const override {
+        check(!scene->objects.empty() && scene->objects.back().id == "chaser","Missing display car");
+        double width = 0, front = 0, rear = 0;
+        for (const auto& part : scene->objects.back().asset->visuals) {
+            software::Transform transform(part.offset,part.rotation,part.pitch,part.roll);
+            auto sample = [&](Vec3 vertex) {
+                using namespace sim::software;
+                auto p = part.offset+transform.world_vector(vertex);
+                double gap = circle_clearance({{0,0},{0,-1}},radius,{p.x,p.z},0);
+                check(gap <= 1e-9,"Display car protrudes beyond the post-contact envelope");
+                width = std::max(width,std::abs(p.x));
+                front = std::max(front,-p.z);
+                rear = std::max(rear,p.z);
+            };
+            if (part.mesh) {
+                for (auto p : part.mesh->positions) sample(p);
+            } else {
+                // The box also bounds each tire and its axle before rotation.
+                for (double y : {0.,part.height}) for (double x : {-.5,.5}) for (double z : {-.5,.5})
+                    sample({x*part.width,y,z*part.depth});
+            }
+        }
+        double scale = radius/body_radius;
+        check(width >= (body_half_width-.002)*scale && std::min(front,rear) >= body_half_length*scale-1e-9,
+              "Display car smaller than its chassis");
+        return {size,std::vector<double>(3*size.width*size.height)};
+    }
+};
+
+void body_scale(Json config, const std::shared_ptr<const AssetCatalog>& assets) {
+    for (double radius : {.046,.26}) {
+        config["vehicle"]["radius"] = radius;
+        config["vehicle"]["maxSteeringAngleRadians"] = 70*pi/180;
+        World w(config,assets);
+        Views views(std::make_unique<BodyProbe>(radius));
+        for (double steering : {-1.,0.,1.}) {
+            w.set_display_motion(0,{false,false,steering,0});
+            views.request(w,View::overhead,160);
+            wait(views,w,View::overhead);
+        }
+    }
 }
 
 void controls(World initial) {
@@ -171,6 +223,7 @@ int main(int argc, char** argv) {
         check(argc == 3,"Expected map and assets");
         auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(argv[2]));
         auto config = read_json(argv[1]);
+        body_scale(config,assets);
         controls(World(config,assets));
         invalid_view(World(config,assets));
         comparison(config,assets);

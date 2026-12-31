@@ -85,5 +85,5 @@
     {"type":"box", "x":0, "y":2.8, "z":-0.006, "width":4.86, "height":0.045, "depth":0.074, "rotationRadians":0, "material":"ink"},
     {"type":"box", "x":0, "y":3.06, "z":0.018, "width":7, "height":0.11, "depth":0.04, "rotationRadians":0, "material":"trim-wood"}
   ],
-  "collision": null
+  "collision": {"type":"parts","indices":[0,1,2,3,4,5]}
 }

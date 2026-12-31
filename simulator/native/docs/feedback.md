@@ -84,8 +84,21 @@ Keep the directory together. All files are **non-sensor** evidence.
   angle, known floor or ground truth, zoom, comparison side, trace, pause,
   pending steps and recording status. Its options describe the menu presets.
   For a replay or watch, use `state` for the actual world configuration.
-  `view.image.frame` identifies the exposure. It can trail the world frame,
-  stay held at a stationary pose or be unavailable while focusing.
+  `view.zoom` records the preset (1, 2 or 8). New reports include
+  `view.mapMagnification` for the actual scale relative to the overview.
+  The clearance preset adjusts for vehicle size.
+  `view.camera` is the requested angle. `view.image` identifies what was
+  actually displayed and is null until the first image arrives. In new
+  reports the image includes its own camera, size, scenario, epoch,
+  revision, simulation time, frame, vehicle pose and camera optics.
+  `source` is `camera-rgb` for a local front image, `local-rgb` for a
+  locally rendered remote front image and `ground-truth` for spectator
+  angles. A `held` picture still applies at an unchanged pose. A
+  `transition` picture belongs to the previous source. An older frame
+  with `current` false can also reflect an in-progress render of motion.
+  Read the image's own metadata before aligning it with control samples.
+  A picture from a different epoch or revision is excluded from trajectory
+  verification for the active world.
 - `timeline.entries` merges the latest 512 interaction events and 600 local
   ticks or observer samples. `omittedInteractions` and `omittedSamples` count
   discarded rows. Entries can include earlier runs in this window. Only

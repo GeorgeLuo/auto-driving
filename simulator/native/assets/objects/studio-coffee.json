@@ -17,5 +17,5 @@
     {"type":"cylinder", "x":0.075, "y":0.418, "z":-0.18, "width":0.063, "height":0.171, "depth":0.063, "rotationRadians":0, "material":"enamel"},
     {"type":"ellipsoid", "x":0.075, "y":0.418, "z":-0.18, "width":0.131, "height":0.144, "depth":0.131, "rotationRadians":0, "material":"enamel"}
   ],
-  "collision": {"type":"box", "width":0.82, "depth":0.82}
+  "collision": {"type":"parts","indices":[0,1,2,3,4]}
 }

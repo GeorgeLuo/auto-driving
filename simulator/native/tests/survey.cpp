@@ -205,9 +205,80 @@ static void check_slalom(const std::filesystem::path& maps, const std::shared_pt
     check(!survey.fan()[Survey::ray_count/2].hit,"Survey returned a phantom corner");
 }
 
+// Drive and scan the same local line through an isolated, rotated asset.
+// The scan has no vehicle width. A center ray can fit where the chassis cannot.
+static void check_furniture(const sim::AssetCatalog& assets) {
+    const sim::VehicleSettings small{2,.46,.046,.6,.09}, large{2,.46,.26,.6,.206};
+    const sim::Pose2 pose{{.53,-.41},.63};
+    const double c = std::cos(pose.rotation), s = std::sin(pose.rotation);
+    auto place = [&](const char* name) {
+        auto map = room();
+        map.objects.push_back({name,pose,assets.objects.at(name),{},{}});
+        return map;
+    };
+    auto approach = [&](double x, double z = 1.) {
+        auto p = sim::rotate({x,z},c,s);
+        return sim::VehiclePose{{pose.position.x+p.x,pose.position.z+p.z},sim::rotate({0,-1},c,s)};
+    };
+    auto pass = [&](const char* name, double x, sim::VehicleSettings vehicle) {
+        auto map = place(name);
+        const auto start = approach(x);
+        sim::validate_vehicle_pose(start,vehicle,map);
+        auto step = sim::step_vehicle_detailed(start,{true,false,0,1},vehicle,map);
+        sim::validate_vehicle_pose(step.pose,vehicle,map);
+        return !step.contact_limited && close(step.signed_distance,vehicle.speed);
+    };
+    auto scan = [&](const char* name, double x, sim::VerticalBand band) {
+        Survey survey;
+        survey.observe(place(name),approach(x),band);
+        auto ray = survey.fan()[Survey::ray_count/2];
+        auto p = sim::rotate({ray.end.x-pose.position.x,ray.end.z-pose.position.z},c,-s);
+        check(close(p.x,x) && (ray.hit || close(p.z,-2)), "Survey left its local scan line");
+        return p.z;
+    };
+    const auto low = sim::body_band(north,small,room()), high = sim::body_band(north,large,room());
+    check(close(low.top,.09+.012*.046/.26) && close(high.top,.218), "Camera cap affects clearance");
+    check(pass("cluttered-desk",0,small) && !pass("cluttered-desk",.57,small) &&
+          pass("studio-desk",0,large) && !pass("studio-desk",.886,large), "Desk supports and openings");
+    check(close(scan("cluttered-desk",0,low),-2) && close(scan("cluttered-desk",.57,low),.27) &&
+          close(scan("cluttered-desk",0,high),-.26) && close(scan("studio-desk",.886,high),.315),
+          "Desk sides, legs and elevated back panel must stop rays at the visible face");
+
+    const auto& foot = assets.objects.at("platform-bed")->visuals.at(2);
+    check(pass("platform-bed",.29,small) && !pass("platform-bed",foot.offset.x,small) &&
+          close(scan("platform-bed",foot.offset.x,low),foot.offset.z+foot.depth/2) &&
+          close(scan("platform-bed",.29,low),-2), "Bed frame clears the camera but elliptic feet are solid");
+    check(close(scan("office-chair",.074,low),.2505) && close(scan("office-chair",.135,low),.011) &&
+          close(scan("office-chair",0,low),.04) && close(scan("office-chair",0,{.1,.2}),.0275),
+          "Office chair casters, spokes, hub and spindle");
+    auto chair = place("office-chair");
+    auto gap = approach(.135,.16);
+    sim::validate_vehicle_pose(gap,small,chair);
+    auto stop = sim::step_vehicle_detailed(gap,{true,false,0,1},small,chair);
+    check(stop.contact_limited && close(stop.signed_distance,.16-.011-.235*.046/.26),
+          "The car fits between the spokes and stops against the next spoke");
+    check(pass("dining-chair",0,small) && !pass("dining-chair",0,large) &&
+          close(scan("dining-chair",0,high),-2), "The larger chassis cannot fit a .314 U gap");
+    check(pass("three-leg-stool",-.055,small) && !pass("three-leg-stool",-.055,large),
+          "The stool has a narrow lane between its splayed legs");
+    check(pass("studio-bench",0,small) && !pass("studio-bench",0,large) &&
+          pass("studio-sofa",0,small) && !pass("studio-sofa",0,large) && !pass("studio-shelf",.3,small),
+          "Low shelves and upholstered bases have distinct underside heights");
+    check(close(scan("studio-bench",0,{0,.134}),-2) && close(scan("studio-bench",0,high),.2775) &&
+          close(scan("studio-sofa",0,high),.46), "Only positive vertical overlap stops the scan");
+    auto lamp = scan("studio-lamp",0,{.33,.48});
+    check(close(scan("studio-coffee",0,high),.3465) && close(scan("studio-coffee",0,{0,.37}),.428) &&
+          close(scan("studio-lamp",0,high),.261) && lamp > .19 && lamp < .212,
+          "Height slices follow the slope of tripod supports and the table underside");
+    check(close(scan("studio-plant",0,high),.1675) && close(scan("studio-ball",0,high),.0585) &&
+          close(scan("wood-post",0,high),.0675) && close(scan("studio-kilim",0,high),-2),
+          "Round bases stop rays while decorative rugs remain traversable");
+}
+
 static void check_world(const char* path, const char* directory) {
     auto assets = std::make_shared<const sim::AssetCatalog>(sim::load_asset_catalog(directory));
     check_slalom(std::filesystem::path(path).parent_path(),assets);
+    check_furniture(*assets);
     sim::World world(sim::read_json(path), assets);
     const auto before = world.native_state();
     Survey survey;
@@ -220,6 +291,16 @@ static void check_world(const char* path, const char* directory) {
     replay.observe(*world.configuration.map, world.pose);
     compare(survey, replay);
     check_grid(survey);
+
+    sim::VehiclePose wall{{0,-3.5},{0,-1}};
+    survey.observe(*world.configuration.map,wall);
+    check(survey.fan()[60].hit && close(survey.fan()[60].end.z,-3.91),
+          "A modeled boundary stops the scan at the inner wall face, before the map limit");
+    auto vehicle = world.configuration.vehicle;
+    vehicle.speed = 1;
+    auto stop = sim::step_vehicle_detailed(wall,{true,false,0,1},vehicle,*world.configuration.map);
+    check(stop.contact_limited && close(stop.pose.position.z,-3.91+.235*vehicle.radius/.26),
+          "Front bumper stops at the observed inner wall face");
 }
 
 int main(int argc, char** argv) {

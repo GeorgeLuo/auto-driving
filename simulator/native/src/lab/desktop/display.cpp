@@ -1,16 +1,23 @@
 #include "lab/desktop/application.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cctype>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 namespace sim::lab {
 namespace {
 using namespace palette;
-constexpr Rect video_box{16,16,1024,768}, trace_box{16,16,800,600};
-constexpr Rect home_box{16,64,896,672}, options_box{16,84,840,630};
+// A spectator view fills the window beneath the readouts. The front camera
+// is evidence, so its raster is framed whole and nothing persistent covers it.
+constexpr Rect window{0,0,Canvas::width,Canvas::height}, raster{16,16,1024,768};
+constexpr Rect home_box{0,0,920,800}, options_box{0,0,864,800}, options_raster{16,16,832,768};
+constexpr Rect column{1056,20,200,764}, map_box{column.x,584,column.w,200};
+constexpr Rect pen{1208,20,48,40}; // drawn by Feedback
 constexpr Rect tabs[] = {{880,90,188,48},{1068,90,188,48}};
 
 Rect menu_row(bool home, int i) {
@@ -22,11 +29,29 @@ Rect option_arrow(Rect row, int direction) {
 }
 
 std::string clock_text(double seconds) {
-    auto ticks = int64_t(std::round(std::max(0.,seconds)*100));
+    auto ticks = int64_t(std::floor(std::max(0.,seconds)*10+1e-6));
     std::ostringstream out;
-    out << std::setfill('0') << std::setw(2) << ticks/6000 << ':'
-        << std::setw(2) << ticks/100%60 << '.' << std::setw(2) << ticks%100;
+    out << ticks/600 << ':' << std::setfill('0') << std::setw(2) << ticks/10%60 << '.' << ticks%10;
     return out.str();
+}
+
+// Name the side instead of the sign, which differs between interfaces.
+std::string turned(double left, double unit, const char* suffix) {
+    const auto value = std::lround(left*unit);
+    return (value > 0 ? "L " : value < 0 ? "R " : "")+std::to_string(std::abs(value))+suffix;
+}
+
+// What one side of a comparison has that the other does not.
+std::string difference(const FidelitySettings& own, const FidelitySettings& other) {
+    std::string text;
+    auto add = [&](bool changed, const std::string& name) {
+        if (changed) text += (text.empty() ? "" : ", ")+name;
+    };
+    add(own.drive_model != other.drive_model,own.drive_model == "rc" ? "RC" : "Ideal");
+    add(own.startup_lag_ms != other.startup_lag_ms,decimal_text(own.startup_lag_ms,0)+" ms");
+    add(own.raised_floor != other.raised_floor,own.raised_floor ? "pad" : "no pad");
+    add(own.floor_texture != other.floor_texture,own.floor_texture);
+    return text;
 }
 
 // Camera IDs and option values in recordings and feedback retain their original spelling.
@@ -34,6 +59,10 @@ std::string label(std::string value) {
     for (size_t i=1;i<value.size();++i)
         value[i] = char(std::tolower(static_cast<unsigned char>(value[i])));
     return value;
+}
+
+std::string camera_label(View view) {
+    return view == View::preview ? "Preview" : label(angles[int(view)]);
 }
 
 std::string option(const Options& o, int row) {
@@ -55,9 +84,107 @@ void dot(Canvas& c, int x, int y, Color color, std::string_view text) {
     c.text(x+20,y,text,13,light);
 }
 
-void source(Canvas& c, int x, int y, View view, bool local = false) {
-    if (view == View::front) dot(c,x,y,mint,local ? "Local RGB" : "Camera RGB");
-    else dot(c,x,y,gold,"Ground truth");
+double body_scale(const World& w) { return w.configuration.vehicle.radius/body_radius; }
+
+std::string zoom_label(double magnification) {
+    return decimal_text(magnification,magnification < 1 ? 1 : 0)+"x";
+}
+
+// Every map layer, contact cue and clearance readout takes its shapes here.
+// The last argument tells whether the shape is at the height of the car.
+template<class Visit>
+void footprints(const World& w, Visit&& visit) {
+    const auto& map = *w.configuration.map;
+    const auto band = body_band(w.pose,w.configuration.vehicle,map);
+    for_each_solid(map,[&](const ObjectInstance&, const Solid& solid) {
+        // Furniture above the car matters to a driver. A ceiling does not.
+        if (solid.bottom < band.top+1) visit(solid.pose,solid.shape,intersects(solid,band));
+    });
+}
+
+// Closest points on an obstacle and on the car, forward and left of its center.
+struct Nearest {
+    double gap = std::numeric_limits<double>::infinity();
+    Vec at, from;
+};
+
+// True horizontal gap from the rounded chassis to a footprint or the room
+// edge. Two separated rectangles are always closest at a corner of one.
+Nearest nearest(const World& w) {
+    const double scale = body_scale(w), corner = body_corner*scale;
+    const Vec half{body_half_length*scale-corner,body_half_width*scale-corner};
+    const Vec p = w.pose.position, d = w.pose.direction;
+    std::array<Nearest,8> found;
+    int count = 0;
+    Nearest best;
+    auto body = [&](Vec q) {
+        const Vec r{q.x-p.x,q.z-p.z};
+        return Vec{r.x*d.x+r.z*d.z,r.x*d.z-r.z*d.x};
+    };
+    auto consider = [&](Vec at, double radius = 0) {
+        const Vec core{std::clamp(at.x,-half.x,half.x),std::clamp(at.z,-half.z,half.z)};
+        const double distance = std::hypot(at.x-core.x,at.z-core.z);
+        const Vec n = distance > 0 ? Vec{(at.x-core.x)/distance,(at.z-core.z)/distance} : Vec{};
+        found[count++] = {std::max(0.,distance-radius-corner),{at.x-radius*n.x,at.z-radius*n.z},
+                          {core.x+corner*n.x,core.z+corner*n.z}};
+    };
+    // A face meets two corners of the car almost at once. Report its middle.
+    auto finish = [&] {
+        const auto end = found.begin()+count;
+        const auto first = std::min_element(found.begin(),end,[](const auto& a, const auto& b) { return a.gap < b.gap; });
+        count = 0;
+        if (first == end || first->gap >= best.gap) return;
+        Nearest sum{first->gap,{},{}};
+        int near = 0;
+        for (auto i=found.begin();i!=end;++i) {
+            if (i->gap > sum.gap+.02*scale) continue;
+            sum.at = {sum.at.x+i->at.x,sum.at.z+i->at.z};
+            sum.from = {sum.from.x+i->from.x,sum.from.z+i->from.z};
+            ++near;
+        }
+        best = {sum.gap,{sum.at.x/near,sum.at.z/near},{sum.from.x/near,sum.from.z/near}};
+    };
+    const auto& map = *w.configuration.map;
+    std::array<Vec,4> corners;
+    for (int i=0;i<4;++i) {
+        const double f = i<2 ? half.x : -half.x, l = i%2 ? half.z : -half.z;
+        corners[i] = {p.x+f*d.x+l*d.z,p.z+f*d.z-l*d.x};
+    }
+    for (double edge : {-.5,.5}) {
+        for (auto q : corners) consider(body({edge*map.columns,q.z}));
+        finish();
+        for (auto q : corners) consider(body({q.x,edge*map.rows}));
+        finish();
+    }
+    footprints(w,[&](const Pose2& pose, const CollisionBox& shape, bool blocks) {
+        if (!blocks) return;
+        if (shape.circular) {
+            consider(body(pose.position),shape.width/2);
+            finish();
+            return;
+        }
+        const double c = std::cos(pose.rotation), s = std::sin(pose.rotation);
+        auto place = [&](double x, double z) {
+            const Vec q = rotate({x,z},c,s);
+            consider(body({pose.position.x+q.x,pose.position.z+q.z}));
+        };
+        const double x = shape.width/2, z = shape.depth/2;
+        for (int i=0;i<4;++i) {
+            place(i<2 ? x : -x,i%2 ? z : -z);
+            const Vec q = rotate({corners[i].x-pose.position.x,corners[i].z-pose.position.z},c,-s);
+            place(std::clamp(q.x,-x,x),std::clamp(q.z,-z,z));
+        }
+        finish();
+    });
+    return best;
+}
+
+const char* contact_side(Vec at, double scale) {
+    const bool left = at.z > .4*body_half_width*scale, right = at.z < -.4*body_half_width*scale;
+    if (std::abs(at.x) < (body_half_length-body_corner)*scale)
+        return at.z > 0 ? "Contact left side" : "Contact right side";
+    if (at.x > 0) return left ? "Contact front left" : right ? "Contact front right" : "Contact ahead";
+    return left ? "Contact rear left" : right ? "Contact rear right" : "Contact behind";
 }
 }
 
@@ -91,30 +218,36 @@ void Application::click(SDL_Point point, bool pressed) {
     }
 }
 
+// The only drawing of a rendered view. Fit a front camera image inside the
+// area. A spectator image fills it and can lose its outer edge.
 void Application::camera(Rect area) {
     if (visible_image()) {
-        const int height = area.w*requested_height_/requested_width_;
-        area.y += (area.h-height)/2;
-        area.h = height;
-        canvas_.image(image_.get(),area);
-    } else {
-        canvas_.fill(area,panel);
-        canvas_.center(area,"Rendering...",14,grey);
-    }
-    if (page_ == Page::run) {
-        controls_.bind(area,SDL_SCANCODE_C);
-        if (controls_.hovered(area) && !controls_.open) canvas_.outline(area,grey);
-    }
+        const auto [w,h] = frame_->size;
+        const double x = double(area.w)/w, y = double(area.h)/h;
+        const double scale = frame_->view == View::front ? std::min(x,y) : std::max(x,y);
+        const int width = int(std::lround(scale*w)), height = int(std::lround(scale*h));
+        canvas_.clip(&area);
+        canvas_.image(image_.get(),{area.x+(area.w-width)/2,area.y+(area.h-height)/2,width,height});
+        canvas_.clip(nullptr);
+    } else canvas_.fill(area,panel);
+    if (page_ == Page::run) controls_.bind(area,SDL_SCANCODE_C);
 }
 
 void Application::menu() {
     auto& c = canvas_;
+    if (switching()) dot(c,950,32,gold,"Previous view");
     if (page_ == Page::home) {
         camera(home_box);
-        source(c,home_box.x,32,angle());
-        c.text(944,169,option(options_,0),25,light);
-        c.text(944,222,"Seed "+option(options_,2)+"  /  "+(options_.motor ? "RC" : "Ideal"),14,grey);
-        if (options_.record) dot(c,1164,222,coral,"Rec on");
+        c.text(960,150,option(options_,0),22,light);
+        for (auto [x,mark,code] : {std::tuple{1176,"<",SDL_SCANCODE_LEFT},std::tuple{1216,">",SDL_SCANCODE_RIGHT}}) {
+            Rect arrow{x,142,40,40};
+            const bool hot = controls_.hovered(arrow);
+            if (hot) c.fill(arrow,raised);
+            c.center(arrow,mark,15,hot ? light : grey);
+            controls_.bind(arrow,code);
+        }
+        c.text(960,200,"Seed "+option(options_,2)+"  /  "+(options_.motor ? "RC" : "Ideal"),14,grey);
+        if (options_.record) dot(c,1172,200,coral,"Rec on");
         const char* labels[] = {"Free drive","Survey sprint","Options","Replay"};
         for (int i=0;i<home_count;++i) {
             auto row = menu_row(true,i);
@@ -128,22 +261,17 @@ void Application::menu() {
             if (i == 3 && last_) c.right(1210,row.y+23,"Last run",13,grey);
             c.right(1239,row.y+23,">",13,selected ? light : grey);
         }
-        if (selection_ == 1) {
-            c.text(960,603,"Map free floor.",14,grey);
-            c.text(960,632,"Lose 2 points per contact.",13,grey);
-        } else if (selection_ == 3 && !last_) {
-            c.text(960,603,"Drop a saved JSON run here.",13,grey);
-        }
+        if (selection_ == 3 && !last_) c.text(960,603,"Drop a saved JSON run here.",13,grey);
         return;
     }
 
-    camera(options_box);
-    source(c,options_box.x,32,angle());
-    if (equipment_) {
+    const bool sensor = shown_angle() == View::front;
+    camera(sensor ? options_raster : options_box);
+    if (sensor && !switching()) {
         const auto budget = options_.camera_budget();
-        c.right(856,32,decimal_text(budget.requested_hz/budget.slots,1)+" Hz   /   "+
-                (options_.device ? "Est. "+decimal_text(budget.latency_us()/1000.,1)+" ms" : "No device delay"),
-                13,grey);
+        c.text(16,740,std::to_string(budget.image.width)+" x "+std::to_string(budget.image.height)+"    "+
+               decimal_text(budget.requested_hz/budget.slots,1)+" Hz    "+
+               (options_.device ? "Est. "+decimal_text(budget.latency_us()/1000.,1)+" ms" : "No device delay"),13,grey);
     }
     for (int i=0;i<2;++i) {
         auto tab = tabs[i];
@@ -185,100 +313,151 @@ void Application::menu() {
 void Application::show_controls() {
     auto& c = canvas_;
     // The editor occupies this corner while the rest of the view is frozen.
-    if (!feedback_.active()) controls_.launcher(c);
+    if (feedback_.active()) return;
+    const bool drive = page_ == Page::run, watch = drive && drive_->mode() == Mode::watch;
+    // The pen's own caption opens over its neighbours.
+    if (!controls_.hovered(pen)) {
+        struct Tool { Canvas::Icon icon; const char* name; const char* key; SDL_Scancode action; };
+        std::vector<Tool> tools;
+        if (drive && !watch) {
+            using Icon = Canvas::Icon;
+            if (drive_->finished()) tools.push_back({Icon::restart,"Restart","R",SDL_SCANCODE_R});
+            else tools.push_back({drive_->paused() ? Icon::play : Icon::pause,
+                                  drive_->paused() ? "Resume" : "Pause","P",SDL_SCANCODE_P});
+        }
+        if (drive) tools.push_back({Canvas::Icon::camera,"Camera","C",SDL_SCANCODE_C});
+        tools.push_back({Canvas::Icon::menu,"Controls","F1",SDL_SCANCODE_F1});
+        int x = pen.x-51*int(tools.size())+1;
+        for (const auto& tool : tools) {
+            Rect box{x,pen.y,48,40};
+            controls_.button(c,box,tool.icon,tool.action,tool.action == SDL_SCANCODE_F1 && controls_.open);
+            if (controls_.hovered(box)) tip(box.y,tool.name,"",tool.key);
+            x += 51;
+        }
+    }
     if (!controls_.open) return;
     std::vector<Controls::Item> items;
-    if (!drive_) {
+    if (!drive) {
         bool home = page_ == Page::home;
         items.push_back({"Select","W / S or arrows"});
         items.push_back({home ? "Open selection" : "Apply selection","Enter",SDL_SCANCODE_RETURN});
-        if (home) items.push_back({"Replay a file","Drop JSON"});
-        else {
+        if (home) {
+            items.push_back({"Change course","A / D or arrows"});
+            items.push_back({"Replay a file","Drop JSON"});
+        } else {
             items.push_back({"Adjust","A / D or arrows"});
             items.push_back({"Switch panel","Tab",SDL_SCANCODE_TAB});
             if (!equipment_) items.push_back({"Enter seed","0 - 999"});
         }
         if (last_) items.push_back({"Save last run","K",SDL_SCANCODE_K});
+        items.push_back({"Feedback","F2",SDL_SCANCODE_F2});
         items.push_back({home ? "Quit" : "Done","Esc",SDL_SCANCODE_ESCAPE});
     } else {
-        bool watch = drive_->mode() == Mode::watch;
         bool replay = drive_->mode() == Mode::replay;
         if (!watch && !drive_->finished()) {
             if (!replay) {
                 items.push_back({"Drive","WASD or arrows"});
-                items.push_back({"Precision","Shift"});
+                items.push_back({"Slow","Shift"});
                 items.push_back({options_.motor ? "Coast" : "Stop","Space"});
             }
-            items.push_back({drive_->paused() ? "Resume" : "Pause","P",SDL_SCANCODE_P});
+            items.push_back({drive_->paused() ? "Resume" : "Pause",replay ? "P or Space" : "P",SDL_SCANCODE_P});
             if (drive_->paused()) items.push_back({"Step",".",SDL_SCANCODE_PERIOD});
         }
-        items.push_back({"Camera","C / Tab / 1-4",SDL_SCANCODE_C});
-        items.push_back({"Map layer","M",SDL_SCANCODE_M});
-        items.push_back({"Map zoom","Z",SDL_SCANCODE_Z});
-        if (watch) {
-            items.push_back({"Resolution","V",SDL_SCANCODE_V});
-            items.push_back({"Details","I",SDL_SCANCODE_I});
-        } else {
-            items.push_back({"Motion trace","T",SDL_SCANCODE_T});
+        items.push_back({"Camera","C or 1-4",SDL_SCANCODE_C,label(angles[int(view_)])});
+        items.push_back({"Map","M",SDL_SCANCODE_M,truth_ ? "Ground truth" : "Known floor"});
+        items.push_back({"Map zoom","Z",SDL_SCANCODE_Z,zoom_label(map_magnification())});
+        items.push_back({"Details","I",SDL_SCANCODE_I,details_ ? "On" : "Off"});
+        if (watch) items.push_back({"Camera size","V",SDL_SCANCODE_V,option(options_,10)});
+        else {
+            items.push_back({"Motion trace","T",SDL_SCANCODE_T,trace_ ? "On" : "Off"});
             if (replay) items.push_back({drive_->comparison() ? "Swap A / B" : "Compare","B",SDL_SCANCODE_B});
             if (recording_) items.push_back({"End recording","F",SDL_SCANCODE_F});
             items.push_back({replay ? "Save original" : "Save run","K",SDL_SCANCODE_K});
             items.push_back({"Replay","L",SDL_SCANCODE_L});
             items.push_back({"Restart","R",SDL_SCANCODE_R});
         }
-        items.push_back({watch ? "Close" : "Home","Esc",SDL_SCANCODE_ESCAPE});
+        items.push_back({"Feedback","F2",SDL_SCANCODE_F2});
+        items.push_back({watch ? "Close" : "Menu","Esc",SDL_SCANCODE_ESCAPE});
     }
-    items.push_back({"Feedback","F2",SDL_SCANCODE_F2});
-    controls_.menu(c,items,page_ == Page::home);
+    controls_.menu(c,items);
 }
 
-std::optional<double> Application::floor_plan(Rect box) {
-    std::optional<double> gap;
+// Explain an icon or readout beside the column when the pointer asks.
+void Application::tip(int y, std::string_view title, std::string_view detail, std::string_view key) {
+    if (controls_.open || feedback_.active()) return;
+    auto& c = canvas_;
+    const int cap = std::max(24,c.measure(key,12)+12);
+    const int w = std::max(c.measure(title,13),c.measure(detail,12))+cap+36, h = detail.empty() ? 40 : 56;
+    const Rect box{column.x-8-w,y,w,h};
+    c.fill(box,{ink.r,ink.g,ink.b,235});
+    c.text(box.x+12,y+13,title,13,light);
+    c.text(box.x+12,y+34,detail,12,grey);
+    c.keycap(box.x+w-12-cap,y+(h-24)/2,key,light);
+}
+
+// The close-up keeps the chassis a constant size across vehicle scales.
+// Keep the original zoom preset in feedback alongside the effective scale.
+double Application::map_magnification() const {
+    return zoom_ == 8 ? zoom_/body_scale(world()) : zoom_;
+}
+
+void Application::floor_plan(Rect box) {
     auto& c = canvas_;
     const auto& m = metrics();
     const auto& survey = m.survey;
     const auto& w = world();
-    int side = zoom_*box.w;
-    double pixels = side / (2*Survey::extent);
-    Vec focus = zoom_ > 1 ? w.pose.position : Vec{};
     const bool close = truth_ && zoom_ == 8;
-    auto point = [&](Vec p) {
-        return SDL_Point{box.x+box.w/2+int(std::round((p.x-focus.x)*pixels)),
-                         box.y+box.h/2+int(std::round((p.z-focus.z)*pixels))};
+    const double magnify = map_magnification();
+    const double pixels = magnify*box.w/(2*Survey::extent);
+    const Vec focus = zoom_ > 1 ? w.pose.position : Vec{};
+    auto place = [&](Vec p) {
+        return SDL_FPoint{float(box.x+box.w/2+(p.x-focus.x)*pixels),float(box.y+box.h/2+(p.z-focus.z)*pixels)};
     };
-    auto path = [&](Vec a, Vec b, Color color) {
-        auto p = point(a), q = point(b);
-        c.line(p.x,p.y,q.x,q.y,color);
+    auto point = [&](Vec p) {
+        auto q = place(p);
+        return SDL_Point{int(std::lround(q.x)),int(std::lround(q.y))};
     };
     c.clip(&box);
-    c.fill(box,panel);
+    c.fill(box,{ink.r,ink.g,ink.b,228});
     if (!truth_) {
         if (!grid_) {
             grid_ = c.texture(Survey::side,Survey::side);
             SDL_SetTextureScaleMode(grid_.get(),SDL_ScaleModeNearest);
+            SDL_SetTextureBlendMode(grid_.get(),SDL_BLENDMODE_BLEND);
         }
-        void* data;
-        int pitch;
-        if (SDL_LockTexture(grid_.get(),nullptr,&data,&pitch) < 0)
-            throw std::runtime_error(SDL_GetError());
-        for (int y=0;y<Survey::side;++y) {
-            auto row = reinterpret_cast<Color*>(static_cast<Uint8*>(data)+y*pitch);
-            for (int x=0;x<Survey::side;++x) {
-                auto sample = survey.cells()[y*Survey::side+x];
-                row[x] = sample == Survey::Cell::hit ? gold :
-                         sample == Survey::Cell::free ? Color{99,99,99,255} : panel;
+        // The display can run much faster than the survey. Avoid a synchronous
+        // texture lock until the observed cells (or their scale) change.
+        if (grid_epoch_ != w.epoch || grid_revision_ != survey.revision() || grid_zoom_ != zoom_) {
+            void* data;
+            int pitch;
+            if (SDL_LockTexture(grid_.get(),nullptr,&data,&pitch) < 0)
+                throw std::runtime_error(SDL_GetError());
+            // A cell is smaller than a pixel in the overview. Widen returns there
+            // so that a wall one cell thick survives the reduction.
+            const auto& cells = survey.cells();
+            const int spread = zoom_ == 1 ? 1 : 0;
+            for (int y=0;y<Survey::side;++y) {
+                auto row = reinterpret_cast<Color*>(static_cast<Uint8*>(data)+y*pitch);
+                for (int x=0;x<Survey::side;++x) {
+                    bool hit = false;
+                    for (int j=std::max(0,y-spread);j<=y;++j)
+                        for (int i=std::max(0,x-spread);i<=x;++i) hit |= cells[j*Survey::side+i] == Survey::Cell::hit;
+                    row[x] = hit ? light : cells[y*Survey::side+x] == Survey::Cell::free ? Color{98,98,98,255} : Color{};
+                }
             }
+            SDL_UnlockTexture(grid_.get());
+            grid_epoch_ = w.epoch;
+            grid_revision_ = survey.revision();
+            grid_zoom_ = zoom_;
         }
-        SDL_UnlockTexture(grid_.get());
         auto corner = point({-Survey::extent,-Survey::extent});
+        const int side = zoom_*box.w;
         c.image(grid_.get(),{corner.x,corner.y,side,side});
+        // The present scan, from the left limit through its returns.
         const auto& fan = survey.fan();
-        for (size_t i=0;i<fan.size();++i) {
-            if (i == 0 || i+1 == fan.size()) path(survey.origin(),fan[i].end,{237,237,237,150});
-            if (fan[i].hit) {
-                auto p = point(fan[i].end);
-                c.fill({p.x-1,p.y-1,3,3},gold);
-            }
+        if (!fan.empty()) {
+            const auto eye = place(survey.origin());
+            c.stroke({place(fan.front().end),eye,place(fan.back().end)},1,{light.r,light.g,light.b,110});
         }
     } else {
         // Only this explicit layer reads the true room extents or footprints.
@@ -294,86 +473,117 @@ std::optional<double> Application::floor_plan(Rect box) {
             c.triangle(corners[2],corners[3],corners[0],color);
         };
         footprint({},map.columns,map.rows,{60,60,60,255});
-        if (const auto& f = map.raised_floor) footprint(f->pose,2*f->half_extent,2*f->half_extent,{146,122,66,255});
-        for (const auto& object : map.objects) {
-            const auto& b = object.asset->collision;
-            if (!b) continue;
-            if (b->circular) {
-                auto p = point(object.pose.position);
-                int radius = int(std::round(b->width*pixels/2));
-                // At a corner the bounding box can enter the view before
-                // the post itself. Only measure a foot with visible pixels.
-                double dx = p.x-std::clamp(p.x,box.x,box.x+box.w-1);
-                double dy = p.y-std::clamp(p.y,box.y,box.y+box.h-1);
-                if (dx*dx+dy*dy > double(radius)*radius) continue;
-                c.circle(p.x,p.y,radius,grey);
-                if (close) {
-                    double d = circle_clearance(w.pose,w.configuration.vehicle.radius,object.pose.position,b->width);
-                    if (!gap || d < *gap) gap = std::max(0.,d);
-                }
-            } else footprint(object.pose,b->width,b->depth,grey);
+        if (const auto& f = map.raised_floor) footprint(f->pose,2*f->half_extent,2*f->half_extent,{88,82,66,255});
+        // Lay overhead shapes under the legs, posts and walls that block the car.
+        for (bool solid : {false,true}) {
+            footprints(w,[&](const Pose2& pose, const CollisionBox& shape, bool blocks) {
+                if (blocks != solid) return;
+                // At close zoom most of a furnished room is outside the map.
+                const double reach = (shape.width+shape.depth)/2+box.w/(2*pixels);
+                if (std::abs(pose.position.x-focus.x) > reach || std::abs(pose.position.z-focus.z) > reach) return;
+                const Color color = solid ? grey : Color{88,88,88,255};
+                if (shape.circular) {
+                    auto p = point(pose.position);
+                    c.circle(p.x,p.y,std::max(1,int(std::lround(shape.width*pixels/2))),color);
+                } else footprint(pose,shape.width,shape.depth,color);
+            });
         }
         if (close) {
-            // The same two straight edges and four rounded corners used in
-            // the post sweep. Leave box and perimeter margins out of this layer.
-            auto d = w.pose.direction;
-            Pose2 car{focus,-std::atan2(d.z,d.x)};
-            double scale = w.configuration.vehicle.radius/body_radius;
-            double length = body_half_length*scale, width = body_half_width*scale;
-            double r = body_corner*scale;
+            // The swept chassis, with two straight edges and rounded corners.
+            const auto d = w.pose.direction;
+            const Pose2 car{focus,-std::atan2(d.z,d.x)};
+            const double scale = body_scale(w), r = body_corner*scale;
+            const double length = body_half_length*scale, width = body_half_width*scale;
             footprint(car,2*length,2*(width-r),light);
             footprint(car,2*(length-r),2*width,light);
             for (double l : {r-length,length-r}) {
                 for (double a : {r-width,width-r}) {
                     auto corner = rotate({l,a},d.x,-d.z);
                     auto p = point({focus.x+corner.x,focus.z+corner.z});
-                    c.circle(p.x,p.y,int(std::round(r*pixels)),light);
+                    c.circle(p.x,p.y,int(std::lround(r*pixels)),light);
                 }
             }
         }
     }
-    for (int i=-6;i<=6;i+=2) {
-        double k = i;
-        Color line{255,255,255,22};
-        path({-6,k},{6,k},line);
-        path({k,-6},{k,6},line);
-    }
     auto trace = [&](const auto& trail, Color color) {
-        for (size_t i=1;i<trail.size();++i) path(trail[i-1],trail[i],color);
+        std::vector<SDL_FPoint> path;
+        for (auto p : trail) {
+            const auto next = place(p);
+            const bool step = path.size() < 2 || std::hypot(next.x-path.back().x,next.y-path.back().y) > 1.5f;
+            if (step) path.push_back(next);
+            else path.back() = next; // the end always reaches the car
+        }
+        c.stroke(path,1.5f,color);
     };
     if (truth_ && drive_->comparison()) {
         const auto& other = *drive_->comparison();
-        trace(alternate_ ? drive_->metrics().trail : other.metrics.trail,gold);
+        trace(alternate_ ? drive_->metrics().trail : other.metrics.trail,light);
         auto ghost = point(alternate_ ? drive_->world().pose.position : other.world.pose.position);
-        c.circle(ghost.x,ghost.y,5,gold);
+        c.circle(ghost.x,ghost.y,4,light);
     }
-    trace(m.trail,light);
-    auto pose = w.pose;
-    auto center = point(pose.position);
-    auto arrow = [&](int x, int y) {
-        Vec d = pose.direction;
-        return SDL_Point{center.x+int(std::round(x*d.x-y*d.z)),center.y+int(std::round(x*d.z+y*d.x))};
-    };
-    c.circle(center.x,center.y,8,ink);
-    c.triangle(arrow(10,0),arrow(-5,5),arrow(-5,-5),m.in_contact ? coral : mint);
+    trace(m.trail,{mint.r,mint.g,mint.b,190});
+    if (!close) {
+        const auto center = place(w.pose.position);
+        const Vec d = w.pose.direction;
+        auto turn = [&](double x, double y) {
+            return SDL_FPoint{center.x+float(x*d.x-y*d.z),center.y+float(x*d.z+y*d.x)};
+        };
+        const auto nose = turn(9,0), left = turn(-6,6), back = turn(-3,0), right = turn(-6,-6);
+        c.stroke({nose,left,back,right,nose},4,ink);
+        auto whole = [](SDL_FPoint p) { return SDL_Point{int(std::lround(p.x)),int(std::lround(p.y))}; };
+        const Color color = m.in_contact ? coral : mint;
+        c.triangle(whole(nose),whole(left),whole(back),color);
+        c.triangle(whole(nose),whole(back),whole(right),color);
+        c.stroke({nose,left,back,right,nose},1.2f,color);
+    }
+    const auto closest = close ? nearest(w) : Nearest{};
+    if (close) {
+        const Vec d = w.pose.direction;
+        auto world_point = [&](Vec b) { return place({focus.x+b.x*d.x+b.z*d.z,focus.z+b.x*d.z-b.z*d.x}); };
+        c.stroke({world_point(closest.from),world_point(closest.at)},2,m.in_contact ? coral : gold);
+    }
     c.clip(nullptr);
-    c.outline(box,controls_.hovered(box) ? grey : edge);
-    c.fill({box.x+4,box.y+4,20,20},{10,10,10,190});
-    c.text(box.x+9,box.y+8,"N",11,light);
-    const int bar = int(std::round(pixels*(close ? .25 : 1.)));
-    int x = box.x+box.w-10, y = box.y+box.h;
-    c.right(x,y-22,close ? "0.25 U" : "1 U",11,light);
-    c.fill({x-bar,y-28,bar,2},light);
+
+    // Truth is opt-in and says so for as long as it stays on.
+    c.outline(box,truth_ ? gold : controls_.hovered(box) ? grey : edge);
+    if (truth_) {
+        c.fill({box.x+1,box.y+1,c.measure("Truth",11)+13,21},ink);
+        c.text(box.x+8,box.y+6,"Truth",11,gold);
+    }
     controls_.bind(box,SDL_SCANCODE_M);
-    return gap;
+    const auto zoom = zoom_label(magnify);
+    const int span = std::max(36,c.measure(zoom,11)+14);
+    const Rect scale{box.x+box.w-span-1,box.y+1,span,24};
+    c.fill(scale,controls_.hovered(scale) ? raised : Color{ink.r,ink.g,ink.b,150});
+    c.right(scale.x+scale.w-7,scale.y+7,zoom,11,controls_.hovered(scale) ? light : grey);
+    controls_.bind(scale,SDL_SCANCODE_Z);
+    struct Ruler { double length; const char* label; };
+    Ruler ruler{1,"1 U"};
+    for (auto shorter : {Ruler{.25,"0.25 U"},Ruler{.05,"0.05 U"},Ruler{.01,"0.01 U"},Ruler{.001,"0.001 U"}})
+        if (ruler.length*pixels > 60) ruler = shorter;
+    const int bar = int(std::lround(ruler.length*pixels));
+    const int x = box.x+box.w-9, y = box.y+box.h, reach = std::max(bar,c.measure(ruler.label,11))+6;
+    c.fill({x-reach,y-31,reach+8,30},{ink.r,ink.g,ink.b,150});
+    c.fill({x-bar,y-9,bar,2},light);
+    c.right(x+2,y-26,ruler.label,11,light);
+    if (close) {
+        const auto gap = "Gap "+decimal_text(closest.gap,3);
+        c.fill({box.x+1,y-23,c.measure(gap,11)+12,22},ink);
+        c.text(box.x+8,y-17,gap,11,light);
+    }
+    if (controls_.hovered(scale)) tip(box.y,"Map zoom",truth_ && !close ? "Closest measures clearance" : "","Z");
+    else if (controls_.hovered(box))
+        tip(box.y,truth_ ? "Ground truth" : "Known floor",
+            truth_ ? "Solids. Dim ones pass overhead" : "Ideal scan from the true pose","M");
 }
 
 void Application::history() {
     auto& c = canvas_;
     const auto& m = metrics();
-    c.fill({16,632,1024,152},panel);
+    constexpr Rect box{16,632,1024,152};
+    c.fill(box,panel);
     c.text(32,649,"Last 4 s",14,light);
-    dot(c,32,685,gold,"Command");
+    dot(c,32,685,light,"Command");
     dot(c,32,714,mint,"Travel");
     dot(c,32,743,coral,"Contact");
     constexpr int left = 228, right = 1024, mid = 708, span = 51;
@@ -386,191 +596,408 @@ void Application::history() {
         int x = right-i*(right-left)/4;
         c.line(x,mid-span,x,mid+span,edge);
     }
-    auto point = [&](const TracePoint& p, double value) {
-        double age = world().simulation_time - p.seconds;
-        return SDL_Point{right-int(std::round((right-left)*age/Metrics::history_seconds)),
-                         mid-int(std::round(span*value))};
+    // Join equal samples. Ticks narrower than a pixel would break into stripes
+    // when the window scales the canvas down.
+    const double now = world().simulation_time;
+    auto at = [&](const TracePoint& p) {
+        return float(right-(right-left)*std::min(1.,(now-p.seconds)/Metrics::history_seconds));
     };
+    std::vector<SDL_FPoint> command, travel;
+    auto extend = [&](std::vector<SDL_FPoint>& path, float from, float to, double value) {
+        const float y = float(mid-span*value);
+        if (path.empty() || path.back().y != y) path.push_back({from,y});
+        else if (path.size() > 1 && path[path.size()-2].y == y) path.pop_back();
+        path.push_back({to,y});
+    };
+    float touched = -1;
     for (size_t i=1;i<m.history.size();++i) {
-        const auto& a = m.history[i-1];
-        const auto& b = m.history[i];
-        SDL_Point from = point(a,a.command), to = point(b,b.command);
-        if (b.contact) c.fill({from.x,mid-span,std::max(1,to.x-from.x),span*2+1},{239,107,107,75});
         // The command and travel recorded at step b describe (a,b].
-        // A wider command line leaves both colors visible at equal speed.
-        c.fill({from.x,to.y-1,std::max(1,to.x-from.x),3},gold);
-        c.line(from.x,from.y,from.x,to.y,gold);
-        from = point(a,a.speed);
-        to = point(b,b.speed);
-        c.line(from.x,to.y,to.x,to.y,mint);
-        c.line(from.x,from.y,from.x,to.y,mint);
+        const auto& b = m.history[i];
+        const float from = at(m.history[i-1]), to = at(b);
+        extend(command,from,to,b.command);
+        extend(travel,from,to,b.speed);
+        if (b.contact && touched < 0) touched = from;
+        if (touched >= 0 && (!b.contact || i+1 == m.history.size())) {
+            const int x = int(std::lround(touched)), end = int(std::lround(b.contact ? to : from));
+            c.fill({x,mid-span,std::max(2,end-x),span*2+1},{coral.r,coral.g,coral.b,75});
+            touched = -1;
+        }
     }
+    // A wider command line leaves both colors visible at equal speed.
+    c.stroke(command,5,{150,150,150,255});
+    c.stroke(travel,1.6f,mint);
 }
 
-void Application::telemetry() {
+// Rows are grouped by who could know them. Only the camera and the applied
+// input are available to a vehicle. Gold marks the evaluator's own evidence.
+void Application::telemetry(int bottom) {
     auto& c = canvas_;
     const auto& w = world();
     const auto& settings = w.configuration.fidelity;
     const auto& m = metrics();
-    auto f = w.fidelity_state();
-    int y = 28;
-    c.text(840,y,scenario(w),16,light);
-    y += 40;
-    auto row = [&](std::string_view name, const std::string& value) {
-        c.text(840,y,name,12,grey);
-        c.right(1032,y,value,12,light);
-        y += 32;
+    const auto f = w.fidelity_state();
+    const bool watch = drive_->mode() == Mode::watch, sensor = shown_angle() == View::front;
+    constexpr int left = column.x, right = column.x+column.w, middle = left+134;
+    int y = 72;
+    // Keep the pose and clearance visible alongside a sprint, comparison,
+    // recording, pad or device budget. Compress spacing before dropping rows.
+    const bool floor = settings.floor_texture != "map" || settings.raised_floor;
+    const bool delay = sensor && options_.device && !switching();
+    const int rows = 18+floor+(settings.startup_lag_ms > 0)+settings.raised_floor+delay+
+                     (watch && remote_rtt_us_);
+    const int stride = std::clamp((bottom-y-24)/rows,14,20);
+    auto row = [&](std::string_view name, const std::string& value, const std::string& asked = {}) {
+        if (y+stride > bottom) return;
+        c.text(left,y,name,12,grey);
+        c.right(middle,y,asked,12,light);
+        c.right(right,y,value,12,light);
+        y += stride;
     };
-    auto divider = [&] {
-        c.line(840,y+3,1032,y+3,edge);
-        y += 24;
+    auto group = [&](std::string_view name, std::string_view value, Color color, std::string_view asked = {}) {
+        y += 7;
+        if (y+2*stride > bottom) return;
+        c.fill({left,y-5,column.w,1},edge);
+        c.circle(left+4,y+7,3,color);
+        c.text(left+15,y,name,12,light);
+        c.right(middle,y+1,asked,11,grey);
+        c.right(right,y+1,value,11,grey);
+        y += stride;
     };
-    row("Seed",std::to_string(w.configuration.document.at("materials").at("seed").get<uint32_t>()));
-    row("Floor",settings.floor_texture+(settings.raised_floor ? " + pad" : ""));
-    row("Drive",settings.drive_model == "rc" ? "RC" : "Ideal");
-    row("Start lag",decimal_text(settings.startup_lag_ms,0)+" ms");
-    divider();
+    c.text(left,y,scenario(w),13,light);
+    c.right(right,y+1,"Seed "+std::to_string(w.configuration.document.at("materials").at("seed").get<uint32_t>()),12,grey);
+    y += stride+3;
+    row("Model",settings.drive_model == "rc" ? "RC" : "Ideal");
+    if (floor)
+        row("Floor",settings.floor_texture+(settings.raised_floor ? " + pad" : ""));
+    if (settings.startup_lag_ms > 0)
+        row(f.lag_remaining_ms > 0 ? "Engaging" : "Start lag",
+            decimal_text(f.lag_remaining_ms > 0 ? f.lag_remaining_ms : settings.startup_lag_ms,0)+" ms");
     row("Step",std::to_string(w.frame));
-    if (visible_image()) row(current_image() && frame_->step < w.frame ? "Held image" : "Image",
-                             std::to_string(frame_->step));
-    row("Clock",decimal_text(w.configuration.fps,0)+" Hz");
-    row("Pixels",std::to_string(requested_width_)+" x "+std::to_string(requested_height_));
-    if (view_ == View::front && options_.device) row("Device",option(options_,11)+" est.");
-    divider();
-    row("Lift",decimal_text(f.lift,3)+" U");
-    row("Pitch",decimal_text(f.pitch_up*180/pi,1)+" deg");
-    row("Free area",decimal_text(m.survey.free_area(),1)+" sq U");
-    if (drive_->mode() == Mode::watch) {
-        if (remote_rtt_us_) row("RTT",decimal_text(*remote_rtt_us_/1000.,1)+" ms");
-    } else {
-        if (drive_->mode() != Mode::drive) row("Travel",decimal_text(m.distance,1)+" U");
-        row("Contacts",std::to_string(m.contacts));
-        if (drive_->comparison()) {
-            row("Speed",decimal_text(f.applied_speed,2)+" U/s");
-            row("Steering",decimal_text(w.applied_input().steering*100,0)+"%");
+    if (watch) {
+        row("Command",std::to_string(w.applied_command_sequence));
+        if (remote_rtt_us_) row("Round trip",decimal_text(*remote_rtt_us_/1000.,1)+" ms");
+    }
+
+    auto source = sensor ? remote_rtt_us_ ? "Local RGB" : "Camera RGB" : "Truth";
+    group(camera_label(shown_angle()),switching() ? "Previous" : source,sensor && !switching() ? mint : gold);
+    if (frame_) {
+        const char* suffix = !current_image() ? " prior" : frame_->step < w.frame ? " held" : "";
+        row("Image",std::to_string(frame_->step)+suffix);
+        row("Pixels",std::to_string(frame_->size.width)+" x "+std::to_string(frame_->size.height));
+    }
+    if (delay) row("Est. delay",decimal_text(options_.camera_budget().latency_us()/1000.,1)+" ms");
+
+    // A remote host reports what it applied and not what was asked of it.
+    group("Input %","applied",light,remote_rtt_us_ ? "" : "asked");
+    const auto applied = w.applied_input();
+    auto duty = [](const Input& input) {
+        const auto value = std::lround(100*input.throttle*(int(input.forward)-int(input.reverse)));
+        return (value > 0 ? "+" : "")+std::to_string(value);
+    };
+    auto steer = [](const Input& input) { return turned(input.steering,100,""); };
+    row("Throttle",duty(applied),remote_rtt_us_ ? "" : duty(w.input));
+    row("Steering",steer(applied),remote_rtt_us_ ? "" : steer(w.input));
+
+    group("Ground truth","",gold);
+    row("Clearance",decimal_text(nearest(w).gap,3)+" U");
+    row("Contacts",std::to_string(m.contacts));
+    const auto p = w.pose.position, d = w.pose.direction;
+    row("X, Z",decimal_text(p.x,3)+", "+decimal_text(p.z,3));
+    row("Heading",decimal_text(std::atan2(d.z,d.x),3)+" rad");
+    const auto& spawn = w.configuration.document.at("spawn");
+    const double heading = spawn.at("headingRadians").get<double>(), u = std::cos(heading), v = std::sin(heading);
+    row("From start",decimal_text(std::hypot(p.x-spawn.at("x").get<double>(),p.z-spawn.at("z").get<double>()),2)+" U");
+    row("Turned",turned(std::atan2(d.x*v-d.z*u,d.x*u+d.z*v),180/pi," deg"));
+    if (settings.raised_floor)
+        row("Lift, pitch",decimal_text(f.lift,3)+", "+decimal_text(f.pitch_up*180/pi,1));
+    row("Floor seen",decimal_text(m.survey.free_area(),1)+" sq U");
+    if (!watch) row("Travel",decimal_text(m.distance,1)+" U");
+}
+
+// Keep a contact visible across short neutral taps at rest. Once the car
+// moves freely, even a fraction of a wheel width, the cue is obsolete.
+Application::Contact Application::contact() {
+    const auto& w = world();
+    const auto& rows = metrics().history;
+    Contact result;
+    for (auto row = rows.rbegin();row != rows.rend();++row) {
+        if (w.simulation_time-row->seconds > .5) break;
+        if (row->contact) {
+            const bool reverse = (row->speed != 0 ? row->speed : row->command) < 0;
+            if (!result.active) {
+                result = {true,reverse,false};
+                touch_ = nearest(w).at;
+            } else if (reverse != result.reverse) {
+                result.wedged = true;
+                break;
+            }
         }
+        if (row->speed != 0) break;
+    }
+    return result;
+}
+
+// Mark the touching side on the edge of the picture. The rear camera looks
+// back over the car and the overhead view keeps north at the top.
+void Application::contact_edge(Rect view) {
+    const auto& w = world();
+    const double scale = body_scale(w);
+    double x = -touch_.z/(body_half_width*scale), y = -touch_.x/(body_half_length*scale);
+    if (view_ == View::rear) { x = -x; y = -y; }
+    if (view_ == View::overhead) {
+        const auto d = w.pose.direction;
+        x = touch_.x*d.x+touch_.z*d.z;
+        y = touch_.x*d.z-touch_.z*d.x;
+    }
+    const double reach = std::max({std::abs(x),std::abs(y),1e-9});
+    x /= reach;
+    y /= reach;
+    const int out = view_ == View::front ? 11 : 0; // stay outside the camera raster
+    const bool level = std::abs(y) >= .95;
+    Rect bar = level ? Rect{view.x+view.w/2+int(.3*x*view.w)-130,y < 0 ? view.y-out : view.y+view.h-6+out,260,6}
+                     : Rect{x < 0 ? view.x-out : view.x+view.w-6+out,view.y+view.h/2+int(.3*y*view.h)-90,6,180};
+    canvas_.fill(bar,coral);
+}
+
+// The buggy from above. Its front wheels follow the applied steering, a
+// chevron shows requested drive and coral marks the side in contact.
+void Application::posture(int x, int y, const Contact& contact) {
+    auto& c = canvas_;
+    const auto& w = world();
+    const auto applied = w.applied_input();
+    const float cx = x+.5f, cy = y+.5f;
+    const Color rubber{214,214,214,255}, shell{128,128,128,255};
+    auto wheel = [&](float dx, float dy, float half, float width, double turn) {
+        const float u = half*float(std::sin(turn)), v = half*float(std::cos(turn));
+        c.stroke({{cx+dx-u,cy+dy+v},{cx+dx+u,cy+dy-v}},width,rubber);
+    };
+    const double turn = -applied.steering*w.configuration.vehicle.max_steering_angle;
+    c.stroke({{cx-9,cy-8},{cx+9,cy-8}},1.5f,shell);
+    c.stroke({{cx-10,cy+8},{cx+10,cy+8}},1.5f,shell);
+    c.stroke({{cx,cy-15},{cx,cy}},5,shell);
+    c.stroke({{cx,cy-1},{cx,cy+12}},10,shell);
+    c.stroke({{cx-9,cy+15},{cx+9,cy+15}},3,rubber);
+    for (float track : {-10.f,10.f}) {
+        wheel(track,-8,5,4,turn);
+        wheel(1.05f*track,8,5.5f,5,0);
+    }
+    if (!remote_rtt_us_ && w.input.throttle > 0 && w.input.forward != w.input.reverse) {
+        const float way = w.input.forward ? -1.f : 1.f, tip = cy+way*25;
+        const Color color{light.r,light.g,light.b,Uint8(120+135*w.input.throttle)};
+        c.stroke({{cx-7,tip-way*5},{cx,tip},{cx+7,tip-way*5}},2.4f,color);
+    }
+    if (contact.active) {
+        const double scale = body_scale(w);
+        const double l = std::clamp(-touch_.z/(body_half_width*scale),-1.,1.);
+        const double a = std::clamp(-touch_.x/(body_half_length*scale),-1.,1.);
+        c.circle(x+int(std::lround(12*l)),y+int(std::lround(16*a)),4,coral);
     }
 }
 
-void Application::comparison_bar() {
+// Build upward from the map. A plain drive needs one row. Modes that change
+// what the player can do or measure add their own above it.
+int Application::readouts(const Contact& contact) {
     auto& c = canvas_;
-    const auto& gap = drive_->comparison()->gap;
-    controls_.button(c,{1056,592,200,40},alternate_ ? "B    Options    >" : "A    Recorded    >",SDL_SCANCODE_B);
-    if (drive_->finished() && !drive_->verified()) return;
-    auto row = [&](int y, const char* name, double value) {
-        c.text(1056,y,name,13,grey);
-        c.right(1256,y,decimal_text(value,3)+" U",13,light);
+    const auto& drive = *drive_;
+    const auto& w = world();
+    int top = map_box.y;
+    auto block = [&](int h, SDL_Scancode action = SDL_SCANCODE_UNKNOWN) {
+        top -= h;
+        Rect box{column.x,top,column.w,h};
+        c.fill(box,veil);
+        if (action != SDL_SCANCODE_UNKNOWN && controls_.hovered(box)) c.fill(box,raised);
+        controls_.bind(box,action);
+        return box;
     };
-    row(648,"Gap",gap.current);
-    row(676,"Peak",gap.peak);
-    if (drive_->finished()) row(704,"RMS",gap.rms());
+    auto progress = [&](Rect box, double fraction) {
+        c.fill({box.x,box.y+box.h-3,box.w,3},edge);
+        c.fill({box.x,box.y+box.h-3,int(std::lround(box.w*std::clamp(fraction,0.,1.))),3},light);
+    };
+    floor_plan(map_box);
+
+    const bool watch = drive.mode() == Mode::watch, sprint = drive.mode() == Mode::sprint;
+    const auto motion = block(64,watch ? SDL_SCANCODE_I : SDL_SCANCODE_T);
+    if (controls_.hovered(motion))
+        tip(motion.y,watch ? "Details" : "Motion trace",watch ? "" : "Command and travel over 4 s",watch ? "I" : "T");
+    posture(motion.x+32,motion.y+32,contact);
+    // A sprint has its own clock.
+    const double travel = w.fidelity_state().applied_speed;
+    const auto speed = decimal_text(std::abs(travel) < .005 ? 0 : travel,2);
+    const int line = motion.y+(sprint ? 23 : 13);
+    c.text(motion.x+68,line,speed,17,light);
+    c.text(motion.x+74+c.measure(speed,17),line+5,"U/s",11,grey);
+    if (!sprint) c.text(motion.x+68,motion.y+40,clock_text(w.simulation_time),12,grey);
+
+    const double total = drive.mode() == Mode::replay ? drive.tape()->size()/w.configuration.fps : 0;
+    if (drive.comparison()) {
+        const auto& gap = drive.comparison()->gap;
+        const auto row = block(34);
+        if (!drive.finished() || drive.verified()) {
+            c.text(row.x+12,row.y+8,drive.finished() ? "RMS" : "Gap",12,grey);
+            c.right(row.x+92,row.y+8,decimal_text(drive.finished() ? gap.rms() : gap.current,2),12,light);
+            c.text(row.x+104,row.y+8,"Peak",12,grey);
+            c.right(row.x+190,row.y+8,decimal_text(gap.peak,2),12,light);
+        }
+        progress(row,total ? w.simulation_time/total : 1);
+    }
+    if (drive.comparison()) {
+        const auto row = block(36,SDL_SCANCODE_B);
+        for (int i=0;i<2;++i) {
+            const Rect cell{row.x+36*i,row.y,36,row.h};
+            const bool on = i == int(alternate_);
+            if (on) c.fill(cell,raised);
+            c.center(cell,i ? "B" : "A",14,on ? light : grey);
+            if (on) c.fill({cell.x,cell.y+33,cell.w,3},light);
+        }
+        const auto& a = drive.world().configuration.fidelity;
+        const auto& b = drive.comparison()->world.configuration.fidelity;
+        c.fit(row.x+84,row.y+11,108,alternate_ ? difference(b,a) : difference(a,b),12,light);
+        if (controls_.hovered(row)) tip(row.y,alternate_ ? "Back to the recording" : "Same inputs, new settings","","B");
+    }
+    if (recording_) {
+        const auto row = block(36,SDL_SCANCODE_F);
+        dot(c,row.x+8,row.y+10,coral,recording_->waiting() ? "Rec sync" : "Rec");
+        c.right(row.x+192,row.y+11,"End",12,controls_.hovered(row) ? light : grey);
+        if (controls_.hovered(row)) tip(row.y,"End recording","","F");
+    } else if (exporting_) {
+        const auto row = block(36);
+        c.text(row.x+12,row.y+11,"Exporting episode",12,grey);
+    }
+    if (sprint) {
+        const auto row = block(58);
+        const double left = std::max(0.,Drive::sprint_seconds-w.simulation_time);
+        c.text(row.x+12,row.y+9,"Time",11,grey);
+        c.text(row.x+12,row.y+27,decimal_text(left,1),17,left < 10 && !drive.finished() ? gold : light);
+        c.right(row.x+190,row.y+9,"Score",11,grey);
+        c.right(row.x+190,row.y+27,decimal_text(drive.score(),1),17,light);
+        progress(row,left/Drive::sprint_seconds);
+    } else if (drive.mode() == Mode::replay && !drive.comparison()) {
+        const auto row = block(38);
+        c.text(row.x+12,row.y+10,"Replay",12,light);
+        c.right(row.x+190,row.y+10,clock_text(total),12,grey);
+        progress(row,total ? w.simulation_time/total : 1);
+    } else if (watch) {
+        const auto row = block(34);
+        c.text(row.x+12,row.y+9,remote_rtt_us_ ? "Remote watch" : "Watching",12,light);
+        c.circle(row.x+184,row.y+17,4,w.playing ? mint : grey);
+    }
+    return top;
+}
+
+Application::Prompt Application::prompt(const Contact& contact) const {
+    const auto& drive = *drive_;
+    const auto& w = world();
+    const bool replay = drive.mode() == Mode::replay, watch = drive.mode() == Mode::watch;
+    const Hint again{"R",replay ? "Again" : "Retry",SDL_SCANCODE_R}, replays{"L","Replay",SDL_SCANCODE_L};
+    const Hint save{"K","Save",SDL_SCANCODE_K};
+    if (drive.finished()) {
+        if (replay) {
+            const bool same = drive.verified();
+            Prompt result{same ? drive.comparison() ? "A verified" : "Verified" : "Replay differs",{},same ? mint : coral,{again}};
+            if (drive.comparison()) result.hints.push_back({"B","Swap",SDL_SCANCODE_B});
+            return result;
+        }
+        const int hits = drive.metrics().contacts;
+        if (drive.mode() == Mode::sprint)
+            return {"Score "+decimal_text(drive.score(),1),std::to_string(hits)+(hits == 1 ? " contact" : " contacts"),light,
+                    {again,replays,save}};
+        return {"Tape full","",light,{save,replays,again}};
+    }
+    if (watch) {
+        if (!w.playing) return {"Host paused","",light,{}};
+        if (contact.active) return {contact_side(touch_,body_scale(w)),"",coral,{}};
+        return {};
+    }
+    if (sprint_ready()) return {"Map the floor","45 s  /  contact -2",light,{{"W","Start",SDL_SCANCODE_P}}};
+    if (drive.paused()) {
+        const auto detail = queued_.empty() ? "Step "+std::to_string(w.frame) : std::to_string(queued_.size())+" queued";
+        return {"Paused",detail,light,{{".","Next",SDL_SCANCODE_PERIOD},{"P","Resume",SDL_SCANCODE_P}}};
+    }
+    if (contact.active) {
+        if (contact.wedged && !replay)
+            return {"Blocked both ways","",coral,{{"A D","Steer"},{"R","Restart",SDL_SCANCODE_R}}};
+        Prompt result{contact_side(touch_,body_scale(w)),drive.mode() == Mode::sprint ? "-2" : "",coral,{}};
+        if (!replay) result.hints.push_back(contact.reverse ? Hint{"W","Pull forward"} : Hint{"S","Back out"});
+        return result;
+    }
+    if (!driven_ && !replay)
+        return {"","",light,{{"WASD","Drive"},{"C","Camera",SDL_SCANCODE_C},{"F1","Controls",SDL_SCANCODE_F1}}};
+    return {};
+}
+
+// Below the car in a spectator view. The front camera's raster includes the
+// floor ahead of its bumper, so use the free space beside or beneath it.
+void Application::show_prompt(const Prompt& p, Rect view, int bottom) {
+    if (p.title.empty() && p.hints.empty()) return;
+    auto& c = canvas_;
+    const bool sensor = shown_angle() == View::front;
+    auto cap = [&](const Hint& hint) { return std::max(24,c.measure(hint.key,12)+12); };
+    auto draw = [&](const Hint& hint, Rect box) {
+        const bool hot = hint.action != SDL_SCANCODE_UNKNOWN && controls_.hovered(box);
+        if (hot) c.fill(box,raised);
+        const int w = c.keycap(box.x+8,box.y+(box.h-24)/2,hint.key,light);
+        c.text(box.x+16+w,box.y+(box.h-15)/2,hint.label,13,hot || hint.action == SDL_SCANCODE_UNKNOWN ? light : grey);
+        if (hint.action != SDL_SCANCODE_UNKNOWN) controls_.bind(box,hint.action);
+    };
+    if (sensor && (trace_ || !details_)) {
+        const int h = 16+34*int(p.hints.size())+(p.title.empty() ? 0 : 24)+(p.detail.empty() ? 0 : 20);
+        const Rect box{trace_ ? view.x+view.w+16 : column.x,(trace_ ? view.y+view.h : bottom-8)-h,column.w,h};
+        c.fill(box,panel);
+        if (!p.title.empty()) c.fill({box.x,box.y,3,box.h},p.tone);
+        controls_.bind(box,SDL_SCANCODE_UNKNOWN);
+        int y = box.y+12;
+        if (!p.title.empty()) { c.text(box.x+14,y,p.title,13,light); y += 24; }
+        if (!p.detail.empty()) { c.text(box.x+14,y,p.detail,12,grey); y += 20; }
+        for (const auto& hint : p.hints) {
+            draw(hint,{box.x+6,y-4,box.w-12,34});
+            y += 34;
+        }
+        return;
+    }
+    constexpr int h = 44;
+    int w = 12;
+    if (!p.title.empty()) w += c.measure(p.title,14)+16;
+    if (!p.detail.empty()) w += c.measure(p.detail,12)+16;
+    for (const auto& hint : p.hints) w += cap(hint)+c.measure(hint.label,13)+28;
+    const Rect box{view.x+(view.w-w)/2,sensor ? raster.y+raster.h-h : view.y+view.h-(trace_ ? 6 : 16)-h,w,h};
+    c.fill(box,veil);
+    if (!p.title.empty()) c.fill({box.x,box.y,3,h},p.tone);
+    controls_.bind(box,SDL_SCANCODE_UNKNOWN);
+    int x = box.x+16;
+    if (!p.title.empty()) { c.text(x,box.y+14,p.title,14,light); x += c.measure(p.title,14)+16; }
+    if (!p.detail.empty()) { c.text(x,box.y+15,p.detail,12,grey); x += c.measure(p.detail,12)+16; }
+    if (p.title.empty()) x -= 8;
+    for (const auto& hint : p.hints) {
+        const int width = cap(hint)+c.measure(hint.label,13)+24;
+        draw(hint,{x-8,box.y+4,width,h-8});
+        x += width+4;
+    }
 }
 
 void Application::hud() {
     auto& c = canvas_;
-    const auto& drive = *drive_;
-    const auto& w = world();
-    const auto& m = metrics();
-    auto f = w.fidelity_state();
-    bool watch = drive.mode() == Mode::watch, replay = drive.mode() == Mode::replay;
-    bool sprint = drive.mode() == Mode::sprint;
-    bool paused = drive.paused(), finished = drive.finished();
+    const bool sensor = shown_angle() == View::front, rows = trace_ || details_;
+    // Open tools shrink the view. They never cover its subject.
+    Rect view = sensor ? raster : window;
+    if (trace_) view = sensor ? Rect{16,16,800,600} : Rect{0,0,1040,616};
+    else if (details_) view = sensor ? Rect{16,16,1024,712} : Rect{0,0,1040,800};
+    camera(view);
+    if (trace_) history();
 
-    if (trace_) {
-        camera(trace_box);
-        history();
-    } else if (watch_details_) {
-        camera({16,100,800,600});
-    } else camera(video_box);
-    if (trace_ || watch_details_) telemetry();
-
-    const char* modes[] = {"Free drive","Survey sprint","Replay","Watch"};
-    c.text(1056,84,remote_rtt_us_ ? "Remote watch" : modes[int(drive.mode())],16,light);
-    double time = sprint ? Drive::sprint_seconds - w.simulation_time : w.simulation_time;
-    c.text(1056,124,clock_text(time),17,sprint && time < 10 ? gold : light);
-    if (!watch) {
-        Rect play = finished ? Rect{1184,112,72,44} : Rect{1208,112,48,44};
-        controls_.button(c,play,finished ? "Retry" : "",finished ? SDL_SCANCODE_R : SDL_SCANCODE_P);
-        if (!finished) {
-            if (paused) c.triangle({1226,125},{1226,143},{1240,134},light);
-            else {
-                c.fill({1226,127,4,14},light);
-                c.fill({1234,127,4,14},light);
-            }
-        }
-    }
-    if (finished) {
-        if (replay) dot(c,1056,173,drive.verified() ? mint : coral,drive.verified() ?
-                        (drive.comparison() ? "A verified" : "Verified") : "Replay differs");
-        else dot(c,1056,173,gold,sprint ? "Finished" : "Tape full");
-    } else {
-        dot(c,1056,173,paused ? gold : mint,paused ? "Paused" : "Live");
-        if (watch) c.right(1256,173,"Read only",13,light);
-        else if (recording_) {
-            Rect rec{1144,161,112,40};
-            if (controls_.hovered(rec)) c.fill(rec,raised);
-            dot(c,1152,173,coral,controls_.hovered(rec) ? "End rec" : recording_->waiting() ? "Rec sync" : "Rec");
-            controls_.bind(rec,SDL_SCANCODE_F);
-        } else if (exporting_) c.right(1256,173,"Exporting",13,grey);
-    }
-
-    const Rect selector{1056,212,200,70};
-    controls_.button(c,selector,"",SDL_SCANCODE_C);
-    c.text(1068,224,label(angles[int(view_)]),14,light);
-    if (view_ == View::front) c.right(1228,226,option(options_,10),11,grey);
-    source(c,1068,252,view_,bool(remote_rtt_us_));
-    c.right(1243,239,">",13,grey);
-
-    auto gap = floor_plan({1056,298,200,200});
-    controls_.button(c,{1056,498,148,40},truth_ ? "Ground truth" : "Known floor",SDL_SCANCODE_M);
-    if (truth_) c.fill({1056,498,3,40},gold);
-    controls_.button(c,{1204,498,52,40},std::to_string(zoom_)+"x",SDL_SCANCODE_Z);
-
-    if (m.in_contact) dot(c,1056,558,coral,"Contact");
-    else if (f.lag_remaining_ms > 0)
-        dot(c,1056,558,gold,"Engaging "+decimal_text(f.lag_remaining_ms,0)+" ms");
-    else if (!queued_.empty())
-        dot(c,1056,558,gold,"Queued "+std::to_string(queued_.size()));
-    else if (gap) {
-        c.text(1056,558,"Circle gap",12,grey);
-        c.right(1256,558,decimal_text(*gap,3)+" U",12,light);
-    } else c.text(1056,558,truth_ ? "Collision shapes" : "Scan + true pose",12,grey);
-
-    if (drive.comparison()) comparison_bar();
-    else {
-        const auto speed = decimal_text(f.applied_speed,2);
-        int size = speed.size() <= 5 ? 19 : 13;
-        c.text(1056,616-size,speed,size,light);
-        c.text(1064+c.measure(speed,size),604,"U/s",12,grey);
-        c.right(1256,604,w.input.forward ? "Fwd" : w.input.reverse ? "Rev" : "Idle",12,light);
-        bool servo = w.configuration.fidelity.drive_model == "rc";
-        c.fill({1056,647,200,3},edge);
-        int steering = int(-98*w.applied_input().steering);
-        c.fill({1156+std::min(0,steering),647,std::abs(steering),3},grey);
-        c.fill({1155+steering,641,3,14},light);
-        if (servo && !remote_rtt_us_)
-            c.fill({1154-int(98*w.input.steering),636,5,3},gold);
-        c.text(1056,663,"L",11,grey);
-        c.center({1056,655,200,29},servo ? "RC servo" : "Steering",11,grey);
-        c.right(1256,663,"R",11,grey);
-        if (sprint) {
-            c.text(1056,705,"Score",14,grey);
-            c.right(1256,703,decimal_text(drive.score(),1),16,light);
-        } else if (watch) {
-            c.text(1056,705,"Command",13,grey);
-            c.right(1256,705,std::to_string(w.applied_command_sequence),13,light);
-        } else if (trace_) {
-            c.text(1056,705,replay ? "Total steps" : "Travel",13,grey);
-            c.right(1256,705,replay ? std::to_string(drive.tape()->size()) : decimal_text(m.distance,1)+" U",13,light);
-        } else {
-            c.text(1056,705,"Step",13,grey);
-            c.right(1256,705,std::to_string(w.frame),13,light);
-        }
-    }
-    if (watch) controls_.button(c,{1056,740,200,44},watch_details_ ? "Hide details" : "Details",SDL_SCANCODE_I,watch_details_);
-    else {
-        controls_.bind({1056,588,200,140},SDL_SCANCODE_T);
-        controls_.button(c,{1056,740,200,44},trace_ ? "Hide trace" : "Motion trace",SDL_SCANCODE_T,trace_);
+    const auto touching = contact();
+    if (touching.active && !drive_->finished() && !switching()) contact_edge(view);
+    const int top = readouts(touching);
+    show_prompt(prompt(touching),view,top);
+    if (rows) telemetry(top-8);
+    else if (switching() || sensor || view_ == View::rear) {
+        // Keep a prior view identifiable without painting over a front image.
+        const std::string source = switching() ? "Previous / "+camera_label(shown_angle()) :
+                                   sensor ? remote_rtt_us_ ? "Local RGB" : "Camera RGB" : "Rear view";
+        const int w = c.measure(source,13)+32;
+        if (!sensor) c.fill({column.x+column.w-w,68,w,30},veil);
+        c.circle(column.x+column.w-w+13,83,4,sensor && !switching() ? mint : gold);
+        c.right(column.x+column.w-6,75,source,13,light);
+        if (sensor && !switching()) c.right(column.x+column.w-6,99,option(options_,10),12,grey);
     }
 }
 
@@ -579,17 +1006,18 @@ void Application::draw() {
     auto& c = canvas_;
     c.clear(ink);
     if (remote_rtt_us_ && !drive_) {
-        c.center(video_box,"Connecting...",16,grey);
+        c.center(window,"Connecting",16,grey);
     } else {
         if (page_ == Page::run) hud();
         else menu();
         show_controls();
     }
-    if (notice_seconds_ > 0) {
-        const int width = c.measure(notice_,14)+40;
-        Rect box{464-width/2,40,width,52};
-        c.fill(box,panel);
-        c.outline(box,grey);
+    if (notice_seconds_ > 0 && !switching()) {
+        const int middle = page_ == Page::home ? home_box.w/2 : page_ == Page::options ? options_box.w/2 :
+                           view_ == View::front || trace_ || details_ ? raster.x+raster.w/2 : window.w/2;
+        const int width = c.measure(notice_,14)+32;
+        Rect box{middle-width/2,24,width,40};
+        c.fill(box,veil);
         c.center(box,notice_,14,light);
     }
     feedback_.button(c);

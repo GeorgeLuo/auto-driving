@@ -9,6 +9,7 @@ struct Input {
 
 struct VehicleSettings {
     double speed, wheelbase, radius, max_steering_angle;
+    double camera_height = 0;
 };
 
 // RC tuning uses map units, simulated seconds and normalized controls.
@@ -48,11 +49,14 @@ struct StepOutcome {
 StepOutcome step_rc(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map,
                     const RcSettings& settings, double startup_seconds, double dt, RcState& state, Input& applied);
 
-// Planar chassis envelope at the reference vehicle radius, scaled with the car.
-// Circular obstacles use this heading-aware body. Legacy boxes use the radius.
+// The chassis, shell and camera cap scale with the configured vehicle radius.
+// Camera height itself is an absolute height above the deck in map units.
 inline constexpr double body_radius = .26, body_half_width = .17, body_half_length = .235;
 // Full width to the rear tire edge (.145 + .056), then round to the bumpers.
-inline constexpr double body_corner = .034;
+inline constexpr double body_corner = .034, body_shell_height = .180, camera_cap = .012;
+
+VerticalBand body_band(VehiclePose pose, const VehicleSettings& vehicle, const Map& map);
+void validate_vehicle_pose(VehiclePose pose, const VehicleSettings& vehicle, const Map& map);
 
 // Horizontal gap in map units between a rounded chassis and a circular foot.
 // Valid poses have nonnegative clearance, up to numerical tolerance.

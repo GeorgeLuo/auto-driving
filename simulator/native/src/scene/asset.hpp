@@ -2,6 +2,7 @@
 #include "core/math.hpp"
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -59,9 +60,28 @@ struct CollisionBox {
     bool circular = false; // For a circle both extents equal the diameter.
 };
 
+struct VerticalBand {
+    double bottom, top;
+};
+
+struct Solid {
+    Pose2 pose;
+    CollisionBox shape;
+    double bottom, top;
+};
+
+// Tangency alone has no vertical overlap.
+inline bool intersects(const Solid& solid, VerticalBand band) {
+    return band.bottom < band.top && solid.bottom < solid.top &&
+           solid.bottom < band.top && band.bottom < solid.top;
+}
+
 struct Asset {
     std::vector<VisualPart> visuals;
+    // A legacy centered footprint or a collection of asset-local prisms.
     std::optional<CollisionBox> collision;
+    VerticalBand collision_band{0,std::numeric_limits<double>::infinity()};
+    std::vector<Solid> solids{};
 };
 
 using Materials = std::unordered_map<std::string,Material>;

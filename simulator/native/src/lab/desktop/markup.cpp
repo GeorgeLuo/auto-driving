@@ -13,7 +13,7 @@ constexpr Color colors[] = {coral, gold, mint, {117,184,255,255}, light};
 
 // All controls share the flyout's horizontal origin, including hit tests.
 constexpr int margin = 24;
-// Even expanded, the right flyout stays inside the driving sidebar.
+// The right flyout fits beside the front camera raster.
 constexpr Rect flyout{0,68,210,220}, swatches{5,118,200,40};
 constexpr int swatch_width = swatches.w/std::size(colors);
 enum Control { Pen, Label, Undo, Redo, Move, Hide, Close, Export, Swatch };

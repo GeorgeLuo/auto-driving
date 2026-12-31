@@ -27,5 +27,5 @@
     {"type":"box", "x":0.114, "y":0.179, "z":0.021, "width":0.03, "height":0.318, "depth":0.324, "rotationRadians":0, "material":"book-red", "rollRadians":-0.066},
     {"type":"box", "x":0.148, "y":0.179, "z":0.021, "width":0.03, "height":0.318, "depth":0.324, "rotationRadians":0, "material":"linen", "rollRadians":-0.066}
   ],
-  "collision": {"type":"box", "width":1.68, "depth":0.55}
+  "collision": {"type":"parts","indices":[0,1,2,3,4,5,6,7,8,9,10,11,13]}
 }

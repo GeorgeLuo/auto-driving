@@ -34,5 +34,5 @@
     {"type":"cylinder", "x":0.071963, "y":0.36, "z":-0.050648, "width":0.008, "height":0.31772, "depth":0.008, "rotationRadians":2.184073, "material":"leaf", "pitchRadians":0.583},
     {"type":"ellipsoid", "x":0.215003, "y":0.625237, "z":-0.151321, "width":0.14, "height":0.676, "depth":0.048, "rotationRadians":2.184073, "material":"leaf", "pitchRadians":1.06, "rollRadians":0.148591}
   ],
-  "collision": {"type":"box", "width":0.38, "depth":0.38}
+  "collision": {"type":"parts","indices":[0,1,2]}
 }

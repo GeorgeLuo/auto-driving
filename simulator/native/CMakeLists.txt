@@ -77,7 +77,8 @@ add_executable(native_sim_regression tests/regression.cpp)
 target_link_libraries(native_sim_regression PRIVATE sim_protocol)
 add_test(NAME native_sim_regression COMMAND native_sim_regression
   ${default_map} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native-baseline.json ${asset_directory})
-add_executable(native_sim_scene tests/scene.cpp)
+add_executable(native_sim_scene tests/scene.cpp tools/bench/stress.cpp)
+target_include_directories(native_sim_scene PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(native_sim_scene PRIVATE sim_protocol)
 add_test(NAME native_sim_scene COMMAND native_sim_scene ${default_map} ${asset_directory}
   ${CMAKE_CURRENT_SOURCE_DIR}/maps/showcase.json ${CMAKE_CURRENT_SOURCE_DIR}/maps/showcase-boxes.json

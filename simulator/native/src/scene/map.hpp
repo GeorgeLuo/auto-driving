@@ -1,5 +1,6 @@
 #pragma once
 #include "scene/asset.hpp"
+#include <cmath>
 
 namespace sim {
 struct ObjectInstance {
@@ -47,4 +48,25 @@ struct Map {
     Lighting light;
     std::optional<RaisedFloor> raised_floor{};
 };
+
+// World-space solids. The map perimeter is independent of modeled walls.
+// The callback borrows its solid for this invocation only.
+template<class Visit>
+void for_each_solid(const Map& map, Visit&& visit) {
+    for (const auto& object : map.objects) {
+        if (!object.asset) continue;
+        const auto& asset = *object.asset;
+        if (asset.collision) {
+            visit(object,Solid{object.pose,*asset.collision,asset.collision_band.bottom,asset.collision_band.top});
+        }
+        if (asset.solids.empty()) continue;
+        const auto& pose = object.pose;
+        const double c = std::cos(pose.rotation), s = std::sin(pose.rotation);
+        for (const auto& local : asset.solids) {
+            Vec offset = rotate(local.pose.position,c,s);
+            Pose2 world{{pose.position.x+offset.x,pose.position.z+offset.z},pose.rotation+local.pose.rotation};
+            visit(object,Solid{world,local.shape,local.bottom,local.top});
+        }
+    }
+}
 }

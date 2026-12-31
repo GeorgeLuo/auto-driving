@@ -15,5 +15,5 @@
     {"type":"box", "x":1.121, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"},
     {"type":"box", "x":1.139, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"}
   ],
-  "collision": null
+  "collision": {"type":"parts","indices":[0,1,2,3]}
 }

@@ -11,8 +11,11 @@ The optional raised floor fits the straight path from spawn.
 The studio is an original, synthetic layout. Dimensions, lens and lights
 are authored estimates. The RC camera, observer cameras and collision
 model use the same world axes. Thin decorations such as the rug are
-visual only, and the furniture uses fixed rectangular collision footprints.
-The balls and shoes are stationary. Rendering never changes vehicle motion.
+visual only. The desk, chairs and low furniture use
+[structural solids](rc.md#round-posts-and-clearance). The car can pass
+beneath the desk between its supports. The lower bench blocks the
+Studio camera rig. The ball and shoes are stationary. Rendering never
+changes vehicle motion.
 
 ## Reproduce a view
 

@@ -1,10 +1,13 @@
 """Register the key poses using labelled pixels and native command replay."""
 import json
 import subprocess
+from functools import cached_property
 
 import numpy as np
 
-from geometry import MAP, NATIVE, distort, document, rotate_xz
+from geometry import MAP, NATIVE, Clearance, distort, document, rotate_xz
+
+MOTION = NATIVE / 'build/native-fit-motion'
 
 
 def command_intervals(frames, ids, fps):
@@ -33,7 +36,7 @@ def replay(intervals, starts, gain):
     data = [dict(start=p.tolist(), commands=[dict(cmd, throttle=cmd['throttle'] * gain)
                                             for cmd in commands])
             for p, commands in zip(starts, intervals, strict=True)]
-    output = subprocess.check_output([NATIVE / 'build/native-fit-motion', MAP],
+    output = subprocess.check_output([MOTION, MAP],
                                      input=json.dumps(data), text=True)
     return np.array([json.loads(line) for line in output.splitlines()])
 
@@ -85,19 +88,17 @@ class Registration:
         self.points = scene.points(scene.placements)
         self.contacts = {i: (scene.names.index(face['object']), face['zFace'])
                          for i, face in obs.contacts}
-        bounds = scene.map['map']
-        self.limits = np.array([bounds['columns'], bounds['rows']])/2 - scene.map['vehicle']['radius']
+
+    @cached_property
+    def clearance(self):
+        geometry = subprocess.check_output([MOTION, MAP, '--geometry'])
+        return Clearance(self.scene, json.loads(geometry))
 
     def projection(self, poses):
         return self.obs.project(self.scene.map['camera'], poses, self.points)
 
     def contact_point(self, index, pose):
-        target, sign = self.contacts[index]
-        x, z, yaw = self.scene.placements[target]
-        local_x, _ = rotate_xz(pose[0] - x, pose[1] - z, -yaw)
-        half = self.scene.footprints[target]/2 + self.scene.map['vehicle']['radius']
-        along = np.clip(local_x, -half[0], half[0])
-        return np.array([x, z]) + rotate_xz(along, sign * half[1], yaw)
+        return self.clearance.contact_point(*self.contacts[index], pose)
 
     def outside_errors(self, poses):
         """Measure the distance to the first pixel beyond the distorted right edge."""
@@ -116,9 +117,7 @@ class Registration:
         return errors
 
     def constraints(self, poses):
-        clearance = self.scene.clearance(poses, self.scene.placements)
-        return np.concatenate([np.minimum(clearance, 0).ravel(),
-                               np.maximum(abs(poses[:, :2]) - self.limits, 0).ravel(),
+        return np.concatenate([self.clearance.penetrations(poses).ravel(),
                                np.array([poses[i, :2] - self.contact_point(i, poses[i])
                                          for i in self.contacts]).ravel()])
 
@@ -132,12 +131,11 @@ class Registration:
         return least_squares(residual, initial)
 
     def feasible(self, index, pose):
-        """Put a contact exactly on the swept-box face, including native padding."""
+        """Project a labelled contact onto its face and reject overlaps."""
         result = pose.copy()
         if index in self.contacts:
             result[:2] = self.contact_point(index, pose)
-        gap = self.scene.clearance(result[None], self.scene.placements)
-        if gap.min() < -1e-12 or (abs(result[:2]) > self.limits).any():
+        if self.clearance.penetrations(result[None]).max() > 1e-12:
             return None
         return result
 

@@ -235,8 +235,8 @@ EpisodeSpec load_episode_spec(const Json& spec, const std::filesystem::path& bas
     result.map_document = resolve_map_document(spec.at("map"), base_dir);
     if (!result.map_document.is_object())
         throw std::invalid_argument("Map document must be an object");
-    // Dataset episodes run from spawn + segments, not tour; drop unused tour so
-    // vehicle radius overrides only validate spawn clearance.
+    // Episodes follow segments from spawn. Drop the unused tour so its
+    // start pose cannot veto a change to the vehicle or camera height.
     result.map_document.erase("tour");
     if (spec.contains("overrides")) apply_overrides(result.map_document, spec.at("overrides"));
 

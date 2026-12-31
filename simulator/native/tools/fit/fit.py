@@ -46,7 +46,7 @@ def edge_errors(image, annotated, projected):
 
 def candidates(reg, index, pose):
     # Centimetre translations plus a small yaw bracket. Project contact poses
-    # back onto the padded face so a better photograph cannot override physics.
+    # onto the selected structural face so a better photograph cannot override physics.
     offsets = [[0, 0, 0]]
     for axis, sign in itertools.product(range(3), (-1, 1)):
         offset = np.zeros(3)
@@ -159,7 +159,7 @@ def summarize(reg, before, poses, gain, fields):
         f'{new_errors[paired].mean():.1f} px. Frames 27 and 33 supply settled contact observations.',
         layout_comparison(reg, before, poses, paired), '',
         fields, '',
-        f'One full forward native step at each padded face moved less than 1 nm ({check_contacts(reg, poses)}).',
+        f'One full forward native step at each contact face moved less than 1 nm ({check_contacts(reg, poses)}).',
         '', f'Native replay used {gain:g} × the configured speed during the camera intervals. '
         'Coordinates are metres and yaw is atan2(z, x) in radians.', '',
         'The fitted frame 0 spawn is', '',

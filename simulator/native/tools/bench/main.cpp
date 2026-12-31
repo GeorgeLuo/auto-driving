@@ -113,7 +113,7 @@ void run(std::string_view name, const std::filesystem::path& path, bool stress_s
     world.start_tour();
     if (stress_scene) {
         auto stress = std::make_shared<const sim::Map>(bench::stress_map(world));
-        sim::validate_vehicle_pose(world.pose.position,world.configuration.vehicle.radius,*stress);
+        sim::validate_vehicle_pose(world.pose,world.configuration.vehicle,*stress);
         auto original = world;
         world.configuration.map = stress;
         auto candidate = world;

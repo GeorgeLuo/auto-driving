@@ -19,10 +19,7 @@ static std::string base64(const std::vector<unsigned char>& bytes) {
 }
 std::vector<unsigned char> render_rgb(const Renderer& renderer, const std::shared_ptr<const Map>& scene,
                                       const CameraPose& camera, ImageSize size, const CameraSampler& sampler) {
-    auto linear = renderer.render(scene,camera,size);
-    if (linear.size.width != size.width || linear.size.height != size.height)
-        throw std::runtime_error("Renderer returned unexpected image dimensions");
-    return sampler.apply(linear);
+    return sampler.apply(renderer.render(scene,camera,size),size);
 }
 std::vector<unsigned char> render_rgb(const World& world, const Renderer& renderer, int width, int height) {
     if (width < 1 || height < 1 || width > ImageRequest::max_width || height > ImageRequest::max_height)

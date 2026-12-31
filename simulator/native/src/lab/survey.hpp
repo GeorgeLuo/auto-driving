@@ -5,6 +5,10 @@
 #include <vector>
 
 namespace sim::lab {
+// Distance along a unit ray, both vectors in the footprint's local frame.
+// The observer boom uses padding. A survey ray measures the surface itself.
+double ray_entry(Vec origin, Vec direction, const CollisionBox& shape, double pad = 0);
+
 // HUD-only planar observations. World +x is right and +z is down (north is -z).
 class Survey {
 public:
@@ -21,11 +25,14 @@ public:
     static constexpr double fov = pi / 2; // Radians.
     static constexpr double range = 3;
 
+    // The convenience overload uses a reference chassis on level ground.
     void observe(const Map& map, VehiclePose pose);
+    void observe(const Map& map, VehiclePose pose, VerticalBand band);
     void reset();
 
     // Row-major, index = row * side + column. Row zero is north.
     const auto& cells() const { return cells_; }
+    uint64_t revision() const { return revision_; }
     static Vec center(int column, int row);
     Cell cell(Vec position) const;
     double free_area() const { return free_count_ * resolution * resolution; }
@@ -40,6 +47,7 @@ private:
 
     std::array<Cell, side * side> cells_{};
     int free_count_ = 0;
+    uint64_t revision_ = 0;
     Vec origin_;
     std::vector<Ray> fan_;
 };

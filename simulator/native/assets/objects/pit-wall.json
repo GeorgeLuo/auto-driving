@@ -8,5 +8,5 @@
     {"type":"box", "x":0, "y":1, "z":0.07, "width":2.84, "height":1.12, "depth":0.04, "rotationRadians":0, "material":"window-light"},
     {"type":"box", "x":3, "y":1, "z":0.07, "width":2.84, "height":1.12, "depth":0.04, "rotationRadians":0, "material":"window-light"}
   ],
-  "collision": null
+  "collision": {"type":"parts","indices":[0,1,2,3]}
 }

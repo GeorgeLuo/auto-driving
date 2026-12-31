@@ -1,6 +1,7 @@
 #include "scene/asset_loader.hpp"
 #include "server/protocol.hpp"
 #include "server/renderers.hpp"
+#include "tools/bench/stress.hpp"
 #include <algorithm>
 #include <future>
 #include <cmath>
@@ -14,25 +15,26 @@ static void check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-static void check_invalid_gltf(const std::filesystem::path& source) {
-    const auto original = sim::read_json(source);
-    const auto fixture = std::filesystem::current_path()/
-        ("invalid-asset-"+std::to_string(sim::monotonic_us())+".gltf");
-    auto reject = [&](const Json& document, std::string_view expected) {
+static void check_invalid_assets(const std::filesystem::path& directory) {
+    const auto original = sim::read_json(directory/"tool-case.gltf");
+    auto reject = [&](const Json& document, std::string_view expected, const char* extension = ".gltf") {
+        const auto fixture = std::filesystem::current_path()/
+            ("invalid-asset-"+std::to_string(sim::monotonic_us())+extension);
         std::ofstream output(fixture);
         output << document;
         output.close();
-        check(bool(output),"Wrote the glTF test asset");
+        check(bool(output),"Wrote the test asset");
         try {
-            sim::GltfAssetLoader{}.load(fixture);
+            if (fixture.extension() == ".json") sim::JsonAssetLoader{}.load(fixture);
+            else sim::GltfAssetLoader{}.load(fixture);
         } catch (const std::invalid_argument& error) {
             std::filesystem::remove(fixture);
             check(std::string_view(error.what()).find(expected) != std::string_view::npos,
-                  "glTF was rejected for the expected reason");
+                  "Asset was rejected for the expected reason");
             return;
         }
         std::filesystem::remove(fixture);
-        throw std::runtime_error("Invalid glTF was accepted");
+        throw std::runtime_error("Invalid asset was accepted");
     };
     auto wrapped_view = original;
     wrapped_view["bufferViews"][2]["byteOffset"] = UINT64_MAX-7; // Adding the label's 12 bytes of indices would wrap.
@@ -50,6 +52,16 @@ static void check_invalid_gltf(const std::filesystem::path& source) {
     auto transparent = original;
     transparent["materials"][0]["alphaMode"] = "BLEND";
     reject(transparent,"opaque glTF material");
+
+    auto chair = sim::read_json(directory/"office-chair.json");
+    for (auto indices : {Json::array(),Json::array({-1}),Json::array({0,0}),Json::array({4,1}),
+                         Json::array({1.5}),Json::array({true}),Json::array({chair.at("visuals").size()})}) {
+        chair["collision"]["indices"] = indices;
+        reject(chair,"collision part indices",".json");
+    }
+    chair["collision"] = {{"type","parts"},{"indices",Json::array({0})}};
+    chair["visuals"][0]["pitchRadians"] = .2;
+    reject(chair,"upright box",".json");
 }
 
 static Json named_map(Json config) {
@@ -104,6 +116,27 @@ static void check_showcase(const char* extended, const char* original,
                            const std::shared_ptr<const sim::AssetCatalog>& catalog,
                            const sim::Renderer& renderer) {
     sim::World showcase(sim::read_json(extended),catalog), boxes(sim::read_json(original),catalog);
+    // Construct the benchmark's miniature copies without running a benchmark.
+    const auto scaled = bench::stress_map(showcase);
+    auto lookup = [&](const std::string& id) -> const sim::Asset& {
+        for (const auto& obj : scaled.objects)
+            if (obj.id == id) return *obj.asset;
+        throw std::runtime_error("Missing showcase object " + id);
+    };
+    const auto& full = lookup("stool");
+    const auto& mini = lookup("stool-stress-1");
+    const double scale = mini.visuals.front().width/full.visuals.front().width;
+    check(scale > 0 && scale < 1 && !full.solids.empty() && full.solids.size() == mini.solids.size(),
+          "The benchmark keeps each structural support");
+    auto matches = [scale](double a, double b) { return std::abs(a*scale-b) < 1e-12; };
+    for (size_t i=0;i<full.solids.size();++i) {
+        const auto& a = full.solids[i];
+        const auto& b = mini.solids[i];
+        check(matches(a.pose.position.x,b.pose.position.x) && matches(a.pose.position.z,b.pose.position.z) &&
+              matches(a.shape.width,b.shape.width) && matches(a.shape.depth,b.shape.depth) &&
+              matches(a.bottom,b.bottom) && matches(a.top,b.top) && a.pose.rotation == b.pose.rotation &&
+              a.shape.circular == b.shape.circular,"Scaled supports follow the visible geometry");
+    }
     showcase.input = boxes.input = {true,false,.57,1};
     check(sim::render_jpeg(showcase,renderer,{160,120,.8}) != sim::render_jpeg(boxes,renderer,{160,120,.8}),
           "Showcase changes the camera image");
@@ -330,7 +363,7 @@ int main(int argc, char** argv) {
     try {
         check(argc==6,"Expected map, asset, showcase, and room paths");
         auto config = sim::read_json(argv[1]);
-        check_invalid_gltf(std::filesystem::path(argv[2])/"objects/tool-case.gltf");
+        check_invalid_assets(std::filesystem::path(argv[2])/"objects");
         auto assets = std::make_shared<const sim::AssetCatalog>(
             sim::load_asset_catalog(argv[2]));
         auto software = sim::make_renderer("software");

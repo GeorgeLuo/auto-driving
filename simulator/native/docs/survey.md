@@ -18,10 +18,16 @@ The scan measures unexpanded footprints. A box uses its width and depth.
 A [Switchyard post](../assets/objects/slalom.json) returns the first
 intersection with its 0.19 U radius foot. The separate
 [vehicle clearance](rc.md#round-posts-and-clearance) never inflates the scan.
-Objects without a collision footprint have no effect. The perimeter
-lies at half the map's columns and rows on either side of the origin.
-Visible wall thickness, surface textures, height, floor relief and camera
-settings play no role. A miss ends at maximum range without a hit.
+The scan includes only structural parts that overlap the car's vertical
+range at the sample pose. Thus a beam can pass below a desk and still
+hit its far leg. Raising the camera or pitching on a ramp can change that
+range. A wall returns at its near face, including walls marked `boundary`.
+The map limit lies at half the columns and rows on either side of the
+origin. A miss ends at maximum range. Texture and lighting have no effect.
+
+This is a horizontal projection of selected solids at the **current**
+height. It does not predict a later height change, test a full chassis
+sweep or reconstruct a map from camera images.
 
 ## Reading the grid
 
@@ -47,7 +53,14 @@ geometry, noiseless ranges and exact registration at each sample.
 ## Using and checking the survey
 
 Keep one [`sim::lab::Survey`](../src/lab/survey.hpp) per run and call
-`survey.observe(*world.configuration.map, world.pose)` at each sample.
+the height-aware overload at each sample.
+
+```cpp
+const auto& map = *world.configuration.map;
+survey.observe(map, world.pose, sim::body_band(world.pose, world.configuration.vehicle, map));
+```
+
+The two-argument overload uses a fixed 0 to 0.18 U reference band.
 Use `origin()` with the latest `fan()` endpoints so the rays stay
 anchored to their measurement pose between scans. Read
 `cells()[row * Survey::side + column]` in north-to-south order, use

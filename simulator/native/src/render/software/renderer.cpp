@@ -5,6 +5,7 @@
 #include "render/software/ray_grid.hpp"
 #include "render/software/textures.hpp"
 #include <stdexcept>
+#include <utility>
 
 namespace sim {
 using namespace software;
@@ -218,9 +219,17 @@ SoftwareRenderer::~SoftwareRenderer() = default;
 
 LinearRgbImage SoftwareRenderer::render(const std::shared_ptr<const Map>& map, const CameraPose& camera,
                                         ImageSize size) const {
+    static const std::atomic_bool keep{false};
+    auto image = render_preview(map,camera,size,keep);
+    return std::move(*image);
+}
+
+std::optional<LinearRgbImage> SoftwareRenderer::render_preview(const std::shared_ptr<const Map>& map,
+    const CameraPose& camera, ImageSize size, const std::atomic_bool& obsolete) const {
     const int width = size.width, height = size.height;
     if (width < 1 || height < 1) throw std::invalid_argument("Invalid render dimensions");
     const std::lock_guard<std::mutex> guard(render_mutex_);
+    if (obsolete.load(std::memory_order_relaxed)) return std::nullopt;
     const auto& scene = *map;
     const auto& projection = camera.projection;
     double pitch = projection.pitch_down, cp = std::cos(pitch), sp = std::sin(pitch);
@@ -271,6 +280,7 @@ LinearRgbImage SoftwareRenderer::render(const std::shared_ptr<const Map>& map, c
     // as do callers without a usable heading for angular projection.
     if (parts.size() >= 64 && (d.x != 0 || d.z != 0)) eye.emplace(bounds,origin);
 
+    if (obsolete.load(std::memory_order_relaxed)) return std::nullopt;
     const OverscanAxis horizontal(width,height,projection.barrel_distortion);
     const OverscanAxis vertical(height,width,projection.barrel_distortion);
     std::vector<double> column_x(width), row_y(height);
@@ -347,9 +357,11 @@ LinearRgbImage SoftwareRenderer::render(const std::shared_ptr<const Map>& map, c
     constexpr int tile_width = 64, tile_height = 16;
     const int columns = (width-1)/tile_width+1, rows = (height-1)/tile_height+1;
     tiles_.run(size_t(columns)*rows,[&](size_t index) {
+        if (obsolete.load(std::memory_order_relaxed)) return;
         const int x = int(index%columns)*tile_width, y = int(index/columns)*tile_height;
         tile(x,y,x+std::min(tile_width,width-x),y+std::min(tile_height,height-y));
     });
+    if (obsolete.load(std::memory_order_relaxed)) return std::nullopt;
     return image;
 }
 }

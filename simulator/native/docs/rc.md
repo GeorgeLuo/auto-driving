@@ -148,37 +148,72 @@ are non-sensor diagnostics. The camera payload remains image-only.
 
 ## Round posts and clearance
 
-Both drive models check the whole motion against a circular asset’s
-ground footprint. For example, the black foot of a Switchyard slalom
-post has a diameter of 0.38 U. Use the foot when judging clearance.
-The striped shaft above it is narrower.
+### How the car fits
 
-At a vehicle radius of 0.26 U the car uses a 0.34 × 0.47 U rounded
-rectangle with 0.034 U corner radii. These dimensions scale with the
-configured radius. This is a fixed planar envelope of the car and wheels.
-It rotates with the car. Steering, pitch and lifted wheels do not reshape
-the envelope. Boxes and the perimeter retain the existing radius margins.
+Both models sweep a rounded rectangle against boxes, round supports and
+the map perimeter. Set `s = vehicle.radius / 0.26`. The body measures
+`0.34s` across the wheels and `0.47s` between bumpers with `0.034s` corner
+radii, all in Chase units (U). It turns with the car. A change in steering
+alone does not reshape the envelope.
 
-Along a straight pass the minimum center offset is the foot radius plus
-half the car width. Head-on, substitute half the length. At the shipped
-Switchyard scale these limits are 0.359622 U and 0.424478 U. Tangent travel
-is allowed. An offset of 0.40 U gives 0.040378 U of side clearance. A
-0.34 U offset clips a front corner at a longitudinal separation of
-0.292220 U. A sustained push into the foot counts as one contact.
-The [clearance tests](../tests/rc.cpp) cover these cases, turns that
-hit between clear endpoints, reverse motion and stopping at speed.
+On level ground the top of the rigid envelope is the larger of `0.180s`
+and `camera.height + 0.012s` U. Camera height is absolute. The cap above
+the lens scales with the car. On the [raised floor](fidelity.md) the
+envelope moves with the deck and allows additional space at either end
+for pitch. This conservatively applies the full height across the body.
+Horizontal and vertical tangency are allowed.
 
-The sweep tests the post center against the chassis core expanded by the
-combined foot and corner radii. On a turn, each motion segment uses a
-straight chord with interpolated heading. Subdivision bounds the post's
-motion relative to the turning chassis. The lab's 8× ground truth view
-reports the **current** gap in U to the nearest visible circular footprint.
-This display uses the same geometry as pose validation. It never changes
-camera observations or vehicle control.
+| Opening | Example | Result |
+| --- | --- | --- |
+| 0.314 U between chair legs | Room 06 scale, radius 0.046 U | About 0.127 U free per side when centered |
+| Same legs | Radius 0.26 U | The body is 0.026 U too wide |
+| 0.134 U below the bench | Room 06 camera at 0.09 U | About 0.042 U above the cap |
+| Same bench | Studio camera at 0.206 U | The camera rig cannot pass |
 
-Earlier Switchyard recordings may replay differently if they reached
-the former square margins. Keep the original executable and assets for
-comparisons with earlier physics or camera images.
+On Switchyard measure to the **foot** of the post, diameter 0.38 U.
+The striped shaft is narrower. At the shipped scale the minimum straight
+side offset is 0.359622 U. Head-on it is 0.424478 U. Passing at 0.40 U
+leaves 0.040378 U. At 0.34 U a front corner clips the foot at 0.292220 U
+longitudinal separation.
+
+### Contacts and recovery
+
+Within an Ideal step or an RC substep the center follows a straight chord
+and heading changes proportionally. The sweep bounds the paths of the
+rotating vertices. It subdivides intervals that may contain a contact,
+earliest first, even when both endpoints are clear. A collision ends travel
+at the first obstruction. The next step may separate or follow a tangent.
+There is no automatic slide or repositioning. Repeated pressure alone
+cannot push the car through a corner.
+
+Release the blocked direction and try the opposite direction, initially
+with the steering used on approach. In RC allow time for braking, the
+reverse interlock, any launch delay and the servo. If the other end would
+swing into a second object, change the steering and try short alternating
+movements. The HUD suggests a direction based on recent contact. A genuine
+enclosure can leave no valid movement. Use **R** to restart from spawn.
+The [RC tests](../tests/rc.cpp) cover transient strikes, small taps,
+steering, retreat and enclosures. The [survey tests](../tests/survey.cpp)
+compare passable gaps, blocked supports and scan endpoints.
+
+### Scene approximations
+
+Structural parts use the same transforms as the visible asset. Upright
+boxes and strips become prisms. Round vertical cylinders and spheres use
+their circular footprint over their height. Elliptical feet use two
+covering circles. A near-vertical round support uses short overlapping
+cylinders, with at most 0.005 U of sideways travel per segment. A
+horizontally mounted cylindrical speaker uses a bounding box. Unsupported
+rotations or shapes in the structural list are rejected. Soft bags and
+the rigid glTF case retain authored box proxies. Fine trim, textiles and
+shading detail need not block a wheel.
+
+Spawn, tour starts, configuration changes and movement use the same
+geometry. Earlier tapes that touched a post, a box corner, a wall or
+furniture can diverge. Keep the original executable and assets for
+historical comparisons. The [truth map close-up](lab.md#reading-the-drive)
+measures horizontal clearance to solids in the car's current height
+range. It has no role in the agent camera or actuation.
 
 ## Reproduce the checks
 

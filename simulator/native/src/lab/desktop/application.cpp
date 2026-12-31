@@ -18,6 +18,10 @@ Json controls(Keys keys) {
             {"neutral",keys.brake},{"precision",keys.precision}};
 }
 
+const char* camera_name(View view) {
+    return view == View::preview ? "PREVIEW" : angles[int(view)];
+}
+
 bool driving_key(SDL_Scancode code) {
     switch (code) {
     case SDL_SCANCODE_W: case SDL_SCANCODE_UP:
@@ -173,11 +177,13 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
     view_ = static_cast<View>(options_.angle);
     truth_ = false;
     zoom_ = std::min(zoom_,2);
-    trace_ = false;
+    trace_ = details_ = false;
+    touch_ = {};
     page_ = Page::run;
-    controls_.open = watch_details_ = false;
+    controls_.open = false;
     controls_.clear();
     notice_seconds_ = 0;
+    if (mode == Mode::sprint) drive_->pause(true);
     if (options_.record && mode != Mode::replay) begin_recording();
     feedback_.event(0,"start",navigation());
 }
@@ -215,9 +221,14 @@ void Application::activate(int delta) {
     }
 }
 
-void Application::notify(std::string message) {
+void Application::notify(std::string message, double seconds) {
     notice_ = std::move(message);
-    notice_seconds_ = 3.5;
+    notice_seconds_ = seconds;
+}
+
+// The countdown starts with the first driving input.
+bool Application::sprint_ready() const {
+    return drive_ && drive_->mode() == Mode::sprint && drive_->paused() && !drive_->world().frame;
 }
 
 Application::~Application() {
@@ -324,10 +335,11 @@ Json Application::navigation() const {
     }
     static constexpr const char* modes[] = {"drive","sprint","replay","watch"};
     return {{"page","run"},{"mode",modes[int(drive_->mode())]},{"camera",angles[int(view_)]},
-            {"floor",truth_ ? "ground-truth" : "known"},{"zoom",zoom_},{"trace",trace_},
+            {"floor",truth_ ? "ground-truth" : "known"},{"zoom",zoom_},
+            {"mapMagnification",map_magnification()},{"trace",trace_},
             {"comparison",bool(drive_->comparison())},{"alternate",alternate_},{"paused",drive_->paused()},
             {"finished",drive_->finished()},{"resolution",camera_modes[options_.mode].name},
-            {"details",trace_ || watch_details_}};
+            {"details",trace_ || details_}};
 }
 
 Json Application::feedback_context(const fs::path& dir) const {
@@ -352,11 +364,24 @@ Json Application::feedback_context(const fs::path& dir) const {
                      {"camera",options_.camera_budget().report()},{"record",bool(options_.record)}});
     view.update({{"options",std::move(settings)},{"recording",bool(recording_)},{"exporting",bool(exporting_)},
                  {"pendingSteps",std::move(pending)},{"resumeAfterSteps",resume_after_steps_},
-                 {"camera",angle() == View::preview ? "PREVIEW" : angles[int(angle())]},
+                 {"camera",camera_name(angle())},{"epoch",world().epoch},{"revision",world().revision},
                  {"image",nullptr},{"remoteRoundTripUs",remote_rtt_us_ ? Json(*remote_rtt_us_) : Json(nullptr)}});
-    if (visible_image())
-        view["image"] = {{"frame",frame_->step},{"width",frame_->size.width},{"height",frame_->size.height},
-                         {"current",current_image()},{"held",current_image() && frame_->step < world().frame}};
+    if (frame_) {
+        // This describes the actual texture, even on a view switch, restart
+        // or A/B swap before the first frame of the new source is ready.
+        const auto& f = *frame_;
+        const auto& camera = f.camera;
+        view["image"] = {{"frame",f.step},{"width",f.size.width},{"height",f.size.height},
+            {"current",current_image()},{"held",current_image() && f.step < world().frame},
+            {"transition",switching()},{"camera",camera_name(f.view)},{"epoch",f.epoch},
+            {"scenarioId",f.scenario},{"revision",f.revision},{"simulationTimeSeconds",f.seconds},
+            {"source",f.view != View::front ? "ground-truth" : remote_rtt_us_ ? "local-rgb" : "camera-rgb"},
+            {"pose",vehicle_pose_json(f.pose)},
+            {"optics",{{"x",camera.position.x},{"y",camera.position.y},{"z",camera.position.z},
+                       {"directionX",camera.direction.x},{"directionZ",camera.direction.z},
+                       {"pitchDownRadians",camera.projection.pitch_down},
+                       {"verticalFovDegrees",camera.projection.vertical_fov_degrees}}}};
+    }
     return {{"view",std::move(view)},{"state",save_feedback_state(dir,world(),drive(),alternate_,bool(remote_rtt_us_))}};
 }
 
@@ -389,27 +414,35 @@ void Application::key(SDL_Scancode code) {
         else if (page_ == Page::options) {
             if (code == SDL_SCANCODE_LEFT || code == SDL_SCANCODE_A) activate(-1);
             if (code == SDL_SCANCODE_RIGHT || code == SDL_SCANCODE_D) activate();
+        } else {
+            const bool next = code == SDL_SCANCODE_RIGHT || code == SDL_SCANCODE_D;
+            if (next || code == SDL_SCANCODE_LEFT || code == SDL_SCANCODE_A) {
+                options_.adjust(0,next ? 1 : -1);
+                preview_ = spawn();
+            }
         }
         return;
     }
+    const auto previous = view_;
     if (code == SDL_SCANCODE_C || code == SDL_SCANCODE_TAB)
         view_ = static_cast<View>(cycle(int(view_),1,std::size(angles)));
     if (code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_4)
         view_ = static_cast<View>(code - SDL_SCANCODE_1);
+    if (view_ != previous) {
+        // The front camera has a permanent source label and no caption over it.
+        static constexpr const char* names[] = {"","Follow","Overhead, north up","Rear"};
+        notify(names[int(view_)],view_ == View::front ? 0 : 1.2);
+    }
     if (code == SDL_SCANCODE_M) {
         truth_ = !truth_;
         if (!truth_) zoom_ = std::min(zoom_,2);
     }
-    if (code == SDL_SCANCODE_Z) {
-        const auto& objects = world().configuration.map->objects;
-        bool has_circles = truth_ && zoom_ == 2 && std::any_of(objects.begin(),objects.end(),[](const auto& o) {
-            return o.asset->collision && o.asset->collision->circular;
-        });
-        zoom_ = zoom_ == 1 ? 2 : has_circles ? 8 : 1;
-    }
+    if (code == SDL_SCANCODE_Z) zoom_ = zoom_ == 1 ? 2 : truth_ && zoom_ == 2 ? 8 : 1;
+    if (code == SDL_SCANCODE_I) details_ = !details_;
     if (code == SDL_SCANCODE_T && drive_->mode() != Mode::watch) trace_ = !trace_;
+    if (driving_key(code) && code != SDL_SCANCODE_LSHIFT && code != SDL_SCANCODE_RSHIFT)
+        notify(drive_->mode() == Mode::watch ? "Watching. The host drives this car." : "Replaying recorded controls.",1.8);
     if (drive_->mode() == Mode::watch) {
-        if (code == SDL_SCANCODE_I) watch_details_ = !watch_details_;
         if (code == SDL_SCANCODE_V) options_.adjust(10,1);
         if (code == SDL_SCANCODE_ESCAPE) running_ = false;
         return;
@@ -487,13 +520,19 @@ void Application::handle(const SDL_Event& event) {
         break;
     case SDL_KEYUP:
     case SDL_KEYDOWN: {
-        const auto code = event.key.keysym.scancode;
+        auto code = event.key.keysym.scancode;
         if (event.key.repeat && code != SDL_SCANCODE_PERIOD) return;
+        if (code == SDL_SCANCODE_SPACE && drive_ && drive_->mode() == Mode::replay) code = SDL_SCANCODE_P;
         bool down = event.type == SDL_KEYDOWN;
         if (driving_key(code) && drive_ && (drive_->mode() == Mode::drive || drive_->mode() == Mode::sprint)) {
             if (keys_.at(code) != down) {
                 keys_[code] = down;
-                feedback_.event(world().frame,"controls",controls(keys()));
+                const auto held = keys();
+                if (held.forward || held.reverse || held.left || held.right) {
+                    driven_ = true;
+                    if (sprint_ready()) drive_->pause(false);
+                }
+                feedback_.event(world().frame,"controls",controls(held));
             }
             return;
         }
@@ -549,12 +588,32 @@ View Application::angle() const {
     return view_;
 }
 
-bool Application::visible_image() const {
-    return frame_ && frame_->matches(world(),angle(),requested_width_,requested_height_);
+ImageSize Application::target_size() const {
+    if (angle() == View::front) {
+        const auto& mode = camera_modes[options_.mode];
+        return {mode.width,mode.height};
+    }
+    int width = page_ == Page::run ? widths[options_.width] : 640;
+    return {width,width*3/4};
+}
+
+bool Application::switching() const {
+    const auto size = target_size();
+    return frame_ && (replacing_ || !frame_->matches(world(),angle(),size.width,size.height));
+}
+
+bool Application::changed_pose() const {
+    const auto& w = world();
+    const auto& p = requested_pose_;
+    if (p.position.x != w.pose.position.x || p.position.z != w.pose.position.z ||
+        p.direction.x != w.pose.direction.x || p.direction.z != w.pose.direction.z) return true;
+    if (angle() != View::follow && angle() != View::overhead) return false;
+    const auto applied = w.applied_input();
+    return requested_steering_ != applied.steering || requested_reverse_ != applied.reverse;
 }
 
 bool Application::current_image() const {
-    return !awaiting_exposure_ && visible_image() && frame_->step == requested_step_;
+    return frame_ && !switching() && frame_->step == requested_step_ && !changed_pose();
 }
 
 void Application::update(double elapsed) {
@@ -575,32 +634,39 @@ void Application::update(double elapsed) {
 
 void Application::update_camera() {
     const auto& w = world();
-    auto budget = options_.camera_budget();
-    bool front = angle() == View::front;
-    int width = front ? budget.image.width : page_ == Page::run ? widths[options_.width] : 640;
-    int height = front ? budget.image.height : width*3/4;
-    auto now = monotonic_us();
-    bool changed = w.configuration.map != requested_map_ || angle() != requested_view_ ||
-                   width != requested_width_ || height != requested_height_;
+    const auto [width,height] = target_size();
+    const bool front = angle() == View::front;
+    const auto budget = options_.camera_budget();
+    const auto interval = front ? budget.period_us*budget.slots : 0;
+    const auto latency = front ? budget.latency_us() : 0;
+    const auto now = monotonic_us();
+    const bool changed = w.configuration.map != requested_map_ || angle() != requested_view_ ||
+                         w.epoch != requested_epoch_ || w.revision != requested_revision_ ||
+                         width != requested_width_ || height != requested_height_ ||
+                         interval != interval_us_ || latency != latency_us_;
     if (changed) {
+        // Discard work, never the last complete display texture. The input
+        // loop and feedback editor need not wait for the new camera.
+        views_.discard();
+        replacing_ = true;
         delayed_.reset();
-        next_exposure_us_ = 0;
+        next_exposure_us_ = now;
     }
-    // A frame counter alone cannot change the image. Reuse stationary
-    // views (including a delayed start and sustained contact).
-    bool moved = requested_pose_.position.x != w.pose.position.x ||
-                 requested_pose_.position.z != w.pose.position.z ||
-                 requested_pose_.direction.x != w.pose.direction.x ||
-                 requested_pose_.direction.z != w.pose.direction.z;
-    bool car = angle() == View::follow || angle() == View::overhead;
-    auto applied = w.applied_input();
-    bool controls = car && (requested_steering_ != applied.steering || requested_reverse_ != applied.reverse);
-    awaiting_exposure_ = !changed && (moved || controls) && now < next_exposure_us_;
-    if (changed || ((moved || controls) && !awaiting_exposure_)) {
-        views_.request(w,angle(),width,height,now+(front ? budget.latency_us() : 0));
-        next_exposure_us_ = front ? now+budget.period_us*budget.slots : 0;
+
+    // A stationary, unchanged pose can reuse its actual exposure. For a
+    // moving front camera keep the rate slots in phase across UI jitter.
+    // Never catch up with a burst or overlap modeled device occupancy.
+    if (changed || (now >= next_exposure_us_ && changed_pose())) {
+        views_.request(w,angle(),width,height,now+latency);
+        if (now-next_exposure_us_ >= interval) next_exposure_us_ = now;
+        next_exposure_us_ = std::max(next_exposure_us_+interval,now+latency);
+        interval_us_ = interval;
+        latency_us_ = latency;
         requested_map_ = w.configuration.map;
+        requested_epoch_ = w.epoch;
+        requested_revision_ = w.revision;
         requested_pose_ = w.pose;
+        auto applied = w.applied_input();
         requested_steering_ = applied.steering;
         requested_reverse_ = applied.reverse;
         requested_step_ = w.frame;
@@ -608,16 +674,23 @@ void Application::update_camera() {
         requested_width_ = width;
         requested_height_ = height;
     }
-    auto result = views_.take();
-    if (result && result->matches(w,angle(),width,height))
-        delayed_ = std::move(result);
-    if (delayed_ && now >= delayed_->available_us) {
-        if (!image_ || width != frame_->size.width || height != frame_->size.height)
-            image_ = canvas_.texture(width,height,SDL_PIXELFORMAT_RGB24);
-        if (SDL_UpdateTexture(image_.get(),nullptr,delayed_->rgb.data(),width*3) < 0)
-            throw std::runtime_error(SDL_GetError());
-        delayed_->rgb.clear();
-        frame_ = std::exchange(delayed_,std::nullopt);
-    }
+
+    auto ready = views_.take();
+    if (ready && !ready->matches(w,angle(),width,height)) ready.reset();
+    if (ready && ready->available_us > now) {
+        // The previous exposure was due before this one could start.
+        // Present it first instead of repeatedly deferring a busy camera.
+        ready.swap(delayed_);
+    } else if (ready) delayed_.reset();
+    else if (delayed_ && delayed_->available_us <= now) ready = std::exchange(delayed_,std::nullopt);
+    if (!ready) return;
+
+    if (!image_ || width != frame_->size.width || height != frame_->size.height)
+        image_ = canvas_.texture(width,height,SDL_PIXELFORMAT_RGB24);
+    if (SDL_UpdateTexture(image_.get(),nullptr,ready->rgb.data(),width*3) < 0)
+        throw std::runtime_error(SDL_GetError());
+    ready->rgb.clear();
+    frame_ = std::move(ready);
+    replacing_ = false;
 }
 }

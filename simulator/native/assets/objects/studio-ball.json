@@ -2,5 +2,5 @@
   "visuals": [
     {"type":"ellipsoid", "x":0, "y":0, "z":0, "width":0.117, "height":0.117, "depth":0.117, "rotationRadians":0, "material":"book-yellow"}
   ],
-  "collision": {"type":"box", "width":0.1, "depth":0.1}
+  "collision": {"type":"parts","indices":[0]}
 }

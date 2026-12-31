@@ -45,6 +45,12 @@ std::shared_ptr<const CameraSampler::SamplingMap> CameraSampler::sampling_map(Im
     return samples_;
 }
 
+std::vector<unsigned char> CameraSampler::apply(const LinearRgbImage& image, ImageSize requested) const {
+    if (image.size.width != requested.width || image.size.height != requested.height)
+        throw std::runtime_error("Renderer returned unexpected image dimensions");
+    return apply(image);
+}
+
 std::vector<unsigned char> CameraSampler::apply(const LinearRgbImage& image) const {
     const auto [width,height] = image.size;
     if (width < 1 || height < 1 || image.channels.size() != size_t(width)*height*3)

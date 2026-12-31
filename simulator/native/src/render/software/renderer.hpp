@@ -14,6 +14,8 @@ public:
     std::string_view id() const override { return "native-software-v2"; }
     LinearRgbImage render(const std::shared_ptr<const Map>& scene, const CameraPose& camera,
                           ImageSize size) const override;
+    std::optional<LinearRgbImage> render_preview(const std::shared_ptr<const Map>& scene,
+        const CameraPose& camera, ImageSize size, const std::atomic_bool& obsolete) const override;
 private:
     struct ShadowCache;
     // A single renderer serves capture and streaming. Serialize frame setup

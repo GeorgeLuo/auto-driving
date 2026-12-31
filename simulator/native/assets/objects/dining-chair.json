@@ -9,5 +9,5 @@
     {"type": "cylinder", "x": 0.177, "y": 0.48, "z": -0.175, "width": 0.033, "depth": 0.033, "height": 0.405, "rotationRadians": 0, "material": "walnut", "pitchRadians": 0.1},
     {"type": "box", "x": 0, "y": 0.735, "z": -0.198, "width": 0.41, "depth": 0.044, "height": 0.143, "rotationRadians": 0, "material": "seat-fabric", "pitchRadians": 0.1}
   ],
-  "collision": {"type": "box", "width": 0.44, "depth": 0.42}
+  "collision": {"type":"parts","indices":[0,1,2,3,4]}
 }

@@ -191,9 +191,8 @@ void test_determinism_and_label_correctness(const std::filesystem::path& default
             // Check exact motion equations for each segment type.
             const double sign = reference.input.forward ? 1.0 : reference.input.reverse ? -1.0 : 0.0;
             const double expected_dist = speed * reference.input.throttle * sign;
-            const double expected_yaw = (std::abs(expected_dist) > 0.001 && reference.input.steering != 0.0)
-                ? -(expected_dist / wheelbase * std::tan(reference.input.steering * max_angle))
-                : 0.0;
+            const double expected_yaw = -expected_dist / wheelbase *
+                std::tan(reference.input.steering * max_angle);
             const auto& tr = rec.at("evaluator").at("transition");
             close(tr.at("signed_displacement"), expected_dist, 1e-12, "Signed displacement");
             close(tr.at("yaw_delta_rad"), expected_yaw, 1e-12, "Yaw delta equation");

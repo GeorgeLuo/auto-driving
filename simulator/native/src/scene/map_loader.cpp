@@ -24,7 +24,10 @@ void add_obstacles(Map& map, const Json& obstacles) {
         part.height = height;
         part.material = boundary ? "wall" : "obstacle";
         asset->visuals.push_back(std::move(part));
-        if (!boundary) asset->collision = CollisionBox{width,depth};
+        // Boundary marks the wall finish. Its visible thickness is solid
+        // independently of the geometric limit at the edge of the map.
+        asset->collision = CollisionBox{width,depth};
+        asset->collision_band = {0,height};
         map.objects.push_back({std::move(id),{{x,z},rotation},std::move(asset),{},{}});
     }
 }

@@ -11,6 +11,7 @@ std::shared_ptr<const sim::Asset> scaled_asset(const sim::Asset& source) {
         part.width *= scale;
         part.height *= scale;
         part.depth *= scale;
+        part.edge_radius *= scale;
         if (part.mesh) {
             auto mesh = std::make_shared<sim::TriangleMesh>(*part.mesh);
             for (auto& point : mesh->positions)
@@ -21,6 +22,16 @@ std::shared_ptr<const sim::Asset> scaled_asset(const sim::Asset& source) {
     if (asset->collision) {
         asset->collision->width *= scale;
         asset->collision->depth *= scale;
+    }
+    asset->collision_band.bottom *= scale;
+    asset->collision_band.top *= scale;
+    for (auto& solid : asset->solids) {
+        solid.pose.position.x *= scale;
+        solid.pose.position.z *= scale;
+        solid.shape.width *= scale;
+        solid.shape.depth *= scale;
+        solid.bottom *= scale;
+        solid.top *= scale;
     }
     return asset;
 }

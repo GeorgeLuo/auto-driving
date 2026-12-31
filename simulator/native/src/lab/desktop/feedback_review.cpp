@@ -114,6 +114,34 @@ std::string detail(const Json& row) {
     return line;
 }
 
+// The requested camera and controls describe the live UI. Only an image
+// from the same world belongs on its timeline. Older reports discarded
+// images on every source change and did not include an epoch.
+bool check_image(const Json& view, const Json& state) {
+    const auto& image = view.at("image");
+    if (image.is_null()) return false;
+    const auto step = count(image,"frame");
+    const auto frame = count(state,"frame");
+    if (!view.contains("epoch")) {
+        require(step <= frame,"Feedback image is from a future frame");
+        return false;
+    }
+    const bool same = image.at("epoch")==view.at("epoch") && image.at("revision")==view.at("revision");
+    const bool transition = image.at("transition").get<bool>(), current = image.at("current").get<bool>();
+    const char* source = image.at("camera") != "FRONT" ? "ground-truth" :
+                         state.at("remote") == true ? "local-rgb" : "camera-rgb";
+    require(image.at("source") == source && image.at("held") == (current && step < frame) &&
+            (transition ? !current : same && image.at("camera")==view.at("camera")),
+            "Inconsistent feedback image source");
+    if (!same) return false;
+    require(step <= frame && image.at("scenarioId")==state.at("scenarioId") &&
+            image.at("simulationTimeSeconds") <= state.at("simulationTimeSeconds") &&
+            (step != frame || image.at("simulationTimeSeconds")==state.at("simulationTimeSeconds")) &&
+            (!(current || step == frame) || image.at("pose")==state.at("pose")),
+            "Inconsistent feedback image pose or time");
+    return true;
+}
+
 // Both views use the recorded pixels. Selecting an older input inspects
 // the log only, so a held camera frame never becomes a fabricated exposure.
 void present(SDL_Renderer* renderer, const Json& report, const DecodedImage& clean, const DecodedImage& marked) {
@@ -179,8 +207,11 @@ void present(SDL_Renderer* renderer, const Json& report, const DecodedImage& cle
         }
         controls.button(c,{278,612,128,42},"Full view",SDL_SCANCODE_F);
         auto context = label(view,"camera")+label(view,"tab");
-        if (view.contains("image") && view.at("image").is_object())
-            context += "   /   Image "+to_string(count(view.at("image"),"frame"));
+        if (view.contains("image") && view.at("image").is_object()) {
+            const auto& picture = view.at("image");
+            if (picture.value("transition",false)) context = "Previous / "+label(picture,"camera");
+            context += "   /   Image "+to_string(count(picture,"frame"));
+        }
         c.fit(430,625,272,context,12,grey);
         c.right(856,625,to_string(w)+" x "+to_string(h),12,grey);
 
@@ -322,14 +353,19 @@ Json review_feedback(const fs::path& dir, std::shared_ptr<const AssetCatalog> as
                     view.at("mode") == state.at("mode") && view.at("alternate") == (state.at("displayed") == "B") &&
                     view.at("comparison") == (state.contains("b") && !state.at("b").is_null()),
                     "Inconsistent feedback view");
-            if (!view.at("image").is_null())
-                require(count(view.at("image"),"frame") <= frame,"Feedback image is from a future frame");
         } else require((page == "home" || page == "options") && state.at("mode") == "preview",
                        "Invalid feedback page");
+        const bool same_world = check_image(view,state);
         const bool local = page == "run" && state.at("mode") != "watch";
         require(ticks.size() == (local ? std::min<uint64_t>(frame,Feedback::max_samples) : 0),
                 "Unexpected feedback sample count");
         auto check = [&](const World& a, const World* b) {
+            if (same_world && a.frame == view.at("image").at("frame")) {
+                const auto& w = b && view.at("alternate")==true ? *b : a;
+                require(view.at("image").at("pose")==vehicle_pose_json(w.pose) &&
+                        view.at("image").at("simulationTimeSeconds")==w.simulation_time,
+                        "Feedback image differs from replay");
+            }
             if (a.frame <= frame-ticks.size()) return;
             const auto& tick = *ticks.at(a.frame-(frame-ticks.size())-1);
             require(tick.at("frame") == a.frame && tick.at("timeSeconds") == a.simulation_time &&

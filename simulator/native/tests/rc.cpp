@@ -1,3 +1,4 @@
+#include "lab/tape.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/protocol.hpp"
 #include "server/renderers.hpp"
@@ -7,6 +8,8 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace sim;
@@ -388,6 +391,318 @@ void switchyard(Json config, const Catalog& assets) {
     }
 }
 
+// Local analytic fixtures use the same world-space solid traversal, world
+// configuration, actuator state and replay path as an installed map.
+Solid block(double x, double z, double width, double depth, double angle = 0, double bottom = 0) {
+    return {{{x,z},angle},{width,depth},bottom,1};
+}
+
+World fixture(Json config, const Catalog& assets, std::vector<Solid> solids, double x = 0,
+              double heading = 0) {
+    auto catalog = std::make_shared<AssetCatalog>(*assets);
+    auto obstacle = std::make_shared<Asset>();
+    obstacle->solids = std::move(solids);
+    catalog->objects["fixture"] = obstacle;
+    config["map"] = {{"columns",8},{"rows",8},{"instances",Json::array({
+        {{"id","rig"},{"asset","fixture"},{"x",0},{"z",0},{"rotationRadians",0}}
+    })}};
+    config["spawn"] = {{"x",x},{"z",0},{"headingRadians",heading}};
+    config["vehicle"]["radius"] = .26;
+    return World(config,catalog);
+}
+
+void validate(const World& w) {
+    validate_vehicle_pose(w.pose,w.configuration.vehicle,*w.configuration.map);
+}
+
+void recovery(Json config, const Catalog& assets) {
+    for (bool rc : {false,true}) {
+        config["fidelity"] = {{"driveModel",rc ? "rc" : "ideal"}};
+        // The old slab test could report entry in both directions when a
+        // resting face rounded one ulp inside on an RC launch substep.
+        auto wall = fixture(config,assets,{block(3,0,.2,2)},std::nextafter(2.665,3.));
+        drive(wall,1);
+        steps(wall,20);
+        check(wall.last_step.contact_limited,"Missed resting face");
+        close(wall.pose.position.x,2.665,"Face pressure changed position");
+        drive(wall,-1);
+        if (rc) {
+            steps(wall,7);
+            close(wall.pose.position.x,2.665,"Reverse bypassed ESC delay");
+        }
+        wall.step();
+        check(wall.last_step.signed_distance<0 && !wall.last_step.contact_limited,"Pinned after reversing");
+        validate(wall);
+
+        // A near-contact step still has real travel before the bumper
+        // touches. Only subsequent pressure can take the zero-motion path.
+        constexpr double gap = 5e-10;
+        auto near = fixture(config,assets,{block(.285,0,.1,1)},-gap);
+        drive(near,1);
+        near.step();
+        check(near.last_step.contact_limited,"Missed near face");
+        close(near.last_step.signed_distance,gap,"Lost travel before pressure",2e-12);
+        near.step();
+        check(near.last_step.contact_limited && near.last_step.signed_distance==0,"Creep into near face");
+        validate(near);
+
+        // Clip against a sharp vertex on the rounded part of the bumper.
+        const double arc = .034/std::sqrt(2.);
+        for (double angle : {0.,pi/6}) {
+            // Place the same vertex on the arc in either orientation.
+            double x = .201+arc+.12*std::cos(angle)+.05*std::sin(angle);
+            double z = .136+arc-.12*std::sin(angle)+.05*std::cos(angle);
+            auto corner = fixture(config,assets,{block(x,z,.24,.1,angle)},-.2);
+            drive(corner,1);
+            steps(corner,35);
+            check(corner.last_step.contact_limited,"Sharp corner missed");
+            close(corner.pose.position.x,0,"Rounded bumper against sharp vertex");
+            validate(corner);
+            drive(corner,-1,.5);
+            steps(corner,12);
+            check(corner.pose.position.x<0 && !corner.last_step.contact_limited,"Corner retreat blocked");
+            validate(corner);
+        }
+
+        // Turn into a side contact, then steer away while holding forward.
+        // The motor stays blocked until the moving servo actually frees it.
+        auto side = fixture(config,assets,{block(.29,-.27,.2,.2)});
+        lab::Tape tape(side.configuration.document);
+        auto tick = [&] {
+            side.step();
+            validate(side);
+            tape.append(side);
+        };
+        drive(side,0,1);
+        for (int i=0;i<60;++i) tick();
+        drive(side,1,1);
+        for (int i=0;i<16;++i) {
+            tick();
+            check(side.last_step.contact_limited && side.last_step.travel_fraction==0,
+                  "Missed steering contact");
+            close(side.last_step.yaw_delta,0,"Pivoted through contact");
+            close(side.fidelity_state().motor_speed,0,"Motor kept speed when blocked");
+        }
+        drive(side,1,-1);
+        for (int i=0;i<24 && side.pose.position.x<.001;++i) tick();
+        check(side.pose.position.x>.001 && side.pose.direction.z>0 &&
+              !side.last_step.contact_limited,"Servo did not release side contact");
+        check(lab::replay(tape,side.assets).at("verified")==true,"Contact recovery replay");
+
+        // A post remains tangent as the bumper reaches the perimeter.
+        Solid post{{{3.765,.27},0},{.2,.2,true},0,1};
+        auto edge = fixture(config,assets,{post},3.5);
+        drive(edge,1);
+        steps(edge,40);
+        check(edge.last_step.contact_limited,"Missed perimeter");
+        close(edge.pose.position.x,3.765,"Perimeter head-on clearance");
+        drive(edge,-1);
+        steps(edge,12);
+        check(edge.pose.position.x<3.765 && !edge.last_step.contact_limited,"Tangent post blocked retreat");
+        validate(edge);
+
+        // A genuinely tight enclosure admits neither forward nor reverse.
+        auto trapped = fixture(config,assets,{block(.285,0,.1,1),block(-.285,0,.1,1)});
+        for (double motor : {1.,-1.,1.,-1.}) {
+            drive(trapped,motor,-motor);
+            steps(trapped,24);
+            check(trapped.last_step.contact_limited,"Lost enclosure contact");
+            close(trapped.pose.position.x,0,"Escaped through a solid");
+            close(trapped.pose.direction.z,0,"Rotated in an enclosure");
+            validate(trapped);
+        }
+    }
+}
+
+// Follow Studio's stock line into the chair, using the command path an
+// autonomous driver uses. Neutral ticks between short presses exercise the
+// ESC interlock separately from the geometric ability to leave contact.
+void command_recovery(Json config, const Catalog& assets) {
+    auto renderer = make_renderer("software",1);
+    for (bool rc : {false,true}) {
+        config["fidelity"] = {{"driveModel",rc ? "rc" : "ideal"}};
+        World w(config,assets);
+        w.playing = false;
+        lab::Tape tape(config);
+        auto tick = [&](const char* motion, double throttle = 1) {
+            auto ack = command(w,"set-chaser-input",{{"motion",motion},{"throttle",throttle}});
+            command(w,"step",{{"frames",1}});
+            check(ack.at("commandSequence")==w.applied_command_sequence && ack.at("effectiveFrameIndex")==w.frame,
+                  "Frame and applied command disagree");
+            validate(w);
+            tape.append(w);
+        };
+        for (int i=0;i<240 && !w.last_step.contact_limited;++i) tick("forward");
+        check(w.last_step.contact_limited,"Missed the chair support");
+        auto rest = w.pose.position;
+        auto travel = [&] { return std::hypot(w.pose.position.x-rest.x,w.pose.position.z-rest.z); };
+        for (int i=0;i<3;++i) {
+            tick("none");
+            tick("forward");
+            check(w.last_step.contact_limited,"Lost contact under pressure");
+            close(travel(),0,"Creep under repeated presses");
+        }
+        auto image = [&](const World& at) {
+            const ImageRequest spec{160,120,.8};
+            auto observed = stream_frame(at,*renderer,spec,"test",0);
+            check(observed.at("frameIdentity")==at.identity() &&
+                  observed.at("appliedCommandSequence")==at.applied_command_sequence &&
+                  observed.at("sensor")==capture(at,*renderer,spec).at("sensor") &&
+                  observed.at("sensor").size()==1,"Stream/capture alignment");
+            return observed.at("sensor").at("image").at("dataUrl").get<std::string>();
+        };
+        auto blocked = image(w);
+        for (int i=0;i<10;++i) {
+            tick("none");
+            tick("reverse",.55);
+            if (rc && i<3) close(travel(),0,"Reverse interlock bypassed");
+        }
+        // The free RC distance integrates the 120 ms wait, reverse drive
+        // (55% request, 6% deadband) and unpowered coast at 60 Hz.
+        close(travel(),rc ? .010162466484916 : .037*.55*10,"Tapping reverse failed to separate");
+        check(!w.last_step.contact_limited && image(w)!=blocked,"Stale view after leaving contact");
+        check(lab::replay(tape,assets).at("verified")==true,"Command recovery did not replay");
+    }
+}
+
+void swept_boxes(Json config, const Catalog& assets) {
+    // Both endpoint poses clear the post and wall in these two turns.
+    config["vehicle"]["speedUnitsPerFrame"] = .15;
+    for (double z : {-.178,-.180}) {
+        auto w = fixture(config,assets,{block(-.18,z,.01,.01)});
+        drive(w,1,-1);
+        w.step();
+        check(w.last_step.contact_limited==(z==-.178),"Rear swing into narrow post");
+        close(w.last_step.travel_fraction,z==-.178 ? .0980383083166333 : 1.,"First box strike",1e-9);
+        validate(w);
+    }
+    config["vehicle"]["speedUnitsPerFrame"] = .33;
+    auto wall = fixture(config,assets,{},3.828,-pi/2);
+    drive(wall,1,1);
+    wall.step();
+    check(wall.last_step.contact_limited,"Transient perimeter strike");
+    close(wall.last_step.travel_fraction,.10922743725860,"First perimeter strike",1e-9);
+    validate(wall);
+
+    // One steady-speed RC substep. Choose a heading whose outward
+    // bumper velocity vanishes halfway through the turn. Both ends
+    // clear by over 5e-7 U but the midpoint crosses by the same amount.
+    const auto& car = wall.configuration.vehicle;
+    const double distance = 1./240;
+    double k = std::tan(car.max_steering_angle)/car.wheelbase;
+    double phi = std::atan(.201*k/(1+.136*k));
+    auto extent = [&](double t) {
+        double a = phi+(t-.5)*distance*k;
+        return .034+.201*std::sin(a)+.136*std::cos(a)-t*distance*std::sin(phi);
+    };
+    double margin = (extent(.5)+std::max(extent(0),extent(1)))/2;
+    for (double sign : {1.,-1.}) {
+        auto at = [&](double t) -> VehiclePose {
+            double a = -sign*pi/2-phi-(t-.5)*distance*k;
+            return {{4-margin-t*distance*std::sin(phi),-t*distance*std::cos(phi)},
+                    {std::cos(a),std::sin(a)}};
+        };
+        const auto& map = *wall.configuration.map;
+        validate_vehicle_pose(at(0),car,map);
+        validate_vehicle_pose(at(1),car,map);
+        RcSettings rc;
+        rc.full_speed = rc.reverse_ratio = 1;
+        RcState state;
+        state.speed = state.servo = sign;
+        Input applied;
+        auto hit = step_rc(at(0),{sign>0,sign<0,sign,1},car,map,rc,0,distance,state,applied);
+        check(hit.contact_limited && state.speed==0,"Transient RC strike");
+        close(hit.travel_fraction,.146497678,"First RC perimeter strike",1e-7);
+        close(hit.signed_distance,sign*distance*hit.travel_fraction,"RC displacement");
+        close(hit.yaw_delta,-k*distance*hit.travel_fraction,"RC yaw");
+        validate_vehicle_pose(hit.pose,car,map);
+    }
+
+    config["vehicle"]["speedUnitsPerFrame"] = .0004;
+    auto tiny = fixture(config,assets,{block(.29,-.27005,.2,.2)});
+    drive(tiny,1,1);
+    tiny.step();
+    const auto& cut = tiny.last_step;
+    check(cut.contact_limited && cut.signed_distance>0 && cut.yaw_delta<0,"Lost short turn");
+    close(cut.signed_distance,.0004*cut.travel_fraction,"Clipped travel");
+    close(tiny.fidelity_state().applied_speed,cut.signed_distance*60,"Clipped speed");
+    close(cut.yaw_delta,std::atan2(tiny.pose.direction.z,tiny.pose.direction.x),"Clipped yaw");
+    validate(tiny);
+
+    config["vehicle"]["speedUnitsPerFrame"] = 1.6;
+    config["fps"] = 1;
+    for (bool rc : {false,true}) {
+        config["fidelity"] = {{"driveModel",rc ? "rc" : "ideal"},{"rc",{{"fullSpeed",8},{"acceleration",50}}}};
+        auto plate = fixture(config,assets,{block(.8,0,.002,2,pi/6)});
+        drive(plate,1);
+        plate.step();
+        check(plate.last_step.contact_limited,"Tunneled through a thin inclined face");
+        close(plate.pose.position.x,.8-.201-(.001+.136*.5+.034)/std::cos(pi/6),"Inclined face");
+        validate(plate);
+    }
+}
+
+void clearances(Json config, const Catalog& assets) {
+    config["fps"] = 1;
+    config["vehicle"]["speedUnitsPerFrame"] = 1.7;
+    for (bool rc : {false,true}) {
+        config["fidelity"] = {{"driveModel",rc ? "rc" : "ideal"}};
+        auto opening = [&](double edge) {
+            return fixture(config,assets,{block(.75,0,2.5,1,0,.205),
+                block(.6,edge+.075,.05,.15),block(.6,-edge-.075,.05,.15)});
+        };
+        auto pass = opening(.1775);
+        close(body_band(pass.pose,pass.configuration.vehicle,*pass.configuration.map).top,.180,"Body shell");
+        pass.playing = false;
+        pass.configure({{"camera",{{"height",.19}}}});
+        close(body_band(pass.pose,pass.configuration.vehicle,*pass.configuration.map).top,.202,"Camera cap");
+        bool rejected = false;
+        try { pass.configure({{"camera",{{"height",.195}}}}); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected,"Camera passed through overhead solid");
+        drive(pass,1);
+        pass.step();
+        check(!pass.last_step.contact_limited && pass.pose.position.x>1.2,"Clear opening blocked");
+        auto narrow = opening(.1675);
+        drive(narrow,1);
+        narrow.step();
+        check(narrow.last_step.contact_limited && narrow.pose.position.x<.6,"Passed through narrow legs");
+        validate(narrow);
+
+        // The entire car fits underneath at both ends. On the approach
+        // the front axle lifts before the center reaches the bevel.
+        auto pad = opening(.1775);
+        pad.configure({{"fidelity",{{"raisedFloor",true}}}});
+        rejected = false;
+        try { pad.start_tour({{"x",.75}}); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected && pad.pose.position.x==0,"Tour ignored pending pad clearance");
+        drive(pad,1);
+        pad.step();
+        check(pad.last_step.contact_limited,"Pitch swept through overhead solid");
+        close(pad.pose.position.x,.12+.025*.46/(.3*std::sqrt(.235*.235-.025*.025)),"Roof contact",1e-9);
+        validate(pad);
+        drive(pad,-1);
+        pad.step();
+        check(!pad.last_step.contact_limited && pad.last_step.signed_distance<0,"Could not back down");
+
+        // The same low strip is exposed on the flat floor and buried in
+        // the pad throughout the horizontal overlap on the raised floor.
+        Solid strip = block(.75,0,.01,.4);
+        strip.top = .01;
+        for (bool raised : {false,true}) {
+            config["fidelity"]["raisedFloor"] = raised;
+            auto crossing = fixture(config,assets,{strip});
+            drive(crossing,1);
+            crossing.step();
+            check(crossing.last_step.contact_limited!=raised,"Lower clearance on pad");
+            if (raised) check(crossing.pose.position.x>1.2,"Did not cross pad");
+            else close(crossing.pose.position.x,.51,"Low strip contact");
+            validate(crossing);
+        }
+    }
+}
+
 void transitions(Json config, const Catalog& assets) {
     config["fidelity"]["startupLagMs"] = 100;
     World w(config,assets);
@@ -467,7 +782,12 @@ int main(int argc, char** argv) {
         turning(road,assets);
         floor_and_contact(road,assets);
         transitions(road,assets);
-        switchyard(sim::read_json(std::filesystem::path(argv[1]).parent_path()/"switchyard.json"),assets);
+        recovery(config,assets);
+        swept_boxes(config,assets);
+        clearances(config,assets);
+        auto maps = std::filesystem::path(argv[1]).parent_path();
+        switchyard(sim::read_json(maps/"switchyard.json"),assets);
+        command_recovery(sim::read_json(maps/"studio.json"),assets);
         return 0;
     } catch (const std::exception& error) {
         std::cerr<<error.what()<<"\n";

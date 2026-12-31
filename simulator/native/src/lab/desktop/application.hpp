@@ -74,8 +74,13 @@ private:
     std::optional<CameraFrame> delayed_;
     uint64_t next_exposure_us_ = 0;
     Texture image_{nullptr,SDL_DestroyTexture}, grid_{nullptr,SDL_DestroyTexture};
+    std::string grid_epoch_;
+    uint64_t grid_revision_ = 0;
+    int grid_zoom_ = 0;
     std::optional<CameraFrame> frame_;
     std::shared_ptr<const Map> requested_map_;
+    std::string requested_epoch_;
+    uint64_t requested_revision_ = 0, interval_us_ = 0, latency_us_ = 0;
     VehiclePose requested_pose_;
     double requested_steering_ = 0;
     bool requested_reverse_ = false;
@@ -87,8 +92,9 @@ private:
     bool running_ = true, truth_ = false, alternate_ = false;
     int zoom_ = 1;
     bool trace_ = false, equipment_ = false;
-    bool awaiting_exposure_ = false;
-    bool watch_details_ = false;
+    bool replacing_ = false;
+    bool details_ = false, driven_ = false;
+    Vec touch_; // Last contact, forward and left of the car's center.
     Controls controls_;
     static constexpr int home_count = 4, options_count = 8;
     int selection_ = 0;
@@ -113,18 +119,41 @@ private:
     void end_recording();
     void check_export(bool wait);
     void update_camera();
-    bool visible_image() const;
-    void notify(std::string message);
+    ImageSize target_size() const;
+    bool changed_pose() const;
+    bool switching() const;
+    View shown_angle() const { return frame_ ? frame_->view : angle(); }
+    bool visible_image() const { return frame_.has_value(); }
+    void notify(std::string message, double seconds = 3.5);
+    bool sprint_ready() const;
     Keys keys() const;
     View angle() const;
+    // Actions that the current moment makes available, in either input method.
+    struct Hint {
+        std::string_view key, label;
+        SDL_Scancode action = SDL_SCANCODE_UNKNOWN; // unknown for held keys
+    };
+    struct Prompt {
+        std::string title, detail;
+        Color tone{};
+        std::vector<Hint> hints;
+    };
+    struct Contact { bool active = false, reverse = false, wedged = false; };
     void show_controls();
     void camera(Rect area);
     void menu();
     void hud();
     const Metrics& metrics() const;
-    std::optional<double> floor_plan(Rect bounds);
-    void comparison_bar();
-    void telemetry();
+    double map_magnification() const;
+    void floor_plan(Rect bounds);
+    int readouts(const Contact& contact);
+    void posture(int x, int y, const Contact& contact);
+    void telemetry(int bottom);
     void history();
+    Contact contact();
+    void contact_edge(Rect view);
+    Prompt prompt(const Contact& contact) const;
+    void show_prompt(const Prompt& prompt, Rect view, int bottom);
+    void tip(int y, std::string_view title, std::string_view detail, std::string_view key);
 };
 }

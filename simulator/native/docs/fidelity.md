@@ -54,8 +54,9 @@ by the lift and camera pitch down decreases by body pitch up. Straight
 travel uses the distance along each facet, including both bevels on a long
 step. On a grade of 0.30, horizontal speed is divided by `sqrt(1 + 0.30²)`
 in either direction. The bicycle model uses that horizontal travel for
-steering and swept contacts. Obstacles and boundaries retain their original
-collision footprints.
+steering and swept contacts. The [rigid envelope](rc.md#round-posts-and-clearance)
+uses lift and pitch throughout the sweep. On a pad the body can clear a
+low strip or strike an overhang it would pass below on level ground.
 
 **Drive response.** A positive `startupLagMs` delays engagement when a
 powered direction is first sampled from neutral or changes sign. Neutral,
@@ -122,10 +123,11 @@ Step zero is the spawn pose.
 | Map | Steps with positive lift | Peak lift | First contact step |
 | --- | --- | ---: | ---: |
 | chaser-depth-obstacles | 10–31 | 0.0600 | 66 |
-| showcase | 10–31 | 0.0600 | 59 |
-| showcase-boxes | 10–31 | 0.0600 | 59 |
+| showcase | 10–31 | 0.0600 | 58 |
+| showcase-boxes | 10–31 | 0.0600 | 58 |
 | room-run6 | 7–22 | 0.0432 | 26 |
 | switchyard | 10–31 | 0.0600 | 95 |
+| studio | 10–31 | 0.0600 | 114 |
 
 On the default map at step 12 with no lag, lift is about 0.02701,
 pitch up is 0.12970 rad and speed is 2.12637 units/s, compared with
@@ -133,8 +135,8 @@ pitch up is 0.12970 rad and speed is 2.12637 units/s, compared with
 rays clipped just above and below the expected surface, seeded RGB changes
 and exact explicit-default parity.
 
-These are deterministic simulator experiments. The model has no suspension,
-roll, slip, acceleration curve or gravity-driven coasting. Turning estimates
+These are deterministic simulator experiments. The surface model has no suspension,
+roll, slip or gravity-driven coasting. [RC](rc.md) adds motor dynamics. Turning estimates
 the slope along the nominal step before recomputing the turn with the
 projected distance. Large yaw changes within a single step reduce accuracy.
 The parameters have no real-vehicle calibration.

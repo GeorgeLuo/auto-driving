@@ -226,8 +226,8 @@ void surface(Json config, const Catalog& assets, const Renderer& renderer) {
 }
 
 void swept_contact(Json config, const Catalog& assets) {
-    // Both endpoints clear the rotated, radius-expanded box. Its corner
-    // still intersects the interior of this long sweep.
+    // Both endpoints clear the box. Check a near miss and a mid-sweep
+    // strike on the diagonal face, with and without the raised pad.
     config["map"]["obstacles"] = Json::array({{
         {"id","corner"}, {"x",.6}, {"z",1.5}, {"width",.6}, {"depth",.6},
         {"height",1}, {"boundary",false}, {"rotationRadians",pi/4}
@@ -236,17 +236,26 @@ void swept_contact(Json config, const Catalog& assets) {
     config["vehicle"]["radius"] = .2;
     for (bool raised : {false,true}) {
         config["fidelity"] = {{"raisedFloor",raised}};
+        auto& x = config["map"]["obstacles"][0]["x"];
+        x = .6;
+        World pass(config,assets);
+        drive(pass,"forward");
+        pass.step();
+        check(!pass.last_step.contact_limited && pass.pose.position.z<.1,"Clear rotated corner");
+        x = .5;
         World world(config,assets);
         drive(world,"forward");
         world.step();
         check(world.last_step.contact_limited,"Swept through a rotated corner");
-        close(world.pose.position.z,1.5+.5*std::sqrt(2.)-.6,"First contact on rotated corner");
+        // Project the .201 x .136 half-core and .034 rounding on the 45° normal.
+        double extent = (.201+.136+std::sqrt(2.)*.034)*.2/.26;
+        close(world.pose.position.z,1.5+.3*std::sqrt(2.)-.5+extent,"First contact on rotated corner");
         world.step();
         close(world.last_step.signed_distance,0,"No creep through corner");
     }
 }
 
-void traversal(Json config, const Catalog& assets, const Renderer& renderer) {
+void traversal(Json config, const Catalog& assets, const Renderer& renderer, int contact_step) {
     World flat(config,assets);
     config["fidelity"] = {{"floorTexture","map"},{"raisedFloor",false},{"startupLagMs",0}};
     World defaults(config,assets);
@@ -262,7 +271,7 @@ void traversal(Json config, const Catalog& assets, const Renderer& renderer) {
     bool slower = false;
     const auto& origin = config.at("spawn");
     double scale = config.at("scenarioId")=="room-run6" ? .72 : 1.;
-    for (int i=1;i<=100 && !raised.last_step.contact_limited;++i) {
+    for (int i=1;i<=contact_step && !raised.last_step.contact_limited;++i) {
         flat.step();
         defaults.step();
         raised.step();
@@ -294,7 +303,8 @@ void traversal(Json config, const Catalog& assets, const Renderer& renderer) {
     }
     close(peak,.06*scale,"Peak height");
     check(up>.05 && down<-.05 && slower && last<int(raised.frame),"Complete rise and descent");
-    check(raised.last_step.contact_limited,"Obstacle after platform");
+    check(raised.last_step.contact_limited && int(raised.frame)==contact_step,
+          "Unexpected first contact after platform");
     close(raised.pose.position.x,flat.pose.position.x,"Same obstacle X");
     close(raised.pose.position.z,flat.pose.position.z,"Same obstacle Z");
     std::cout<<"Lift on frames "<<first<<"–"<<last<<", peak "<<peak<<", contact "<<raised.frame<<"\n";
@@ -313,11 +323,17 @@ int main(int argc, char** argv) {
         surface(config,assets,*renderer);
         swept_contact(config,assets);
         auto base = std::filesystem::path(argv[1]);
-        for (auto path : {base,base.parent_path()/"showcase.json",base.parent_path()/"showcase-boxes.json",
-                          base.parent_path()/"room-run6.json",base.parent_path()/"switchyard.json"}) {
+        // Full-throttle contact steps reported in docs/fidelity.md.
+        auto check_map = [&](const std::filesystem::path& path, int step) {
             std::cout<<path.filename().string()<<" ";
-            traversal(sim::read_json(path),assets,*renderer);
-        }
+            traversal(sim::read_json(path),assets,*renderer,step);
+        };
+        check_map(base,66);
+        check_map(base.parent_path()/"showcase.json",58);
+        check_map(base.parent_path()/"showcase-boxes.json",58);
+        check_map(base.parent_path()/"room-run6.json",26);
+        check_map(base.parent_path()/"switchyard.json",95);
+        check_map(base.parent_path()/"studio.json",114);
         return 0;
     } catch (const std::exception& e) {
         std::cerr<<e.what()<<"\n";

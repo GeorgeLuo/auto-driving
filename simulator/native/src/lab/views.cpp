@@ -1,162 +1,194 @@
 #include "lab/views.hpp"
-#include "server/protocol.hpp"
+#include "lab/survey.hpp"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
 
 namespace sim::lab {
 namespace {
-// Display geometry only. Dimensions are in the deck frame, facing local -Z.
+// Observer-only open-wheel buggy. Dimensions are in the reference deck frame,
+// with the nose at -Z. Primitives keep the moving model out of mesh compilation.
 std::shared_ptr<const Asset> car(double scale, double lift, double pitch,
-                                 double steering, bool reverse) {
-    const Material paint{{196,207,205},{},.48}, trim{{29,36,43},{},.18}, glass{{48,73,89},{},.82};
-    const Material rubber{{21,22,24},{}}, alloy{{175,186,191},{},.56};
-    const Material white{{244,251,255},{},0,1}, red{{246,44,33},{},0,1};
+                                 double steering, bool reverse, const CameraPose& sensor) {
+    const Material shell{{209,217,219},{},.42}, graphite{{47,53,60},{},.22};
+    const Material rubber{{24,25,28},{}}, alloy{{153,164,170},{},.64};
+    const Material amber{{249,166,40},{},.30}, glass{{32,65,87},{},.94};
+    const Material white{{244,251,255},{},0,1}, red{{248,43,26},{},0,1};
     auto asset = std::make_shared<Asset>();
-    asset->visuals.reserve(74);
+    asset->visuals.reserve(76);
     const double c = std::cos(pitch), s = std::sin(pitch);
-    auto add = [&](const Material& material, Vec3 base, Vec3 size, double bevel = 0.) -> VisualPart& {
-        auto& part = asset->visuals.emplace_back();
-        part.offset = {scale*base.x, lift+scale*(c*base.y-s*base.z), scale*(s*base.y+c*base.z)};
-        part.width = scale*size.x;
-        part.height = scale*size.y;
-        part.depth = scale*size.z;
-        part.pitch = pitch;
-        part.edge_radius = scale*bevel;
-        part.embedded_material = material;
-        return part;
+    auto part = [&](const Material& material, Vec3 base, Vec3 size, double bevel = 0.) -> VisualPart& {
+        auto& v = asset->visuals.emplace_back();
+        v.offset = {scale*base.x,lift+scale*base.y,scale*base.z};
+        v.width = scale*size.x;
+        v.height = scale*size.y;
+        v.depth = scale*size.z;
+        v.edge_radius = scale*bevel;
+        v.embedded_material = material;
+        return v;
+    };
+    auto deck = [&](const Material& material, Vec3 base, Vec3 size, double bevel = 0.) -> VisualPart& {
+        auto& v = part(material,{base.x,c*base.y-s*base.z,s*base.y+c*base.z},size,bevel);
+        v.pitch = pitch;
+        return v;
+    };
+    // Lower links and dampers run from their chassis pickups to the hubs.
+    auto rod = [&](const Material& material, Vec3 a, Vec3 b, double diameter) {
+        double dx = b.x-a.x, dy = b.y-a.y, dz = b.z-a.z;
+        double yz = std::hypot(dy,dz);
+        auto& v = deck(material,a,{diameter,std::hypot(dx,yz),diameter});
+        v.shape = Shape::cylinder;
+        v.roll = -std::atan2(dx,yz);
+        v.pitch += std::atan2(dz,dy);
     };
 
-    // Join two chamfered outlines. The belt, glazing and roof each taper in
-    // both directions, including the raked windscreen and rear hatch.
-    struct Section { double y; std::array<Vec,8> corners; };
-    auto panel = [](double y, double w, double f, double b, double cut, double taper = 0.) {
-        const double n = w-taper;
-        return Section{y,{{{-n+cut,f},{n-cut,f},{n,f+cut},{w,b-cut},
-                           {w-cut,b},{-w+cut,b},{-w,b-cut},{-n,f+cut}}}};
-    };
-    auto shell = [&](const Material& material, const Section& bottom, const Section& top) {
-        auto mesh = std::make_shared<TriangleMesh>();
-        mesh->positions.reserve(16);
-        mesh->triangles.reserve(28);
-        for (const Section* ring : {&bottom,&top})
-            for (Vec p : ring->corners)
-                mesh->positions.push_back({scale*p.x,scale*ring->y,scale*p.z});
-        for (uint32_t i=0;i<8;++i) {
-            uint32_t j = (i+1)%8;
-            mesh->triangles.push_back({i,i+8,j+8});
-            mesh->triangles.push_back({i,j+8,j});
-            if (i>0 && i<7) {
-                mesh->triangles.push_back({0,i,j});
-                mesh->triangles.push_back({8,j+8,i+8});
-            }
-        }
-        auto& part = add(material,{},{});
-        part.shape = Shape::mesh;
-        part.mesh = std::move(mesh);
-    };
+    // Split nose with an open optical path. Narrow spars clear the swept
+    // tires. A strapped battery and finned speed controller sit on the tray.
+    deck(graphite,{0,.026,.087},{.176,.037,.166},.006);
+    deck(shell,{-.049,.062,.075},{.064,.039,.129},.007);
+    deck(amber,{-.049,.063,.072},{.067,.041,.022},.003);
+    deck(graphite,{.049,.063,.078},{.064,.035,.100},.004);
+    for (int i=0;i<4;++i) deck(alloy,{.049,.098,.043+.021*i},{.055,.009,.009},.002);
 
-    // Narrow undertray and short sills leave the front wheel wells open at full lock.
-    add(trim, {0,.025,0}, {.098,.092,.440}, .009);
-    add(trim, {0,.027,0}, {.278,.019,.163}, .006);
-    add(paint,{0,.044,0}, {.274,.073,.164}, .007);
-    shell(paint, panel(.114,.147,-.226,.226,.021,.013), panel(.137,.132,-.206,.211,.018,.004));
-    shell(trim, panel(.136,.125,-.142,.176,.017), panel(.144,.120,-.130,.165,.016));
-    shell(glass, panel(.143,.119,-.129,.164,.017), panel(.201,.107,-.060,.098,.011));
-    shell(paint, panel(.198,.113,-.068,.119,.013), panel(.211,.099,-.055,.109,.011));
-    for (double end : {-1.,1.}) {
-        // Wrap the bumper around the same corners that meet a slalom foot.
-        // The inner edge clears the swept front tires even at full lock.
-        auto bumper = [&](double y, double inset) {
-            const double l = body_half_length-inset;
-            const double w = body_half_width-inset;
-            Section ring{y,{{{-w+.002,.203},{w-.002,.203},{w-.004,l-.018},{w-.012,l-.009},
-                             {.136,l},{-.136,l},{-w+.012,l-.009},{-w+.004,l-.018}}}};
-            for (auto& p : ring.corners) p = {p.x*end,p.z*end};
-            return ring;
-        };
-        shell(trim,bumper(.029,.003),bumper(.053,0));
-        shell(paint,bumper(.053,.006),bumper(.115,.009));
-        add(trim, {0,.079,end*.228}, {.222,.032,.012}, .004);
-    }
-    add(trim,{0,.195,.111}, {.203,.009,.042}, .003);
-    add(trim,{0,.044,-.228}, {.135,.022,.013}, .004);
-    add(trim,{0,.048,.229}, {.074,.027,.006}, .002);
-    add(alloy,{0,.052,.232}, {.061,.019,.005}, .002);
+    // The contact model keeps both ends at a fixed horizontal reach on a
+    // ramp. Seat each bumper assembly against that plane at its leading edge.
+    auto bumper = [&](const Material& material, Vec3 base, Vec3 size, double bevel) {
+        const double end = std::copysign(body_half_length,base.z);
+        const double edge_y = end*s > 0 ? .077 : .028;
+        deck(material,base,size,bevel).offset.z += scale*((1-c)*end-s*edge_y);
+    };
+    bumper(graphite,{0,.028,.218},{.206,.036,.034},.006);
+    bumper(reverse ? white : red,{0,.064,.230},{.070,.013,.010},.003);
 
+    // High-contrast rear wing and end plates, with twin uprights rooted in
+    // the rear crossmember. The high side leaves the reverse lamp visible.
+    deck(shell,{0,.123,.180},{.218,.016,.043},.005);
+    deck(graphite,{0,.139,.195},{.214,.007,.012},.002);
     for (double side : {-1.,1.}) {
-        add(trim,{side*.118,.143,.028}, {.010,.057,.014}, .002).roll = side*.204;
-        add(trim,{side*.138,.093,.043}, {.006,.006,.031}, .002);
-        add(trim,{side*.136,.144,-.078}, {.045,.010,.014}, .003);
-        add(trim,{side*.148,.148,-.078}, {.040,.023,.028}, .009);
-        add(alloy,{side*.148,.152,-.064}, {.029,.014,.003}, .001);
-        add(white,{side*.076,.089,-.233}, {.060,.014,.004});
-        add(red,{side*.089,.086,.233}, {.036,.018,.004});
-        add(reverse ? white : red,{side*.050,.086,.233}, {.036,.018,.004});
+        deck(graphite,{side*.032,.029,.002},{.026,.033,.432},.004);
+        deck(shell,{side*.024,.050,-.102},{.040,.034,.188},.007).pitch -= .16;
+        bumper(graphite,{side*.068,.028,-.218},{.112,.036,.034},.006);
+        bumper(white,{side*.072,.064,-.230},{.048,.013,.010},.003);
+        deck(graphite,{side*.048,.045,.167},{.015,.081,.028},.003);
+        deck(amber,{side*.111,.123,.180},{.010,.028,.052},.003);
+        bumper(red,{side*.078,.064,.230},{.034,.013,.010},.004);
     }
 
-    constexpr double tire_radius = .056;
     for (bool front : {true,false}) {
-        // The tire sweeps at most hypot(.056,.019) from its steering axis.
-        const double half_track = front ? .1105 : .136, z = front ? -.143 : .145;
-        const double half = front ? .019 : .026;
-        auto& axle = add(trim,{half_track,tire_radius,z},{.028,2*half_track,.028});
-        axle.shape = Shape::cylinder;
-        axle.roll = pi/2;
-
-        // Each cylinder starts at its +X cap. Orient the axis after steering
-        // and deck pitch so both rims stay centered on their wheel hubs.
+        const double track = front ? .108 : .133, z = front ? -.139 : .131;
+        const double radius = front ? .055 : .060, half = front ? .026 : .0345;
+        // A positive command turns the nose towards -X. Compose steering
+        // with deck pitch, then orient the cylinder from its +X cap to -X.
         const double turn = front ? steering : 0;
         const double u = std::cos(turn), v = std::sin(turn);
         const double yaw = std::atan2(c*v,u), roll = pi/2+std::asin(s*v);
         for (double side : {-1.,1.}) {
-            auto wheel = [&](const Material& finish, double radius, double depth,
-                             double dy = 0., double dz = 0.) {
-                Vec3 cap{side*half_track+depth*u+dz*v,tire_radius+dy,z-depth*v+dz*u};
-                auto& part = add(finish,cap,{2*radius,2*depth,2*radius});
-                part.shape = Shape::cylinder;
-                part.pitch = 0;
-                part.rotation = yaw;
-                part.roll = roll;
+            const Vec3 hub{side*track,radius,z};
+            const Vec3 knuckle{side*(front ? .079 : .097),radius,z};
+            rod(graphite,{side*.030,.038,z+.044},hub,.016);
+            rod(alloy,hub,{side*.032,.100,z},.012);
+            rod(amber,knuckle,{side*.033,.103,z},.019);
+            deck(graphite,{side*.032,.061,z},{.021,.047,.023},.003);
+
+            auto wheel = [&](const Material& finish, double r, double width) {
+                Vec3 cap{hub.x+width*u,radius,z-width*v};
+                auto& tire = deck(finish,cap,{2*r,2*width,2*r});
+                tire.shape = Shape::cylinder;
+                tire.pitch = 0;
+                tire.rotation = yaw;
+                tire.roll = roll;
             };
-            wheel(rubber,tire_radius,half);
-            wheel(trim,.050,half+.002);
-            wheel(alloy,.038,half+.004);
-            wheel(trim,.009,half+.006);
-            wheel(alloy,.005,half+.007);
-            for (int i=0;i<5;++i) {
-                double a = i*2*pi/5;
-                wheel(trim,.011,half+.005,.022*std::cos(a),.022*std::sin(a));
-            }
+            // The front tread sweeps hypot(.055,.026) about each kingpin.
+            wheel(rubber,radius-.002,half);
+            wheel(graphite,radius-.001,half*.70);
+            wheel(rubber,radius,half*.17);
+            wheel(alloy,.036,half+.0006);
+            wheel(graphite,.029,half+.001);
+            wheel(amber,.012,half+.0015);
         }
     }
+
+    // The lens pivots directly above the pose origin. Preserve its absolute
+    // height above the deck even for the small car with a tall mast.
+    const double lens = (sensor.position.y-lift)/scale;
+    const double low = std::min(.050,lens), span = std::abs(lens-.050)+.004;
+    for (double side : {-1.,1.})
+        part(graphite,{side*.017,low,.018},{.009,span,.012},.002);
+    part(alloy,{0,low,.018},{.013,span,.007});
+    if (span > .2) part(amber,{0,low+span*.55,.018},{.046,.012,.015},.002);
+    const double base = std::max(0.,lens-.026);
+    part(graphite,{0,base,.018},{.050,lens-base+.011,.023},.003);
+    part(amber,{0,base,.030},{.042,.006,.007},.002);
+    const double down = sensor.projection.pitch_down;
+    auto barrel = [&](const Material& material, double distance, double radius, double length) {
+        auto& v = part(material,{0,lens+distance*std::sin(down),distance*std::cos(down)},
+                       {2*radius,length,2*radius});
+        v.shape = Shape::cylinder;
+        v.pitch = pi/2-down;
+    };
+    barrel(graphite,.003,.009,.005);
+    barrel(alloy,.001,.0105,.002);
+    barrel(glass,0,.0075,.001);
     return asset;
 }
 
-CameraPose spectator(const Map& map, VehiclePose pose, View view, double scale, double lift) {
+// Clip the horizontal observer boom to a padded footprint. Overhangs
+// constrain its height separately.
+double entry(const Solid& solid, Vec origin, Vec ray, double pad) {
+    const Vec delta{origin.x-solid.pose.position.x,origin.z-solid.pose.position.z};
+    if (solid.shape.circular) return ray_entry(delta,ray,solid.shape,pad);
+    const double c = std::cos(solid.pose.rotation), s = -std::sin(solid.pose.rotation);
+    return ray_entry(rotate(delta,c,s),rotate(ray,c,s),solid.shape,pad);
+}
+
+CameraPose spectator(const Map& map, VehiclePose pose, View view, double scale, double lift, double lens_y) {
     const auto p = pose.position;
-    // Keep the model proportional to the same body used for clearance,
-    // including the small car in Room 06. Only the clipping planes adapt.
-    const double near_plane = std::min(.01,.01*scale);
-    const double far_plane = std::max(30.,10*scale);
-    if (view == View::overhead)
-        return {{p.x,3.6*scale+lift,p.z}, {0,-1}, {pi/2,55,near_plane,far_plane}};
-    auto d = pose.direction;
-    const bool preview = view == View::preview;
-    if (preview) d = rotate(d,std::cos(.72),std::sin(.72));
-    // Retract the boom against the same swept footprints as the chaser.
-    double length = (preview ? .82 : .93)*scale;
-    auto back = step_vehicle({p,d}, {false,true,0,1}, {length,1,.12*scale,0}, map);
-    double arm = std::hypot(back.position.x-p.x, back.position.z-p.z);
-    // Rise above the car when backing up to a wall. A fixed angle at the
-    // shortened distance would clip the rear bumper out of the frame.
-    double extension = std::clamp((arm/scale-.14)/.79,0.,1.);
-    double height = (preview ? .42 : 1.24-.53*extension)*scale;
-    double ahead = (preview ? .045 : .12+.22*extension)*scale;
-    double pitch = std::atan2(height - .09*scale, arm + ahead);
-    return {{back.position.x,height+lift,back.position.z},d,{pitch,preview ? 35. : 55.,near_plane,far_plane}};
+    const bool preview = view == View::preview, overhead = view == View::overhead;
+    // Look back at the nose and lens for the three-quarter menu view.
+    Vec d = overhead ? Vec{0,-1} : pose.direction;
+    if (preview) d = rotate(d,std::cos(2.42),std::sin(2.42));
+    const Vec back{-d.x,-d.z};
+    const double top = std::max(body_shell_height*scale,lens_y-lift+camera_cap*scale);
+    const double pad = .034*scale;
+    const double length = preview ? .81*scale+.5*(top-body_shell_height*scale) : .82*scale;
+    double arm = overhead ? 0 : length;
+    auto boundary = [&](double x, double dx, double extent) {
+        if (std::abs(dx) > 1e-12)
+            arm = std::min(arm,(std::copysign(extent/2-pad,dx)-x)/dx);
+    };
+    boundary(p.x,back.x,map.columns);
+    boundary(p.z,back.z,map.rows);
+    arm = std::max(0.,arm);
+    for_each_solid(map,[&](const auto&, const Solid& solid) {
+        if (arm > 0 && solid.bottom < lift+top && solid.top > lift+.05*scale)
+            arm = std::min(arm,entry(solid,p,back,pad));
+    });
+
+    // Pull up at a wall, but stay below shelves all the way from eye to
+    // vehicle. Check only the remaining arm so a shelf behind a wall is inert.
+    const double extension = arm/length;
+    double height = overhead ? 3.6*scale : ((preview ? .36 : .60)+.90*(1-extension))*scale;
+    height = std::max(height,top+.06*scale);
+    for_each_solid(map,[&](const auto&, const Solid& solid) {
+        const double ceiling = solid.bottom-lift;
+        if (solid.bottom >= lift+top && ceiling < height+pad && entry(solid,p,back,pad) <= arm)
+            height = std::min(height,ceiling-std::min(pad,(ceiling-top)/2));
+    });
+
+    // Fit the car even with a short arm under a low ceiling. Follow looks
+    // ahead down the course, overhead stays north-up and centred.
+    const double span = preview || overhead ? std::hypot(body_half_length,body_half_width) : body_half_length;
+    const double high = std::atan2(height,arm-span*scale);
+    const double low = std::atan2(std::max(0.,height-top),arm+span*scale);
+    const double half_fov = std::max((preview ? 18. : 27.5)*pi/180,(high-low)/2+.04);
+    const double ahead = preview ? 0 : .22*extension*scale;
+    const double target = preview ? std::max(.085*scale,.4*top) : .09*scale;
+    const double pitch = overhead ? pi/2 : std::clamp(std::atan2(height-target,arm+ahead),
+                                                      high-half_fov+.03,low+half_fov-.03);
+    const double near_plane = std::min(.01,.01*scale), far_plane = std::max(30.,10*scale);
+    return {{p.x+arm*back.x,height+lift,p.z+arm*back.z},d,
+            {pitch,half_fov*360/pi,near_plane,far_plane}};
 }
 }
 
@@ -170,6 +202,7 @@ Views::~Views() {
     {
         std::lock_guard<std::mutex> guard(mutex_);
         stopping_ = true;
+        obsolete_ = true;
     }
     ready_.notify_one();
     thread_.join();
@@ -179,7 +212,9 @@ void Views::request(const World& world, View view, int width, int height, uint64
     const auto& config = world.configuration;
     auto state = world.fidelity_state();
     auto applied = world.applied_input();
-    Job job{{config.map,world.frame,view,{width,height ? height : width*3/4},{},available_us},world.camera_pose(),world.pose,
+    Job job{{config.map,world.frame,view,{width,height ? height : width*3/4},{},available_us,
+             world.epoch,config.document.at("scenarioId"),world.revision,world.simulation_time,
+             world.pose,world.camera_pose()},
             config.vehicle.radius,applied.steering*config.vehicle.max_steering_angle,
             state.lift,state.pitch_up,applied.reverse,config.camera_sampler};
     {
@@ -187,6 +222,13 @@ void Views::request(const World& world, View view, int width, int height, uint64
         pending_ = std::move(job);
     }
     ready_.notify_one();
+}
+
+void Views::discard() {
+    std::lock_guard<std::mutex> guard(mutex_);
+    pending_.reset();
+    complete_.reset();
+    obsolete_ = true;
 }
 
 std::optional<CameraFrame> Views::take() {
@@ -203,10 +245,11 @@ void Views::run() {
             if (stopping_) return;
             auto job = std::move(*pending_);
             pending_.reset();
+            obsolete_ = false;
             lock.unlock();
             auto frame = render(std::move(job));
             lock.lock();
-            complete_ = std::move(frame);
+            if (!obsolete_) complete_ = std::move(frame);
         }
     } catch (...) {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -214,20 +257,20 @@ void Views::run() {
     }
 }
 
-CameraFrame Views::render(Job job) const {
+std::optional<CameraFrame> Views::render(Job job) const {
     auto& frame = job.frame;
     auto scene = frame.map;
     if (frame.view == View::rear) {
-        auto& d = job.camera.direction;
+        auto& d = frame.camera.direction;
         d = {-d.x,-d.z};
-        job.camera.projection.pitch_down += 2*job.pitch;
+        frame.camera.projection.pitch_down += 2*job.pitch;
     } else if (frame.view != View::front) {
         auto copy = std::make_shared<Map>(*scene);
-        const auto d = job.pose.direction;
+        const auto d = frame.pose.direction;
         double scale = job.radius/body_radius;
-        job.camera = spectator(*copy,job.pose,frame.view,scale,job.lift);
-        auto model = car(scale,job.lift,job.pitch,job.steering,job.reverse);
-        copy->objects.push_back({"chaser",{job.pose.position,-pi/2-std::atan2(d.z,d.x)},
+        auto model = car(scale,job.lift,job.pitch,job.steering,job.reverse,frame.camera);
+        frame.camera = spectator(*copy,frame.pose,frame.view,scale,job.lift,frame.camera.position.y);
+        copy->objects.push_back({"chaser",{frame.pose.position,-pi/2-std::atan2(d.z,d.x)},
                                  std::move(model),{},{}});
         // Observer views have their own lighting budget. No mutation of the
         // immutable world, camera extrinsics or any sensor pixel.
@@ -236,7 +279,10 @@ CameraFrame Views::render(Job job) const {
     }
     const auto& sampler = frame.view == View::front || frame.view == View::rear
                         ? *job.sampler : observer_;
-    frame.rgb = render_rgb(*renderer_,scene,job.camera,frame.size,sampler);
+    auto linear = renderer_->render_preview(scene,frame.camera,frame.size,obsolete_);
+    if (obsolete_) return std::nullopt;
+    if (!linear) throw std::runtime_error("Missing display frame");
+    frame.rgb = sampler.apply(*linear,frame.size);
     return std::move(frame);
 }
 }

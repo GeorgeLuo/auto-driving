@@ -14,6 +14,7 @@ class CameraSampler {
 public:
     explicit CameraSampler(CameraEffects effects) : effects_(effects) {}
     std::vector<unsigned char> apply(const LinearRgbImage& image) const;
+    std::vector<unsigned char> apply(const LinearRgbImage& image, ImageSize requested) const;
 
 private:
     struct SamplingMap;

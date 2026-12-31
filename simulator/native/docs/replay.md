@@ -65,8 +65,11 @@ is zero. An endpoint check alone would miss that difference.
 
 Texture alone leaves motion unchanged. This open-loop comparison cannot
 measure changes in camera pixels, perception, closed-loop decisions or
-real-world accuracy. A spawn-only tape has zero distance and duration in
-the headless tool. Desktop playback requires at least one step.
+real-world accuracy. A spawn-only tape has zero distance and duration.
+The desktop opens it as a completed replay at spawn. For reproducible
+contacts, use the same assets and physics revision that saved the tape.
+A change in [clearance](rc.md#round-posts-and-clearance) can alter the
+first impact, subsequent travel and the recorded evaluator result.
 
 ## Render camera samples from a drive
 

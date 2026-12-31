@@ -12,11 +12,11 @@ double boundary(double position, double direction, double half) {
     return (std::copysign(half, direction) - position) / direction;
 }
 
-// Unit ray in object coordinates. Survey measures the obstacle itself,
-// without the extra clearance needed by the moving vehicle.
-double entry(Vec origin, Vec direction, const CollisionBox& box) {
+}
+
+double ray_entry(Vec origin, Vec direction, const CollisionBox& box, double pad) {
     if (box.circular) {
-        double radius = box.width/2;
+        double radius = box.width/2+pad;
         double across = std::abs(origin.x*direction.z - origin.z*direction.x);
         if (across > radius + 1e-12) return infinity;
         double along = -origin.x*direction.x - origin.z*direction.z;
@@ -32,12 +32,13 @@ double entry(Vec origin, Vec direction, const CollisionBox& box) {
         far = std::min(far, std::max(a, b));
         return near <= far;
     };
-    if (!clip(origin.x, direction.x, box.width / 2) ||
-        !clip(origin.z, direction.z, box.depth / 2)) return infinity;
+    if (!clip(origin.x, direction.x, box.width / 2+pad) ||
+        !clip(origin.z, direction.z, box.depth / 2+pad)) return infinity;
     return near;
 }
 
-void sample(const Map& map, Vec origin, Vec forward, std::vector<Survey::Ray>& fan) {
+namespace {
+void sample(const Map& map, Vec origin, Vec forward, VerticalBand band, std::vector<Survey::Ray>& fan) {
     std::array<Vec, Survey::ray_count> directions;
     std::array<double, Survey::ray_count> distances;
     for (int i = 0; i < Survey::ray_count; ++i) {
@@ -47,16 +48,21 @@ void sample(const Map& map, Vec origin, Vec forward, std::vector<Survey::Ray>& f
         distances[i] = std::min(boundary(origin.x, d.x, map.columns / 2),
                                 boundary(origin.z, d.z, map.rows / 2));
     }
-    for (const auto& object : map.objects) {
-        if (!object.asset || !object.asset->collision) continue;
-        const auto& pose = object.pose;
-        double c = std::cos(pose.rotation), s = -std::sin(pose.rotation);
-        Vec local = rotate({origin.x - pose.position.x, origin.z - pose.position.z}, c, s);
+    for_each_solid(map,[&](const ObjectInstance&, const Solid& solid) {
+        if (!intersects(solid,band)) return;
+        const auto& pose = solid.pose;
+        const auto& shape = solid.shape;
+        Vec offset{origin.x - pose.position.x, origin.z - pose.position.z};
+        const double reach = Survey::range + (shape.circular ? shape.width : shape.width + shape.depth) / 2;
+        if (offset.x*offset.x + offset.z*offset.z > reach*reach) return;
+        const double c = shape.circular ? 1 : std::cos(pose.rotation);
+        const double s = shape.circular ? 0 : -std::sin(pose.rotation);
+        Vec local = rotate(offset,c,s);
         for (int i = 0; i < Survey::ray_count; ++i) {
             Vec d = rotate(directions[i], c, s);
-            distances[i] = std::min(distances[i], entry(local, d, *object.asset->collision));
+            distances[i] = std::min(distances[i], ray_entry(local, d, shape));
         }
-    }
+    });
     fan.resize(Survey::ray_count);
     for (int i = 0; i < Survey::ray_count; ++i) {
         double length = std::min(distances[i], Survey::range);
@@ -94,11 +100,16 @@ struct Axis {
 }
 
 void Survey::observe(const Map& map, VehiclePose pose) {
+    observe(map,pose,{0,body_shell_height});
+}
+
+void Survey::observe(const Map& map, VehiclePose pose, VerticalBand band) {
+    if (!(band.bottom < band.top)) return;
     double norm = std::hypot(pose.direction.x, pose.direction.z);
     if (!(norm > 0 && std::isfinite(norm) && std::abs(pose.position.x) <= map.columns / 2 &&
           std::abs(pose.position.z) <= map.rows / 2)) return;
     origin_ = pose.position;
-    sample(map, origin_, {pose.direction.x / norm, pose.direction.z / norm}, fan_);
+    sample(map, origin_, {pose.direction.x / norm, pose.direction.z / norm}, band, fan_);
     for (const Ray& ray : fan_) integrate(ray);
 }
 
@@ -124,6 +135,7 @@ void Survey::mark(int column, int row, Cell value) {
     if (current == Cell::free) --free_count_;
     if (value == Cell::free) ++free_count_;
     current = value;
+    ++revision_;
 }
 
 Vec Survey::center(int column, int row) {
@@ -138,6 +150,7 @@ Survey::Cell Survey::cell(Vec position) const {
 }
 
 void Survey::reset() {
+    ++revision_;
     cells_.fill(Cell::unknown);
     free_count_ = 0;
     origin_ = {};

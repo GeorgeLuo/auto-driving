@@ -1,5 +1,6 @@
 #pragma once
 #include "server/world.hpp"
+#include <atomic>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
@@ -17,8 +18,15 @@ struct CameraFrame {
     std::vector<unsigned char> rgb;
     uint64_t available_us = 0;
 
+    std::string epoch, scenario;
+    uint64_t revision;
+    double seconds;
+    VehiclePose pose;
+    CameraPose camera;
+
     bool matches(const World& world, View angle, int width, int height) const {
-        return world.configuration.map == map && view == angle && size.width == width && size.height == height;
+        return world.configuration.map == map && world.epoch == epoch && world.revision == revision &&
+               view == angle && size.width == width && size.height == height;
     }
 };
 
@@ -29,12 +37,13 @@ public:
     explicit Views(std::unique_ptr<Renderer> renderer);
     ~Views();
     void request(const World& world, View view, int width, int height = 0, uint64_t available_us = 0);
+    // Changing the source may cancel a slow render. Advancing simulation
+    // steps never cancels it, even if the producer is slower than the car.
+    void discard();
     std::optional<CameraFrame> take();
 private:
     struct Job {
         CameraFrame frame;
-        CameraPose camera;
-        VehiclePose pose;
         double radius, steering, lift, pitch;
         bool reverse;
         std::shared_ptr<const CameraSampler> sampler;
@@ -47,10 +56,11 @@ private:
     std::optional<Job> pending_;
     std::optional<CameraFrame> complete_;
     std::exception_ptr failure_;
+    std::atomic_bool obsolete_{false};
     bool stopping_ = false;
     std::thread thread_;
 
     void run();
-    CameraFrame render(Job job) const;
+    std::optional<CameraFrame> render(Job job) const;
 };
 }

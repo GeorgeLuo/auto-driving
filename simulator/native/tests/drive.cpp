@@ -68,6 +68,17 @@ void views(World world) {
         check(frame.rgb.size() == rgb.size(),"Unexpected observer frame dimensions");
         check((frame.rgb == rgb) == (angle == View::front),"Front RGB must match sensor exclusively");
     }
+    auto reversing = world;
+    auto control = world.applied_input();
+    control.forward = false;
+    control.reverse = true;
+    reversing.set_display_motion(0,control);
+    views.request(world,View::follow,160);
+    auto normal = wait(views,world,View::follow).rgb;
+    views.request(reversing,View::follow,160);
+    check(normal != wait(views,reversing,View::follow).rgb,"Missing reverse indication");
+    views.request(reversing,View::front,160);
+    check(rgb == wait(views,reversing,View::front).rgb,"Reverse lamp altered the sensor");
     check(world.native_state() == before && rgb == render_rgb(world,*renderer,160,120),
           "Observer changed sensor or World");
     for (int i=0;i<50;++i) {
@@ -79,25 +90,43 @@ void views(World world) {
     views.request(world,View::overhead,320); // destruction joins even with pending work
 }
 
-// Check the actual spectator assembly in its local frame on level ground.
-// The convex post-contact envelope must cover the tires even at full lock.
+// Observe the actual display geometry. The caller holds the world fixed until
+// wait() joins each request with its result, including the observed eye pose.
 struct BodyProbe final : Renderer {
-    explicit BodyProbe(double r) : radius(r) {}
-    double radius;
+    explicit BodyProbe(const World& w) : world(w) {}
+    const World& world;
+    mutable CameraPose eye{};
     std::string_view id() const override { return "body-probe"; }
-    LinearRgbImage render(const std::shared_ptr<const Map>& scene, const CameraPose&, ImageSize size) const override {
+    LinearRgbImage render(const std::shared_ptr<const Map>& scene, const CameraPose& camera, ImageSize size) const override {
+        using namespace sim::software;
+        eye = camera;
         check(!scene->objects.empty() && scene->objects.back().id == "chaser","Missing display car");
-        double width = 0, front = 0, rear = 0;
-        for (const auto& part : scene->objects.back().asset->visuals) {
-            software::Transform transform(part.offset,part.rotation,part.pitch,part.roll);
+        const auto& car = scene->objects.back();
+        const auto& vehicle = world.configuration.vehicle;
+        const auto state = world.fidelity_state();
+        const auto sensor = world.camera_pose();
+        const double down = sensor.projection.pitch_down;
+        const Ray optical{{0,sensor.position.y,0},{0,-std::sin(down),-std::cos(down)}};
+        const double scale = vehicle.radius/body_radius;
+        const double cap = std::max(body_shell_height*scale,world.configuration.camera_height+camera_cap*scale);
+        const double c = std::cos(state.pitch_up), s = std::sin(state.pitch_up);
+        auto heading = rotate({0,-1},std::cos(car.pose.rotation),std::sin(car.pose.rotation));
+        check(std::hypot(heading.x-sensor.direction.x,heading.z-sensor.direction.z) < 1e-9 &&
+              car.pose.position.x == sensor.position.x && car.pose.position.z == sensor.position.z,
+              "Car and sensor frames disagree");
+        double width = 0, front = 0, rear = 0, height = 0;
+        bool lens = false;
+        bool tires[2][2]{};
+        for (const auto& part : car.asset->visuals) {
+            Transform transform(part.offset,part.rotation,part.pitch,part.roll);
             auto sample = [&](Vec3 vertex) {
-                using namespace sim::software;
                 auto p = part.offset+transform.world_vector(vertex);
-                double gap = circle_clearance({{0,0},{0,-1}},radius,{p.x,p.z},0);
+                double gap = circle_clearance({{0,0},{0,-1}},vehicle.radius,{p.x,p.z},0);
                 check(gap <= 1e-9,"Display car protrudes beyond the post-contact envelope");
                 width = std::max(width,std::abs(p.x));
                 front = std::max(front,-p.z);
                 rear = std::max(rear,p.z);
+                height = std::max(height,p.y-state.lift);
             };
             if (part.mesh) {
                 for (auto p : part.mesh->positions) sample(p);
@@ -106,26 +135,101 @@ struct BodyProbe final : Renderer {
                 for (double y : {0.,part.height}) for (double x : {-.5,.5}) for (double z : {-.5,.5})
                     sample({x*part.width,y,z*part.depth});
             }
+            const auto& finish = part.embedded_material.value();
+            RenderPart visual{part,finish,finish.base_color,transform,{}};
+            if (part.mesh) visual.mesh = std::make_shared<MeshBvh>(*part.mesh);
+            check(!visual.intersect(optical,1e-7*scale,.3*scale,nullptr),"Lens looks through the car");
+            if (part.shape != Shape::cylinder) continue;
+            Vec3 axis = transform.world_vector({0,-1,0});
+            if (part.offset.x == 0 && part.offset.z == 0) {
+                check(std::abs(part.offset.y-sensor.position.y) < 1e-9 && dot(axis,optical.direction) > 1-1e-9,
+                      "Lens height or optical axis");
+                lens = true;
+            }
+            if (part.width < .10*scale) continue;
+            auto hub = part.offset-axis*(part.height/2);
+            double y = hub.y-state.lift;
+            bool steered = -s*y+c*hub.z < 0;
+            double angle = steered ? world.applied_input().steering*vehicle.max_steering_angle : 0;
+            check(std::abs(axis.x-std::cos(angle)) < 1e-9 && std::abs(axis.z+c*std::sin(angle)) < 1e-9 &&
+                  std::abs(c*y+s*hub.z-part.width/2) < .003*scale,"Wheel steering, lift or pitch");
+            tires[steered][hub.x > 0] = true;
         }
-        double scale = radius/body_radius;
         check(width >= (body_half_width-.002)*scale && std::min(front,rear) >= body_half_length*scale-1e-9,
               "Display car smaller than its chassis");
+        for (const auto& pair : tires) check(pair[0] && pair[1],"Missing tire");
+        check(lens && height <= cap+1e-9 && height >= cap-camera_cap*scale,"Missing lens or incorrect rig height");
         return {size,std::vector<double>(3*size.width*size.height)};
     }
 };
 
 void body_scale(Json config, const std::shared_ptr<const AssetCatalog>& assets) {
+    config["vehicle"]["maxSteeringAngleRadians"] = 70*pi/180;
+    config["fidelity"] = {{"raisedFloor",true}};
     for (double radius : {.046,.26}) {
         config["vehicle"]["radius"] = radius;
-        config["vehicle"]["maxSteeringAngleRadians"] = 70*pi/180;
+        if (radius == .046) {
+            config["camera"]["height"] = .09;
+            config["camera"]["pitchDownRadians"] = .18102;
+        } else {
+            config["camera"]["height"] = .16;
+            config["camera"]["pitchDownRadians"] = .049;
+        }
         World w(config,assets);
-        Views views(std::make_unique<BodyProbe>(radius));
-        for (double steering : {-1.,0.,1.}) {
-            w.set_display_motion(0,{false,false,steering,0});
-            views.request(w,View::overhead,160);
-            wait(views,w,View::overhead);
+        Views views(std::make_unique<BodyProbe>(w));
+        auto start = w.pose;
+        for (double distance : {0.,.45,1.05}) {
+            w.pose.position = {start.position.x+distance*start.direction.x,start.position.z+distance*start.direction.z};
+            for (double steering : {-1.,-.5,0.,.5,1.}) {
+                w.set_display_motion(0,{false,false,steering,0});
+                views.request(w,View::overhead,160);
+                wait(views,w,View::overhead);
+            }
         }
     }
+}
+
+void sight_lines(Json config, const std::shared_ptr<const AssetCatalog>& assets) {
+    config["spawn"] = {{"x",0},{"z",0},{"headingRadians",-pi/2}};
+    config["vehicle"]["radius"] = body_radius;
+    config["camera"]["height"] = .206;
+    auto wall = [](const char* id, double x, double z, double yaw) {
+        return Json{{"id",id},{"x",x},{"z",z},{"width",4},{"depth",.1},{"height",2.4},
+                    {"boundary",true},{"rotationRadians",yaw}};
+    };
+    config["map"] = {{"columns",4},{"rows",4},{"obstacles",{wall("back",0,.4,0),wall("side",.4,0,pi/2)}}};
+    auto observe = [](const World& w, View angle) {
+        validate_vehicle_pose(w.pose,w.configuration.vehicle,*w.configuration.map);
+        auto probe = std::make_unique<BodyProbe>(w);
+        auto* result = probe.get();
+        Views views(std::move(probe));
+        views.request(w,angle,160);
+        wait(views,w,angle);
+        return result->eye;
+    };
+    World corner(config,assets);
+    auto eye = observe(corner,View::follow).position;
+    check(eye.z > .25 && eye.z < .34 && eye.y > .8,"Boom crossed rear wall");
+    corner.pose.direction = {-std::sqrt(.5),-std::sqrt(.5)};
+    eye = observe(corner,View::follow).position;
+    check(eye.x > .25 && eye.x < .34 && std::abs(eye.x-eye.z) < 1e-9,"Boom crossed corner");
+
+    // Travel under the drawer of the actual desk asset. The opening is
+    // shorter than the usual follow-camera height but taller than the rig.
+    Json desk{{"id","desk"},{"asset","studio-desk"},{"x",0},{"z",0},{"rotationRadians",0}};
+    config["map"] = {{"columns",4},{"rows",4},{"instances",Json::array({desk})}};
+    config["spawn"]["x"] = .60;
+    config["spawn"]["z"] = .75;
+    config["vehicle"]["speedUnitsPerFrame"] = .0375;
+    World under(config,assets);
+    check(observe(under,View::follow).position.y > .52,"Unnecessary ceiling restriction");
+    under.input = {true,false,0,1};
+    for (int i=0;i<20;++i) under.step();
+    check(std::abs(under.pose.position.z) < 1e-9,"Drive did not reach the desk opening");
+    eye = observe(under,View::follow).position;
+    check(eye.y > .3 && eye.y < .52 && eye.z > .70,"Boom failed to fit beneath drawer");
+    eye = observe(under,View::overhead).position;
+    check(eye.y > .3 && eye.y < .52 && eye.z == under.pose.position.z,"Overhead camera obscured by drawer");
 }
 
 void controls(World initial) {
@@ -224,6 +328,7 @@ int main(int argc, char** argv) {
         auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(argv[2]));
         auto config = read_json(argv[1]);
         body_scale(config,assets);
+        sight_lines(config,assets);
         controls(World(config,assets));
         invalid_view(World(config,assets));
         comparison(config,assets);

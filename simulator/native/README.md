@@ -9,14 +9,14 @@ without Chrome, Node, or a Metrics UI checkout. Select it with
 [Chase Lab](docs/lab.md) is an optional desktop app built on this simulator.
 Drive with WASD, try a 45-second survey sprint or replay the same inputs
 with different [motor lag and floor settings](docs/fidelity.md).
-Open **Controls** with F1 or / for actions in the current view. In Options,
-Tab switches between track and car settings. Click the pen or press **F2**
-to annotate the current view and export a reproducible
+Use F1 or / to open **Controls**. Press I for details or T for a motion
+trace. Tab switches between track and car settings in Options. Click the
+pen or press **F2** to annotate the current view and export a reproducible
 [feedback report](docs/feedback.md). The default server build runs without SDL.
 
 | Experiment | Starting point |
 | --- | --- |
-| Check a close pass beside a round post | [Ground truth at 8×](docs/lab.md#reading-the-drive) and [clearance](docs/rc.md#round-posts-and-clearance) |
+| Check a close pass beside a post or under a desk | [Ground truth close-up](docs/lab.md#reading-the-drive) and [clearance](docs/rc.md#round-posts-and-clearance) |
 | Compare acceleration, coasting, braking and steering response | [RC dynamics](docs/rc.md) and [repeatable drives](docs/replay.md) |
 | Measure point lights, occlusion and materials in a furnished room | [Studio](docs/studio.md) |
 | Vary front resolution and estimated Pi 4 capture latency | [Camera profiles](docs/camera.md) |
@@ -122,8 +122,10 @@ demonstrates named instances, color and material overrides, and two lights.
 
 Give each map its own `scenarioId`. One chaser starts at `spawn` in Chase
 world units (roughly metres). `headingRadians` is `atan2(z, x)`, with
-`-pi/2` facing north. Map dimensions and vehicle radius determine perimeter
-contact. Boxes marked `boundary` supply the visuals.
+`-pi/2` facing north. The [rounded body](docs/rc.md#round-posts-and-clearance)
+rotates with the chaser. The map perimeter is solid. A `boundary` box
+also stops the car at its visible inner face. Changing camera height
+can change whether the rig fits through an opening.
 
 | Setting | What to change |
 | --- | --- |
@@ -182,11 +184,15 @@ Reserve `native-state` for debugging and evaluation.
 
 ## Translation and fidelity
 
-The original motion and box collision model follows Metrics UI commit
-`0854fd07030ac42fb82dd04f20e66384ed71df58`. See the
-[MIT license](METRICS-UI-LICENSE) and [motion reference](tests/reference.json).
+The starting point for Ideal steering, the default layout and the camera
+mount was Metrics UI commit `0854fd07030ac42fb82dd04f20e66384ed71df58`.
+See the [MIT license](METRICS-UI-LICENSE) and original
+[motion reference](tests/reference.json). The [native test](tests/core.cpp)
+retains that fixture for free motion, checks stops against the rounded
+chassis, and compares the reverse path relative to the revised stop.
+Ideal steering also responds to travel shorter than 0.001 U.
+Use the same build and assets to reproduce past contacts and camera frames.
 
-The default geometry and RC-indoor camera mount match that source.
 The software renderer and the original GPU pipeline differ in shading,
 sampling and color conversion. Camera and perception equivalence remain
 unverified. Check [known visual differences](docs/room-run6-gaps.md)
@@ -216,23 +222,27 @@ survey and input replay live above those layers in `src/lab/`.
 - **Objects.** Create `assets/objects/NAME.json` with a `visuals` array of
   boxes, cylinders, ellipsoids or strips. Give each part a material, XYZ
   dimensions (`width`, `height`, `depth`), base center and rotation.
-  Set `collision` to a centered footprint such as
-  `{"type":"box","width":0.5,"depth":0.4}` or
-  `{"type":"circle","diameter":0.38}` in map units. Use `null` for
-  visual-only objects. See the [office chair](assets/objects/office-chair.json),
-  [slalom post](assets/objects/slalom.json) and
-  [clearance model](docs/rc.md#round-posts-and-clearance).
+  For furniture, set `collision` to `{"type":"parts","indices":[0,1,2]}`.
+  List the structural visuals by increasing, zero-based index. The list
+  must be nonempty. The loader uses the part offsets, rotations and
+  heights to prepare [collision solids](docs/rc.md#round-posts-and-clearance).
+  See the [office chair](assets/objects/office-chair.json). Simpler
+  assets can use a centered full-height footprint in map units, such as
+  `{"type":"box","width":0.5,"depth":0.4}` or the [slalom post's](assets/objects/slalom.json)
+  `{"type":"circle","diameter":0.38}`. Use `null` for visual-only objects.
 - **Meshes.** Add a static `.gltf` or `.glb` to `assets/objects/`. Use
   uncompressed triangles, Y up, opaque base-color materials and
   `TEXCOORD_0` for textures. Override a glTF material with
   `"extras":{"nativeMaterial":"NAME"}`. Define the optional footprint
-  under `asset.extras.collision`, as in the [tool case](assets/objects/tool-case.gltf).
+  as a box or circle under `asset.extras.collision`, as in the [tool case](assets/objects/tool-case.gltf).
 - **Renderers.** Implement [Renderer](src/render/renderer.hpp) under
   `src/render/NAME/`. Return row-major linear RGB with 255 as reference
   white and a stable `id()`. Use the [projection grid](src/core/overscan.hpp).
   Register the factory in [renderers.cpp](src/server/renderers.cpp) and
   launch the executable with `--renderer NAME`. CMake discovers the
-  backend's `.cpp` files. The default is `software`.
+  backend's `.cpp` files. The default is `software`. A backend may override
+  `render_preview` to cancel obsolete display work. Agent captures, streams
+  and recorded episodes always require complete renders.
 
 ## Verification and measurement
 

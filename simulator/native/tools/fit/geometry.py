@@ -42,9 +42,6 @@ class Scene:
                                     for obj in self.objects])
         assets = {name: document(NATIVE / 'assets/objects' / f'{name}.json', revision)
                   for name in {obj['asset'] for obj in self.objects}}
-        self.footprints = np.array([
-            [shape['width'], shape['depth']] if shape else [0, 0]
-            for obj in self.objects for shape in [assets[obj['asset']]['collision']]])
         points, owners = [], []
         for obj, index, *fraction in marks['anchors'].values():
             owner = self.names.index(obj)
@@ -59,15 +56,83 @@ class Scene:
         x, z = rotate_xz(self.local[:, 0], self.local[:, 2], yaw)
         return np.column_stack([ox + x, self.local[:, 1], oz + z])
 
-    def clearance(self, poses, placements):
-        """Signed distance to the padded boxes used by validate_vehicle_pose."""
-        ox, oz, yaw = placements.T
-        x, z = rotate_xz(poses[:, 0:1] - ox, poses[:, 1:2] - oz, -yaw)
-        radius = self.map['vehicle']['radius']
-        gaps = np.maximum(np.abs(x) - self.footprints[:, 0] / 2,
-                          np.abs(z) - self.footprints[:, 1] / 2) - radius
-        gaps[:, self.footprints[:, 0] == 0] = np.inf
-        return gaps
+
+def corner_distance(x, z, hx, hz, length, width, c, s):
+    """Distance from the corners of the rotated rectangle to the fixed box."""
+    nearest = np.inf
+    for i in (-length, length):
+        for j in (-width, width):
+            dx = np.maximum(0, abs(x + i*c - j*s) - hx)
+            dz = np.maximum(0, abs(z + i*s + j*c) - hz)
+            nearest = np.minimum(nearest, np.hypot(dx, dz))
+    return nearest
+
+
+class Clearance:
+    """Static fit residuals for the flat room, using native height-filtered solids."""
+
+    def __init__(self, scene, geometry):
+        self.scene = scene
+        bounds = scene.map['map']
+        self.limits = np.array([bounds['columns'], bounds['rows']]) / 2
+        self.half_length = geometry['coreHalfLength']
+        self.half_width = geometry['coreHalfWidth']
+        self.corner = geometry['corner']
+        self.solids = geometry['solids']
+        self.x, self.z, self.yaw, self.hx, self.hz, self.radius = np.array([
+            [p['x'], p['z'], p['rotation'], 0 if p['circular'] else p['width']/2,
+             0 if p['circular'] else p['depth']/2, p['width']/2 if p['circular'] else 0]
+            for p in self.solids]).T
+
+    def penetrations(self, poses):
+        # Each column measures one solid for all fitted poses. A round post
+        # has zero core extent and adds its radius to the bumper radius.
+        px, pz, heading = poses.T
+        length, width = self.half_length, self.half_width
+        x, z = rotate_xz(px[:, None] - self.x, pz[:, None] - self.z, -self.yaw)
+        angle = heading[:, None] + self.yaw
+        c, s = np.cos(angle), np.sin(angle)
+        u, v = -x*c - z*s, x*s - z*c
+        gaps = np.maximum.reduce([
+            abs(x) - self.hx - length*abs(c) - width*abs(s),
+            abs(z) - self.hz - length*abs(s) - width*abs(c),
+            abs(u) - length - self.hx*abs(c) - self.hz*abs(s),
+            abs(v) - width - self.hx*abs(s) - self.hz*abs(c)])
+        # Separating axes are exact for overlapping cores. For disjoint
+        # cores within rounding distance, resolve corner-to-corner passes.
+        rounding = self.corner + self.radius
+        near = (gaps > 0) & (gaps < rounding)
+        if near.any():
+            _, index = np.nonzero(near)
+            hx, hz = self.hx[index], self.hz[index]
+            gaps[near] = np.minimum(
+                corner_distance(x[near], z[near], hx, hz, length, width, c[near], s[near]),
+                corner_distance(u[near], v[near], length, width, hx, hz, c[near], -s[near]))
+        c, s = abs(np.cos(heading)), abs(np.sin(heading))
+        reach = np.column_stack([length*c + width*s, length*s + width*c]) + self.corner
+        return np.maximum(0, np.column_stack([rounding - gaps, abs(poses[:, :2]) + reach - self.limits]))
+
+    def contact_point(self, target, sign, pose):
+        # The annotations identify an outer local Z face. Restrict contact
+        # to a real aligned panel at car height, even on a multi-part asset.
+        yaw = self.scene.placements[target, 2]
+        indices = [i for i, p in enumerate(self.solids)
+                   if p['id'] == self.scene.names[target] and not p['circular']
+                   and abs(self.yaw[i] - yaw) < 1e-9]
+        if not indices:
+            raise ValueError(f'No contact face for {self.scene.names[target]}')
+
+        def face(i):
+            return sign * rotate_xz(self.x[i], self.z[i], -yaw)[1] + self.hz[i]
+
+        i = max(indices, key=face)
+        local_x, _ = rotate_xz(pose[0] - self.x[i], pose[1] - self.z[i], -yaw)
+        c, s = np.cos(pose[2] + yaw), np.sin(pose[2] + yaw)
+        reach = self.half_length*abs(s) + self.half_width*abs(c) + self.corner
+        # Clamp the touching corner to the face, allowing the centre to overhang it.
+        dx = sign * (self.half_width*np.sign(c)*s - self.half_length*np.sign(s)*c)
+        along = np.clip(local_x + dx, -self.hx[i], self.hx[i]) - dx
+        return np.array([self.x[i], self.z[i]]) + rotate_xz(along, sign * (self.hz[i] + reach), yaw)
 
 
 class Observations:

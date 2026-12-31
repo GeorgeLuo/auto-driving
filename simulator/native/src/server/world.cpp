@@ -75,12 +75,11 @@ static Configuration load_configuration(const Json& c, const AssetCatalog& asset
     require_keys(v,{"speedUnitsPerFrame","wheelbase","radius","maxSteeringAngleRadians"});
     VehicleSettings vehicle{number(v,"speedUnitsPerFrame",0,10),number(v,"wheelbase",.001,10),
                             number(v,"radius",.001,10),number(v,"maxSteeringAngleRadians",0,70*pi/180)};
-    if (2*vehicle.radius >= std::min(map.columns,map.rows))
-        throw std::invalid_argument("Vehicle radius must fit inside the map");
 
     const auto& camera = c.at("camera");
     require_keys(camera,{"height","pitchDownRadians","verticalFovDegrees","near","far","barrelDistortion","vignette"});
     double height = number(camera,"height",.001,10);
+    vehicle.camera_height = height;
     Projection projection{number(camera,"pitchDownRadians",-pi/2+.01,pi/2-.01),
                           number(camera,"verticalFovDegrees",10,150),number(camera,"near",.001,10),
                           number(camera,"far",camera.at("near").get<double>()+.001,2000),
@@ -106,9 +105,9 @@ static Configuration load_configuration(const Json& c, const AssetCatalog& asset
 static VehiclePose read_start_pose(const Json& start, const Configuration& configuration) {
     Vec position{number(start,"x",-1000,1000),number(start,"z",-1000,1000)};
     double angle = number(start,"headingRadians",-2*pi,2*pi);
-    Vec direction{std::cos(angle),std::sin(angle)};
-    validate_vehicle_pose(position,configuration.vehicle.radius,*configuration.map,direction);
-    return {position,direction};
+    VehiclePose pose{position,{std::cos(angle),std::sin(angle)}};
+    validate_vehicle_pose(pose,configuration.vehicle,*configuration.map);
+    return pose;
 }
 
 static std::pair<VehiclePose,double> read_tour_start(const Json& start, const Configuration& configuration) {
@@ -135,6 +134,7 @@ void World::start_tour(const Json& overrides) {
     if (!start.contains("steering")) start["steering"] = .57;
     start.update(overrides);
     const auto [tour_pose,steering] = read_tour_start(start,configuration);
+    if (pending_) validate_vehicle_pose(tour_pose,pending_->vehicle,*pending_->map);
     pose = tour_pose;
     last_step = {pose,0,0,0,1,false};
     input = {true,false,steering,1};
@@ -233,8 +233,8 @@ Json World::configure(const Json& patch) {
     Json next = pending_ ? pending_->document : configuration.document;
     next.merge_patch(patch);
     auto candidate = load_configuration(next,*assets);
-    if (candidate.vehicle.radius > configuration.vehicle.radius) validate_start_poses(candidate);
-    validate_vehicle_pose(pose.position,candidate.vehicle.radius,*candidate.map,pose.direction);
+    validate_start_poses(candidate);
+    validate_vehicle_pose(pose,candidate.vehicle,*candidate.map);
     if (playing) pending_ = std::move(candidate);
     else apply_configuration(std::move(candidate));
     return {{"configurationRevision",revision+(playing ? 1 : 0)}, {"effectiveFrameIndex",frame+(playing ? 1 : 0)}};

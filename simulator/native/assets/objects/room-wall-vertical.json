@@ -2,5 +2,5 @@
   "visuals": [
     {"type": "box", "x": 0, "y": 0, "z": 0, "width": 0.18, "depth": 8.18, "height": 2.4, "rotationRadians": 0, "material": "wall"}
   ],
-  "collision": null
+  "collision": {"type":"parts","indices":[0]}
 }

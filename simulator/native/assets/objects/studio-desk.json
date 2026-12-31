@@ -49,5 +49,5 @@
     {"type":"cylinder", "x":-0.66, "y":1.215, "z":0.13, "width":0.174, "height":0.109, "depth":0.174, "rotationRadians":0, "material":"ink"},
     {"type":"cylinder", "x":-0.66, "y":1.205, "z":0.13, "width":0.163, "height":0.012, "depth":0.163, "rotationRadians":0, "material":"opal-light"}
   ],
-  "collision": {"type":"box", "width":2.08, "depth":0.78}
+  "collision": {"type":"parts","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12]}
 }

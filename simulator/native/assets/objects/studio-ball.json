@@ -2,5 +2,10 @@
   "visuals": [
     {"type":"ellipsoid", "x":0, "y":0, "z":0, "width":0.117, "height":0.117, "depth":0.117, "rotationRadians":0, "material":"book-yellow"}
   ],
+  "details": [
+    {"type": "cylinder", "x": 0.0004, "y": 0.0575, "z": -0.0002, "width": 0.1178, "height": 0.0022, "depth": 0.1178, "rotationRadians": 0, "pitchRadians": 0.2, "rollRadians": 0.35, "material": "ink"},
+    {"type": "cylinder", "x": 0.0011, "y": 0.0582, "z": 0, "width": 0.1178, "height": 0.0022, "depth": 0.1178, "rotationRadians": 0, "pitchRadians": 0.1, "rollRadians": 1.3208, "material": "ink"},
+    {"type": "cylinder", "x": 0, "y": 0.0582, "z": -0.0011, "width": 0.1178, "height": 0.0022, "depth": 0.1178, "rotationRadians": 0, "pitchRadians": 1.2708, "material": "ink"}
+  ],
   "collision": {"type":"parts","indices":[0]}
 }

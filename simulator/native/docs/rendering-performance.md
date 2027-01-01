@@ -193,27 +193,39 @@ host rendering and scheduling. These short local runs exercise the
 ### PiCar rendering
 
 These timings cover rendering, camera processing and JPEG encoding at the
-same tour poses, alternating modes with one renderer worker on x86-64 Linux.
+same tour poses, alternating builds with one renderer worker on x86-64
+Linux. Standard and PiCar are from the detailed-surface build. The middle
+column is the preceding PiCar build, available as `picar-v1` for replay.
 Cells give median / p95 / worst milliseconds over 80 frames, or 40 at
 640×480. Use `native-sim-bench --camera-rendering picar` for the stages.
 
-| Map and size | Standard | PiCar |
-| --- | ---: | ---: |
-| switchyard 160×120 | 4.1 / 4.4 / 5.8 | 10.0 / 10.3 / 11.5 |
-| switchyard 320×240 | 15.7 / 17.3 / 17.8 | 35.7 / 37.6 / 38.7 |
-| switchyard 640×480 | 60.3 / 64.0 / 74.1 | 132.1 / 136.1 / 137.8 |
-| room-run6 320×240 | 35.6 / 39.5 / 45.5 | 56.8 / 68.5 / 69.0 |
-| room-run6 640×480 | 136.3 / 153.0 / 154.2 | 217.8 / 250.3 / 252.4 |
-| studio 320×240 | 40.0 / 59.8 / 60.7 | 80.9 / 122.1 / 127.1 |
-| studio 640×480 | 155.1 / 231.8 / 235.3 | 271.4 / 392.4 / 402.9 |
+| Map and size | Standard | Earlier PiCar | PiCar |
+| --- | ---: | ---: | ---: |
+| switchyard 160×120 | 3.8 / 4.0 / 4.4 | 9.8 / 10.3 / 10.7 | 20.8 / 25.4 / 26.0 |
+| switchyard 320×240 | 14.9 / 15.3 / 22.1 | 34.9 / 35.7 / 35.9 | 70.5 / 78.3 / 83.8 |
+| switchyard 640×480 | 58.9 / 61.2 / 71.3 | 130.0 / 131.7 / 133.3 | 252.6 / 280.2 / 284.3 |
+| room-run6 320×240 | 34.9 / 39.5 / 44.2 | 56.7 / 70.9 / 72.7 | 74.3 / 104.5 / 108.1 |
+| room-run6 640×480 | 134.5 / 152.6 / 153.6 | 228.5 / 264.9 / 268.5 | 269.4 / 340.1 / 346.7 |
+| studio 320×240 | 40.4 / 59.8 / 61.2 | 84.6 / 126.6 / 130.1 | 128.6 / 158.9 / 160.6 |
+| studio 640×480 | 158.3 / 231.2 / 232.3 | 282.5 / 407.1 / 412.8 | 417.3 / 512.2 / 526.5 |
+| showcase 320×240 | 37.8 / 41.8 / 43.8 | 71.9 / 85.9 / 87.7 | 67.1 / 75.5 / 77.2 |
+| showcase 640×480 | 149.8 / 160.8 / 160.8 | 320.6 / 353.5 / 355.6 | 244.2 / 263.3 / 265.2 |
 
-PiCar took 1.6 to 2.4 times as long. Camera processing runs on the
+PiCar took 1.6 to 5.5 times as long as Standard. The ratio is highest in Switchyard,
+where Standard has little to shade. Surface patterns, surrounding light and
+refined edges account for most of the difference. Camera processing runs on the
 calling thread. In a separate six-pose check across Switchyard and Studio,
 this stage alone took 31–32 ms at 640×480 and 7–8 ms at 320×240 (medians).
 Ray tracing uses the worker pool. A quarter of the pixels at most receive
 extra rays. This caps sampling work, though the cost per ray still depends
 on the scene. The benchmark's CSV reports median and p90, while this table
 summarizes individual frames.
+
+At 640×480, relative to the preceding PiCar build, median time increased
+by 18% on Room 06, 48% on Studio and 94% on Switchyard. It fell by 24% on
+Showcase. If throughput matters, compare modes on the same trajectory
+and machine. Lower resolution and the original surfaces remain explicit
+choices. The renderer never switches to them to meet a deadline.
 
 ### Desktop refresh
 

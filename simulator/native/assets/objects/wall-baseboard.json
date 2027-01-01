@@ -2,5 +2,10 @@
   "visuals": [
     {"type": "strip", "x": 0, "y": 0, "z": 0, "width": 0.84, "depth": 0.022, "height": 0.046, "rotationRadians": 0, "material": "trim-wood"}
   ],
+  "details": [
+    {"type": "cylinder", "x": -0.42, "y": 0.0455, "z": 0, "width": 0.0224, "height": 0.84, "depth": 0.0224, "rotationRadians": 1.5708, "pitchRadians": 1.5708, "material": "trim-wood"},
+    {"type": "cylinder", "x": -0.42, "y": 0.0072, "z": 0.0122, "width": 0.0144, "height": 0.84, "depth": 0.0144, "rotationRadians": 1.5708, "pitchRadians": 1.5708, "material": "trim-wood"},
+    {"type": "cylinder", "x": -0.42, "y": 0.0072, "z": -0.0122, "width": 0.0144, "height": 0.84, "depth": 0.0144, "rotationRadians": 1.5708, "pitchRadians": 1.5708, "material": "trim-wood"}
+  ],
   "collision": {"type":"parts","indices":[0]}
 }

@@ -95,6 +95,9 @@ Keep the directory together. All files are **non-sensor** evidence.
   locally rendered remote front image and `ground-truth` for spectator
   angles. For front images, `view.image.rendering` names the displayed
   rendering. PiCar displays decoded RGB and records `jpegQuality` too.
+  `surfaceVersion: 2` marks the detailed PiCar renderer. `objectRevision`
+  counts translations up to the displayed frame. It can differ from the
+  current scene during a transition after impact.
   These can differ from the requested options during a switch. The optics
   include the effective vertical field and `fisheyeFovDegrees` (0 for the
   map's conventional lens). Older reports can lack these fields.

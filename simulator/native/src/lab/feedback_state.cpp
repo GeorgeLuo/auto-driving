@@ -36,6 +36,7 @@ Json local_world(const World& world, const Tape* tape) {
                      {"appliedSpeedUnitsPerSecond",motion.applied_speed},{"lagRemainingMs",motion.lag_remaining_ms}};
     if (world.configuration.fidelity.drive_model == "rc")
         fidelity = world.native_state().at("fidelity");
+    if (world.tracks_objects()) fidelity["objectMotion"] = world.object_state();
     return {{"configuration",world.configuration.document},{"frame",world.frame},
             {"simulationTimeSeconds",world.simulation_time},{"pose",vehicle_pose_json(world.pose)},
             {"requested",tape && tape->size() ? recorded_input(tape->input_at(tape->size()-1)) : Json(nullptr)},

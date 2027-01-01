@@ -38,6 +38,7 @@ bool driving_key(SDL_Scancode code) {
 
 Json Options::fidelity() const {
     Json settings = {{"floorTexture",textures[texture]},{"raisedFloor",bool(raised)},{"startupLagMs",delays[lag]}};
+    settings["objectMotion"] = object_motion;
     if (motor) settings["driveModel"] = "rc";
     return settings;
 }
@@ -64,8 +65,12 @@ void Options::adjust(int row, int delta) {
     case 12: rate = cycle(rate,delta,std::size(rates)); break;
     case 13: quality = cycle(quality,delta,std::size(qualities)); break;
     case 14: record = !record; break;
-    case 16: rendering = !rendering; break;
+    case 16:
+        rendering = cycle(rendering,delta,3);
+        if (rendering) last_camera = rendering;
+        break;
     case 17: lens = !lens; break;
+    case 18: object_motion = !object_motion; break;
     }
 }
 
@@ -89,8 +94,9 @@ std::string Options::value(int row) const {
     case 12: return std::to_string(rates[rate])+" HZ";
     case 13: return std::to_string(qualities[quality])+" / 100";
     case 14: return record ? "ON" : "OFF";
-    case 16: return rendering ? "PICAR" : "STANDARD";
+    case 16: return Rendering(rendering) == Rendering::picar_v1 ? "PICAR V1" : rendering ? "PICAR" : "STANDARD";
     case 17: return lens ? "PICAR" : "MAP";
+    case 18: return object_motion ? "ON" : "OFF";
     default: return "";
     }
 }
@@ -174,6 +180,7 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
     if (replay) {
         const auto& a = drive_->world().configuration.fidelity;
         if (a.floor_texture != textures[options_.texture] || a.raised_floor != bool(options_.raised) ||
+            (a.object_motion != options_.object_motion && !drive_->world().object_motion().objects.empty()) ||
             a.startup_lag_ms != delays[options_.lag] || (a.drive_model == "rc") != bool(options_.motor)) {
             auto settings = options_.fidelity();
             settings["driveModel"] = options_.motor ? "rc" : "ideal";
@@ -228,7 +235,7 @@ void Application::activate(int delta) {
     else {
         const int row = option_row(selection_);
         options_.adjust(row,delta);
-        if (row <= 4 || row == 8 || row == 9 || row == 17) preview_ = spawn();
+        if (row <= 4 || row == 8 || row == 9 || row == 17 || row == 18) preview_ = spawn();
     }
 }
 
@@ -336,7 +343,7 @@ void Application::clear_controls() {
 Json Application::navigation() const {
     if (page_ != Page::run) {
         static constexpr const char* menu[] = {"drive","sprint","options","replay"};
-        static constexpr const char* track[] = {"course","floor","seed","raised","lag","width","angle","done"};
+        static constexpr const char* track[] = {"course","floor","seed","raised","lag","width","angle","objectMotion","done"};
         static constexpr const char* car[] = {"motor","lighting","rendering","lens","camera","device","rate","quality",
                                                 "record","done"};
         if (page_ == Page::home)
@@ -398,8 +405,10 @@ Json Application::feedback_context(const fs::path& dir) const {
                        {"directionX",camera.direction.x},{"directionZ",camera.direction.z},
                        {"pitchDownRadians",camera.projection.pitch_down},
                        {"verticalFovDegrees",vertical},{"fisheyeFovDegrees",fisheye}}}};
+        view["image"]["objectRevision"] = f.object_revision;
         if (f.view == View::front) {
             view["image"]["rendering"] = rendering_name(f.rendering);
+            if (f.rendering == Rendering::picar) view["image"]["surfaceVersion"] = 2;
             if (f.jpeg_quality > 0) view["image"]["jpegQuality"] = f.jpeg_quality;
         }
     }
@@ -464,8 +473,11 @@ void Application::key(SDL_Scancode code) {
         // An episode has one camera from start to finish.
         if (recording_) notify("End the recording to change the camera.");
         else {
-            options_.adjust(16,1);
-            if (view_ != View::front) notify(picar() ? "Front camera: PiCar" : "Front camera: standard",1.8);
+            if (picar()) {
+                options_.last_camera = options_.rendering;
+                options_.rendering = int(Rendering::standard);
+            } else options_.rendering = options_.last_camera;
+            if (view_ != View::front) notify("Front camera: "+options_.value(16),1.8);
         }
     }
     if (code == SDL_SCANCODE_T && drive_->mode() != Mode::watch) trace_ = !trace_;
@@ -481,7 +493,7 @@ void Application::key(SDL_Scancode code) {
         if (drive_->comparison()) {
             alternate_ = !alternate_;
         } else if (drive_->mode() == Mode::replay)
-            notify("Change the floor, pad, lag or drivetrain before replay.");
+            notify("Change a physics or floor option before replay.");
         break;
     case SDL_SCANCODE_ESCAPE: home(); break;
     case SDL_SCANCODE_P:
@@ -677,7 +689,7 @@ void Application::update_camera() {
     const auto interval = front ? budget.period_us*budget.slots : 0;
     const auto latency = front ? budget.latency_us() : 0;
     const auto rendering = front ? budget.image.rendering : Rendering::standard;
-    const double quality = rendering == Rendering::picar ? budget.image.quality : 0; // visible in its JPEG
+    const double quality = photographic(rendering) ? budget.image.quality : 0; // visible in its JPEG
     const auto now = monotonic_us();
     const bool changed = w.configuration.map != requested_map_ || angle() != requested_view_ ||
                          w.epoch != requested_epoch_ || w.revision != requested_revision_ ||

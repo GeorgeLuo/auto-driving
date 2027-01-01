@@ -18,6 +18,7 @@ pen or press **F2** to annotate the current view and export a reproducible
 | --- | --- |
 | Check a close pass beside a post or under a desk | [Ground truth close-up](docs/lab.md#reading-the-drive) and [clearance](docs/rc.md#round-posts-and-clearance) |
 | Compare acceleration, coasting, braking and steering response | [RC dynamics](docs/rc.md) and [repeatable drives](docs/replay.md) |
+| Compare a collision with a loose prop and the same prop held fixed | [Object motion](docs/object-motion.md) and [replay](docs/replay.md) |
 | Measure point lights, occlusion and materials in a furnished room | [Studio](docs/studio.md) |
 | Vary front resolution and estimated Pi 4 capture latency | [Camera profiles](docs/camera.md) |
 | Approximate the indoor PiCar front camera | [PiCar rendering](docs/camera.md#picar-rendering) |
@@ -132,7 +133,8 @@ can change whether the rig fits through an opening.
 | --- | --- |
 | `map.instances` | Place an [object](assets/objects/) by `id`, `asset` (filename stem), `x`, `z` and `rotationRadians`. Use up to 1,000 instances and obstacles combined. |
 | `material` or `color` on an instance | Apply one named material to every part, or replace the base RGB color and retain the texture. |
-| `fidelity` | Set [floor texture, raised floor and startup lag](docs/fidelity.md) for a map or a `configure` patch. |
+| `motion` on an instance | Set `massKg` and `friction` for a [movable object](docs/object-motion.md). Unprofiled items stay fixed. |
+| `fidelity` | Set [floor, delay, object motion and drive model](docs/fidelity.md) for a map or a `configure` patch. |
 | `camera.fisheyeFovDegrees` | Optional horizontal equidistant lens angle. See [camera calibration](docs/camera.md#picar-rendering). |
 | `map.floorMaterial` | Select a named floor material. |
 | `materials` | Override `floor`, `obstacle` and `wall` RGB triples. Use `seed` and `textureScale` for floor and obstacle grain. |
@@ -221,6 +223,10 @@ survey and input replay live above those layers in `src/lab/`.
   Procedural textures accept
   a 32-bit unsigned `seed` and `scale` (0.01–100). For an image, use
   `{"kind":"image","file":"textures/label.png"}` relative to `assets/`.
+  [PiCar rendering](docs/camera.md#surfaces-and-light) also reads an optional
+  `finish` (`cardboard`, `concrete`, `paint`, `metal`, `plastic`, `laminate`,
+  `quilt`, `leaf` or `pages`) and `gloss` (0–1). Without a `finish` it
+  follows the texture kind. Standard rendering ignores both.
 - **Objects.** Create `assets/objects/NAME.json` with a `visuals` array of
   boxes, cylinders, ellipsoids or strips. Give each part a material, XYZ
   dimensions (`width`, `height`, `depth`), base center and rotation.
@@ -232,6 +238,10 @@ survey and input replay live above those layers in `src/lab/`.
   assets can use a centered full-height footprint in map units, such as
   `{"type":"box","width":0.5,"depth":0.4}` or the [slalom post's](assets/objects/slalom.json)
   `{"type":"circle","diameter":0.38}`. Use `null` for visual-only objects.
+  An optional `details` array holds more parts of the same kind for
+  PiCar rendering alone. List the visuals that they redraw by increasing
+  index in `replaces`. Details add no collision. Keep them on the surface
+  of the object, as the [photograph test](tests/photograph.cpp) requires.
 - **Meshes.** Add a static `.gltf` or `.glb` to `assets/objects/`. Use
   uncompressed triangles, Y up, opaque base-color materials and
   `TEXCOORD_0` for textures. Override a glTF material with
@@ -307,7 +317,8 @@ simulator/native/build/native-sim-dataset \
   and `valid_for_turn_id`.
 
 For [PiCar rendering](docs/camera.md#picar-rendering), set
-`"rendering": "picar"` in `capture`. The export records the effective
+`"rendering": "picar"` in `capture`. This sets `capture.surface_version` to 2.
+Select `picar-v1` for the original surfaces. The export records the effective
 light level and material seed under `evaluator_metadata.picar`. Set
 `overrides.materials.seed` to vary texture and camera noise. The episode
 `seed` is a label. With the optional wide lens, `camera_intrinsics`
@@ -323,6 +334,9 @@ pitch down. The sensor control is the sampled **command**, including during
 a delay. After each step the evaluator also reports `actuator`. In the
 [RC model](docs/rc.md), it contains the simulated servo position and
 mean signed motor duty expressed as direction and throttle magnitude.
+With `overrides.fidelity.objectMotion` enabled, `evaluator.object_motion`
+records the current positions of profiled objects at each capture. Keep
+these fields separate from the sensor inputs.
 The evaluator also includes `motor_speed_units_per_second` and records
 the RC overrides in its configuration metadata. RC drive, a raised pad
 or positive lag sets `summary.variable_speed_model` and excludes the

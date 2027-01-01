@@ -9,7 +9,8 @@
 namespace {
 constexpr auto usage =
     "usage: native-sim-replay <run.json> [--floor-texture map|plain|wood|carpet]\n"
-    "                         [--startup-lag-ms 0..5000] [--raised-floor true|false] [--drive-model ideal|rc]\n"
+    "                         [--startup-lag-ms 0..5000] [--raised-floor true|false]\n"
+    "                         [--drive-model ideal|rc] [--object-motion true|false]\n"
     "Verify the drive from spawn. Options also compare the same commands under changed fidelity.\n";
 
 sim::Json overrides(int argc, char** argv) {
@@ -31,9 +32,9 @@ sim::Json overrides(int argc, char** argv) {
             }
             if (end != value.size() || !std::isfinite(ms)) throw std::invalid_argument("Invalid --startup-lag-ms");
             result["startupLagMs"] = ms;
-        } else if (option == "--raised-floor") {
+        } else if (option == "--raised-floor" || option == "--object-motion") {
             if (value != "true" && value != "false") throw std::invalid_argument("Expected true or false");
-            result["raisedFloor"] = value == "true";
+            result[option == "--raised-floor" ? "raisedFloor" : "objectMotion"] = value == "true";
         } else throw std::invalid_argument("Unknown option: " + option);
         if (fields == result.size()) throw std::invalid_argument("Duplicate option: " + option);
     }

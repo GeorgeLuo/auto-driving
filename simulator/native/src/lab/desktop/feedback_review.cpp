@@ -362,8 +362,10 @@ Json review_feedback(const fs::path& dir, std::shared_ptr<const AssetCatalog> as
         auto check = [&](const World& a, const World* b) {
             if (same_world && a.frame == view.at("image").at("frame")) {
                 const auto& w = b && view.at("alternate")==true ? *b : a;
-                require(view.at("image").at("pose")==vehicle_pose_json(w.pose) &&
-                        view.at("image").at("simulationTimeSeconds")==w.simulation_time,
+                const auto& image = view.at("image");
+                require((!image.contains("objectRevision") || image.at("objectRevision")==w.object_motion().revision) &&
+                        image.at("pose")==vehicle_pose_json(w.pose) &&
+                        image.at("simulationTimeSeconds")==w.simulation_time,
                         "Feedback image differs from replay");
             }
             if (a.frame <= frame-ticks.size()) return;

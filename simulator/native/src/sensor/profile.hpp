@@ -1,11 +1,10 @@
 #pragma once
+#include "core/image.hpp"
 #include "core/json.hpp"
 #include <cstdint>
 
 namespace sim {
 enum class Device { native, pi4, pi4_busy };
-// How scene light becomes an image. Independent of size, timing and lens.
-enum class Rendering { standard, picar };
 struct CameraMode { const char* name; int width, height; };
 inline constexpr CameraMode camera_modes[] = {
     {"qqvga",160,120}, {"qvga",320,240}, {"wide",640,360}, {"vga",640,480}

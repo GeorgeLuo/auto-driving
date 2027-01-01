@@ -28,10 +28,16 @@ struct Texture {
     TextureWrap wrap_u = TextureWrap::repeat, wrap_v = TextureWrap::repeat;
 };
 
+// Construction that only a photographic image resolves. Automatic follows
+// the texture kind.
+enum class Finish { automatic, cardboard, concrete, paint, metal, plastic, laminate, quilt, leaf, pages };
+
 struct Material {
     std::array<int,3> base_color;
     Texture texture;
     double specular = 0, emission = 0;
+    Finish finish = Finish::automatic;
+    double gloss = -1; // Photographic mirror share, or negative for a default.
 };
 
 struct UV { double u = 0, v = 0; };
@@ -78,6 +84,11 @@ inline bool intersects(const Solid& solid, VerticalBand band) {
 
 struct Asset {
     std::vector<VisualPart> visuals;
+    // Construction parts for photographic images. They add no collision and
+    // stay within reach of the solids they belong to. Some redraw a simple
+    // visual part, which those images then leave out.
+    std::vector<VisualPart> details{};
+    std::vector<size_t> replaced{}; // increasing indices into visuals
     // A legacy centered footprint or a collection of asset-local prisms.
     std::optional<CollisionBox> collision;
     VerticalBand collision_band{0,std::numeric_limits<double>::infinity()};

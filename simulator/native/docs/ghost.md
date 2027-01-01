@@ -4,8 +4,8 @@ Run from the native simulator directory with a local, closed recording and
 a map whose scale, camera, spawn and layout match the experiment.
 
 ```sh
-build/native-sim-ghost compare MAP RECORDING OUT [--receipts] [--camera-rendering standard|picar]
-build/native-sim-ghost fit MAP TRAIN HELDOUT OUT [--receipts] [--camera-rendering standard|picar]
+build/native-sim-ghost compare MAP RECORDING OUT [--receipts] [--camera-rendering standard|picar|picar-v1]
+build/native-sim-ghost fit MAP TRAIN HELDOUT OUT [--receipts] [--camera-rendering standard|picar|picar-v1]
 ```
 
 Use `--camera-rendering picar` for [PiCar rendering](camera.md#picar-rendering)

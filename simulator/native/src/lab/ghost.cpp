@@ -430,7 +430,7 @@ struct Replay {
     Bytes simulated;
     double angle_squared = 0, rgb_sum = 0;
     Rendering rendering;
-    uint64_t rendered_step = 0;
+    uint64_t rendered_step = 0, rendered_objects = 0;
     Replay(World initial, Rendering rendering)
         : world(std::move(initial)), tape(world.configuration.document), rendering(rendering) {}
 
@@ -459,15 +459,17 @@ struct Replay {
             result["abs_heading_error_rad"] = std::abs(angle);
         }
         if (!panels.empty()) {
-            // Intrinsics, map and image size are fixed for this replay.
+            // Intrinsics and image size stay fixed. A contact can move a
+            // prop without moving the camera.
             // Duplicate ticks and stationary poses can reuse one exact
             // simulated view. Score every camera observation independently.
             if (simulated.empty() || rendered.position.x != world.pose.position.x ||
                 rendered.position.z != world.pose.position.z || rendered.direction.x != direction.x ||
-                rendered.direction.z != direction.z ||
+                rendered.direction.z != direction.z || rendered_objects != world.object_motion().revision ||
                 (rendering != Rendering::standard && rendered_step != world.frame)) {
                 auto jpeg = render_jpeg(world,renderer,{size.width,size.height,.8,Device::native,rendering});
                 rendered_step = world.frame;
+                rendered_objects = world.object_motion().revision;
                 simulated = decode_jpeg(jpeg,size);
                 rendered = world.pose;
             }
@@ -619,7 +621,8 @@ Json run_ghost(const Json& map, const fs::path& evaluation, const fs::path& outp
     auto drive = read_drive(evaluation,commands);
     auto motion = read_motion(evaluation,drive);
     Json report = {{"schema","piracer-ghost-report-v1"},{"fps",int(fps)},{"training",nullptr}};
-    if (rendering != Rendering::standard) report["rendering"] = rendering_name(rendering);
+    if (photographic(rendering)) report["rendering"] = rendering_name(rendering);
+    if (rendering == Rendering::picar) report["surfaceVersion"] = 2;
     std::optional<Parameters> fitted;
     if (training) {
         auto train = read_drive(*training,commands);

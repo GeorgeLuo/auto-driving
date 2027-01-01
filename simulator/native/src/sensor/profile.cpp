@@ -18,13 +18,14 @@ const char* device_name(Device device) {
 }
 
 const char* rendering_name(Rendering rendering) {
+    if (rendering == Rendering::picar_v1) return "picar-v1";
     return rendering == Rendering::picar ? "picar" : "standard";
 }
 
 Rendering read_rendering(const std::string& name) {
-    for (auto rendering : {Rendering::standard,Rendering::picar})
+    for (auto rendering : {Rendering::standard,Rendering::picar,Rendering::picar_v1})
         if (name == rendering_name(rendering)) return rendering;
-    throw std::invalid_argument("Expected standard or picar camera rendering");
+    throw std::invalid_argument("Expected standard, picar or picar-v1 camera rendering");
 }
 
 ImageRequest image_request(const Json& options, ImageRequest request) {
@@ -94,7 +95,8 @@ Json CameraBudget::report() const {
         {"width",image.width},{"height",image.height},{"quality",image.quality},
         {"requestedHz",requested_hz},{"periodUs",period_us},{"slots",slots},
         {"scheduledHz",requested_hz/slots},{"modelLatencyUs",latency_us()}};
-    if (image.rendering != Rendering::standard) result["rendering"] = rendering_name(image.rendering);
+    if (photographic(image.rendering)) result["rendering"] = rendering_name(image.rendering);
+    if (image.rendering == Rendering::picar) result["surfaceVersion"] = 2;
     if (image.device != Device::native) {
         result["estimate"] = {{"cores",4},{"otherCoreEquivalents",other_cores},{"clockMHz",clock_mhz},
             {"memoryMBps",bandwidth_mb_s},{"linkMbps",link_mbit_s},{"readoutUs",readout_us},

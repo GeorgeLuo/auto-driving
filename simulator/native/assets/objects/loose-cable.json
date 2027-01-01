@@ -5,5 +5,25 @@
     {"type": "strip", "x": 0.21, "y": 0.001, "z": -0.0635, "width": 0.38438, "depth": 0.012, "height": 0.009, "rotationRadians": 0.044707, "material": "cable-black"},
     {"type": "strip", "x": 0.575, "y": 0.001, "z": -0.0585, "width": 0.35504, "depth": 0.012, "height": 0.009, "rotationRadians": -0.07699, "material": "cable-black"}
   ],
+  "details": [
+    {"type": "cylinder", "x": -0.4919, "y": 0.005, "z": -0.1806, "width": 0.0096, "height": 0.0507, "depth": 0.0096, "rotationRadians": 1.238, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": -0.444, "y": 0.005, "z": -0.1641, "width": 0.0096, "height": 0.0492, "depth": 0.0096, "rotationRadians": 1.2251, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": -0.3977, "y": 0.005, "z": -0.1474, "width": 0.0096, "height": 0.0523, "depth": 0.0096, "rotationRadians": 1.2502, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": -0.3481, "y": 0.005, "z": -0.1309, "width": 0.0096, "height": 0.0602, "depth": 0.0096, "rotationRadians": 1.3013, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": -0.29, "y": 0.005, "z": -0.1149, "width": 0.0096, "height": 0.0704, "depth": 0.0096, "rotationRadians": 1.3234, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": -0.2218, "y": 0.005, "z": -0.0976, "width": 0.0096, "height": 0.0777, "depth": 0.0096, "rotationRadians": 1.337, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": -0.1462, "y": 0.005, "z": -0.0796, "width": 0.0096, "height": 0.0826, "depth": 0.0096, "rotationRadians": 1.3832, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": -0.065, "y": 0.005, "z": -0.0642, "width": 0.0096, "height": 0.0855, "depth": 0.0096, "rotationRadians": 1.46, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.02, "y": 0.005, "z": -0.0548, "width": 0.0096, "height": 0.0907, "depth": 0.0096, "rotationRadians": 1.5701, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.1107, "y": 0.005, "z": -0.0547, "width": 0.0096, "height": 0.0969, "depth": 0.0096, "rotationRadians": 1.6399, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.2074, "y": 0.005, "z": -0.0614, "width": 0.0096, "height": 0.0983, "depth": 0.0096, "rotationRadians": 1.6494, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.3053, "y": 0.005, "z": -0.0691, "width": 0.0096, "height": 0.0947, "depth": 0.0096, "rotationRadians": 1.6026, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.4, "y": 0.005, "z": -0.0721, "width": 0.0096, "height": 0.09, "depth": 0.0096, "rotationRadians": 1.5299, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.49, "y": 0.005, "z": -0.0684, "width": 0.0096, "height": 0.0881, "depth": 0.0096, "rotationRadians": 1.4893, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.5777, "y": 0.005, "z": -0.0613, "width": 0.0096, "height": 0.0873, "depth": 0.0096, "rotationRadians": 1.4726, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.6647, "y": 0.005, "z": -0.0527, "width": 0.0096, "height": 0.0877, "depth": 0.0096, "rotationRadians": 1.481, "pitchRadians": 1.5708, "material": "cable-black"},
+    {"type": "box", "x": -0.4862, "y": 0.0005, "z": -0.1787, "width": 0.03, "height": 0.016, "depth": 0.021, "rotationRadians": -0.3328, "edgeRadius": 0.005, "material": "cable-black"}
+  ],
+  "replaces": [0, 1, 2, 3],
   "collision": null
 }

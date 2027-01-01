@@ -57,6 +57,7 @@ struct RenderPart {
     const std::array<int,3>& color;
     Transform transform;
     std::shared_ptr<const MeshBvh> mesh;
+    bool fitted = false; // a construction detail of a larger part
 
     Bounds bounds() const;
     bool intersect(const Ray& world, double near, double far, Surface* surface) const;

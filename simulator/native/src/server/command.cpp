@@ -24,7 +24,7 @@ int sim::server_command(int argc, char** argv, const std::filesystem::path& defa
             if (flag == "--camera-profile") { profile = true; continue; }
             if (flag == "--benchmark") { benchmark = true; continue; }
             if (flag == "--help") {
-                std::cout << "automa-native-sim [--port N] [--config FILE] [--renderer NAME] [--render FILE.jpg] [--benchmark] [--camera-mode qqvga|qvga|wide|vga] [--device native|pi4|pi4-busy] [--camera-rendering standard|picar] [--camera-profile]\n"; return 0;
+                std::cout << "automa-native-sim [--port N] [--config FILE] [--renderer NAME] [--render FILE.jpg] [--benchmark] [--camera-mode qqvga|qvga|wide|vga] [--device native|pi4|pi4-busy] [--camera-rendering standard|picar|picar-v1] [--camera-profile]\n"; return 0;
             }
             if (i+1 >= argc) throw std::invalid_argument("Missing value for " + flag);
             if (flag == "--port") port = sim::integer_argument(argv[++i],1,65535);

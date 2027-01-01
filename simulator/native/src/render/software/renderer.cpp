@@ -1,8 +1,10 @@
 #include "render/software/renderer.hpp"
 #include "core/lens.hpp"
 #include "core/light.hpp"
+#include "render/software/refinement.hpp"
 #include "core/overscan.hpp"
 #include "render/software/geometry.hpp"
+#include "render/software/photograph.hpp"
 #include "render/software/shadow_grid.hpp"
 #include "render/software/ray_grid.hpp"
 #include "render/software/textures.hpp"
@@ -234,6 +236,7 @@ std::optional<LinearRgbImage> SoftwareRenderer::render_preview(const std::shared
     if (obsolete.load(std::memory_order_relaxed)) return std::nullopt;
     const auto& scene = *map;
     const auto& projection = camera.projection;
+    const bool detailed = projection.photographic && !projection.original_surfaces;
     double pitch = projection.pitch_down, cp = std::cos(pitch), sp = std::sin(pitch);
     double tan_fov = std::tan(projection.vertical_fov_degrees*pi/360);
     double aspect = double(width)/height, near = projection.near, far = projection.far;
@@ -254,7 +257,7 @@ std::optional<LinearRgbImage> SoftwareRenderer::render_preview(const std::shared
         const auto& pose = object.pose;
         double cosine = std::cos(pose.rotation), sine = std::sin(pose.rotation);
         const auto* override = object.material ? &scene.materials.at(*object.material) : nullptr;
-        for (const auto& part : object.asset->visuals) {
+        auto place = [&](const VisualPart& part, bool fitted = false) {
             Vec offset = rotate({part.offset.x,part.offset.z},cosine,sine);
             const auto& material = override ? *override :
                 part.embedded_material ? *part.embedded_material : scene.materials.at(part.material);
@@ -266,21 +269,35 @@ std::optional<LinearRgbImage> SoftwareRenderer::render_preview(const std::shared
             }
             parts.push_back({part,material,object.color ? *object.color : material.base_color,
                 {{pose.position.x+offset.x,part.offset.y,pose.position.z+offset.z},
-                 pose.rotation+part.rotation,part.pitch,part.roll},std::move(mesh)});
+                 pose.rotation+part.rotation,part.pitch,part.roll},std::move(mesh),fitted});
             bounds.push_back(parts.back().bounds());
+        };
+        const auto& asset = *object.asset;
+        if (!detailed) for (const auto& part : asset.visuals) place(part);
+        else {
+            auto replaced = asset.replaced.begin();
+            for (size_t i=0;i<asset.visuals.size();++i) {
+                if (replaced != asset.replaced.end() && *replaced == i) ++replaced;
+                else place(asset.visuals[i]);
+            }
+            for (const auto& part : asset.details) place(part,true);
         }
     }
     const Bvh bvh(bounds);
     for (auto& box : bounds) box.pad();
+    std::optional<RayGrid> eye;
+    // The index pays off for detailed scenes. Tiny scenes keep the BVH,
+    // as do callers without a usable heading for angular projection.
+    if (parts.size() >= 64 && (d.x != 0 || d.z != 0)) eye.emplace(bounds,origin);
+    if (detailed) {
+        if (!photo_ || !photo_->matches(map)) photo_ = std::make_unique<const PhotoStage>(map,parts,bounds);
+        return photograph(scene,parts,bounds,bvh,eye ? &*eye : nullptr,*photo_,camera,size,tiles_,obsolete);
+    }
     // Every committed configuration owns a new map, even when only the camera
     // changes. The weak key also rules out reuse after an address is recycled.
     if (!shadows_ || shadows_->scene.lock() != map)
         shadows_ = std::make_unique<const ShadowCache>(map,bounds);
     const auto& lights = shadows_->lights;
-    std::optional<RayGrid> eye;
-    // The index pays off for detailed scenes. Tiny scenes keep the BVH,
-    // as do callers without a usable heading for angular projection.
-    if (parts.size() >= 64 && (d.x != 0 || d.z != 0)) eye.emplace(bounds,origin);
 
     if (obsolete.load(std::memory_order_relaxed)) return std::nullopt;
     // Colour along one ray. The part is 0 for the sky, 1 for the floor and
@@ -404,34 +421,10 @@ std::optional<LinearRgbImage> SoftwareRenderer::render_preview(const std::shared
     })) return std::nullopt;
     if (!projection.photographic) return image;
 
-    // Add four rays where neighbouring pixels disagree. Rank the edges by
-    // contrast and refine at most a quarter of the frame, which bounds the
-    // work in any scene and does not depend on the order of the tiles.
-    std::vector<float> tone(visible.size());
-    for (size_t i=0;i<tone.size();++i) {
-        const double* c = image.channels.data()+3*i;
-        tone[i] = float(std::sqrt(std::min(4.,.3*c[0]+.59*c[1]+.11*c[2])));
-    }
-    std::vector<unsigned char> edge(visible.size());
-    std::array<size_t,256> ranks{};
-    for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
-        const size_t i = size_t(y)*width+x;
-        float step = 0;
-        // Fine texture is already averaged. On one surface only a print, a
-        // joint or the edge of a shadow is worth more rays.
-        auto compare = [&](size_t j) {
-            const float gap = std::abs(tone[i]-tone[j]);
-            step = std::max(step,visible[i] == visible[j] ? gap-.15f : gap);
-        };
-        if (x) compare(i-1);
-        if (x+1 < width) compare(i+1);
-        if (y) compare(i-width);
-        if (y+1 < height) compare(i+width);
-        edge[i] = static_cast<unsigned char>(std::min(255.f,step*1020));
-        ++ranks[edge[i]];
-    }
-    int threshold = 256;
-    for (size_t count=0;threshold > 12 && count+ranks[threshold-1] <= edge.size()/4;) count += ranks[--threshold];
+    // The original PiCar model casts four complete rays on each selected edge.
+    const auto mask = refinement(image,[&](size_t i) { return visible[i]; });
+    const auto& edge = mask.first;
+    const int threshold = mask.second;
     if (!each_pixel([&](int x, int y) {
         const size_t i = size_t(y)*width+x;
         if (edge[i] < threshold) return;

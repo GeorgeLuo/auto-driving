@@ -14,6 +14,7 @@ using namespace sim;
 using namespace sim::lab;
 using Pixels = std::vector<unsigned char>;
 constexpr ImageRequest standard{160,120,.8};
+constexpr ImageRequest original{160,120,.8,Device::native,Rendering::picar_v1};
 constexpr ImageRequest picar{160,120,.8,Device::native,Rendering::picar};
 
 void check(bool ok, const char* message) {
@@ -119,7 +120,7 @@ void calibration(Json config, const std::shared_ptr<const AssetCatalog>& assets,
           fisheye_vertical_fov(119,{80,480}) == 180 && fisheye_vertical_fov(119,size) == 89.25,
           "Fisheye image circle or field of view");
     World tall(config,assets);
-    for (auto rendering : {Rendering::standard,Rendering::picar}) {
+    for (auto rendering : {Rendering::standard,Rendering::picar,Rendering::picar_v1}) {
         auto rgb = render_rgb(tall,renderer,ImageRequest{80,480,.8,Device::native,rendering});
         check(level(rgb,{80,480},0,0,80,24).mean < 2,"Wrapped fisheye");
     }
@@ -134,6 +135,12 @@ void capture_identity(const Json& config, const std::shared_ptr<const AssetCatal
     check(before == render_rgb(world,renderer,160,120) && look != before,"Default or selected rendering");
     check(render_rgb(world,renderer,standard) == before && world.native_state() == state,"Toggle back");
     check(look == render_rgb(world,*make_renderer("software",4),picar),"Worker count changed an exposure");
+    const auto v1 = render_rgb(world,renderer,original);
+    check(v1 != look && v1 != before && v1 == render_rgb(world,*make_renderer("software",4),original) &&
+          image_request({{"rendering","picar-v1"}}).rendering == Rendering::picar_v1,
+          "Original surfaces, selection or repeatability");
+    check(capture(world,renderer,original).at("sensor") ==
+          stream_frame(world,renderer,original,"camera",0).at("sensor"),"PiCar v1 stream mismatch");
     const auto shot = capture(world,renderer,picar);
     const auto frame = stream_frame(world,renderer,picar,"camera",0);
     const auto& sensor = shot.at("sensor");
@@ -197,12 +204,33 @@ void recordings(const Json& config, const std::shared_ptr<const AssetCatalog>& a
     options.stride = 4;
     options.image = picar;
     const auto manifest = export_episode(tape,work.directory()/"picar",assets,renderer,options);
-    check(manifest.at("rendering") == "picar" && manifest.at("verified") == true,"Episode rendering");
+    check(manifest.at("rendering") == "picar" && manifest.at("surfaceVersion") == 2 && manifest.at("verified") == true,"Episode rendering");
     check(read_recording_file<Pixels>(work.directory()/"picar"/"images"/"000008.jpg",1<<20) == jpegs[8],
           "Recorded JPEG differs from the capture");
     const auto fork = fork_episode(work.directory()/"picar",work.directory()/"fork",8,2,assets,renderer);
     check(fork.at("verified") == true && read_json(work.directory()/"fork"/"a"/"manifest.json").at("rendering") == "picar",
           "Fork changed the camera");
+    // Earlier releases wrote "picar" without a surface version. Recreate
+    // that canonical file, including its checksum, with the original pixels.
+    options.image = original;
+    const auto old_path = work.directory()/"original";
+    auto old = export_episode(tape,old_path,assets,renderer,options);
+    check(old.at("rendering") == "picar-v1" && !old.contains("surfaceVersion"),"Original renderer identifier");
+    old["rendering"] = "picar";
+    old.erase("settingsHash");
+    old["settingsHash"] = recording_checksum(old.dump());
+    write_recording_file(old_path/"manifest.json",old.dump(2)+"\n");
+    const auto branches = work.directory()/"original-fork";
+    check(fork_episode(old_path,branches,8,2,assets,renderer).at("verified") == true &&
+          read_json(branches/"a"/"manifest.json").at("rendering") == "picar-v1",
+          "An older episode changed surfaces");
+    // A version mismatch must not silently select another renderer.
+    old["surfaceVersion"] = 2;
+    old.erase("settingsHash");
+    old["settingsHash"] = recording_checksum(old.dump());
+    write_recording_file(old_path/"manifest.json",old.dump(2)+"\n");
+    rejects([&] { fork_episode(old_path,work.directory()/"invalid",8,2,assets,renderer); },
+            "Accepted a cut with the wrong surface version");
     options.image = standard;
     check(!export_episode(tape,work.directory()/"standard",assets,renderer,options).contains("rendering"),
           "Default manifest changed");
@@ -219,6 +247,8 @@ void recordings(const Json& config, const std::shared_ptr<const AssetCatalog>& a
     };
     check(show(View::front,Rendering::picar) == decode_jpeg(render_jpeg(world,renderer,picar),{160,120}),
           "Display differs from the delivered JPEG");
+    check(show(View::front,Rendering::picar_v1) == decode_jpeg(render_jpeg(world,renderer,original),{160,120}),
+          "Original display differs from the delivered JPEG");
     check(show(View::front,Rendering::standard) == render_rgb(world,renderer,standard),"Standard display");
     for (auto view : {View::follow,View::overhead,View::rear})
         check(show(view,Rendering::picar) == show(view,Rendering::standard),"Rendering reached another view");

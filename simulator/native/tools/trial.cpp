@@ -15,7 +15,7 @@ using namespace sim::lab;
 constexpr auto trial_usage =
     "usage: native-sim-trial export TAPE OUT [--first N] [--steps N] [--stride N]\n"
     "                                      [--width W] [--height H] [--quality Q]\n"
-    "                                      [--camera-rendering standard|picar]\n"
+    "                                      [--camera-rendering standard|picar|picar-v1]\n"
     "       native-sim-trial fork EPISODE OUT --cut N [--steps N] [--a edge|color] [--b edge|color]\n"
     "OUT must be new. Indices are absolute pre-step decisions. Fork defaults to 30 steps.\n";
 

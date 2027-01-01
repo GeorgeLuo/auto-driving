@@ -27,6 +27,8 @@ struct CameraFrame {
     Rendering rendering = Rendering::standard; // front camera only
     double jpeg_quality = 0; // zero for an uncompressed preview
 
+    uint64_t object_revision = 0; // actual scene in this picture, independent of settings
+
     bool matches(const World& world, View angle, int width, int height) const {
         return world.configuration.map == map && world.epoch == epoch && world.revision == revision &&
                view == angle && size.width == width && size.height == height;

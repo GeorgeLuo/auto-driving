@@ -19,9 +19,11 @@ use the following patch.
 | --- | --- | --- |
 | `floorTexture` | Exact string `map`, `plain`, `wood` or `carpet` | `map` |
 | `raisedFloor` | Boolean | `false` |
+| `objectMotion` | Boolean. Enable [loose props](object-motion.md) on contact | `false` |
+| `driveModel` | `ideal` or [`rc`](rc.md) with optional `rc` settings | `ideal` |
 | `startupLagMs` | Finite number in [0, 5000], including fractions | `0` |
 
-All three fields are optional. Omission in a patch keeps the previous value.
+All fields are optional. Omission in a patch keeps the previous value.
 Set a field to its default to turn it off. Unknown fields, wrong types and
 `null` are errors, also in patches. The whole change is validated before it
 can take effect. Patches merge before the next playing tick or apply

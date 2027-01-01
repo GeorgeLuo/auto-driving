@@ -171,6 +171,7 @@ Json transition_json(const StepOutcome& step, double dt_s) {
 Json evaluate(const World& world, Json transition) {
     Json record = {{"classification", "non-sensor"}, {"pose", pose_json(world.pose)},
                    {"transition", std::move(transition)}};
+    if (world.tracks_objects()) record["object_motion"] = world.object_state();
     if (world.configuration.document.contains("fidelity")) {
         const auto f = world.fidelity_state();
         record["fidelity"] = {
@@ -501,7 +502,8 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
         }},
     };
 
-    if (spec.capture.image.rendering == Rendering::picar) {
+    if (photographic(spec.capture.image.rendering)) {
+        if (spec.capture.image.rendering == Rendering::picar) config["capture"]["surface_version"] = 2;
         config["capture"]["rendering"] = rendering_name(spec.capture.image.rendering);
         config["evaluator_metadata"]["picar"] = {
             {"lux", world.configuration.map->light.lux},
@@ -514,6 +516,7 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
             {"floor_texture", f.floor_texture}, {"raised_floor", f.raised_floor},
             {"startup_lag_ms", f.startup_lag_ms}, {"materials", doc.at("materials")},
         };
+        if (f.object_motion) config["evaluator_metadata"]["fidelity"]["object_motion"] = true;
         if (f.drive_model == "rc") {
             auto& evaluator = config["evaluator_metadata"];
             evaluator["fidelity"]["drive_model"] = "rc";

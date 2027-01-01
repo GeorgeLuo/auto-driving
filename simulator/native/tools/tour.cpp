@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
     if (argc < 3 || !sim::output_argument(argv[2])) {
         std::cerr << "usage: native-sim-tour <map.json> <out_dir> [frames] [every] [steering] [width] [height]"
                      " [--x X] [--z Z] [--heading-radians A] [--steering S]"
-                     " [--camera-rendering standard|picar]\n";
+                     " [--camera-rendering standard|picar|picar-v1]\n";
         return 2;
     }
     try {

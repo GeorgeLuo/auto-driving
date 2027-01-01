@@ -66,9 +66,12 @@ struct Before {
     double time, dt;
     std::optional<Input> command, applied;
     VehiclePose start;
+    Json object_motion;
 
-    explicit Before(const World& world)
+    explicit Before(const World& world, bool sampled = true)
         : step(world.frame), time(world.simulation_time), dt(world.next_step_interval()), start(world.pose) {
+        // Only evaluator rows include the loose items at exposure time.
+        if (sampled && world.tracks_objects()) object_motion = world.object_state();
         if (step) {
             command = world.input;
             applied = world.applied_input();
@@ -98,11 +101,15 @@ struct Rows {
                      {"contactLimited",step.contact_limited},{"travelFraction",step.travel_fraction},
                      {"lift",state.lift},{"pitchUpRadians",state.pitch_up},
                      {"appliedSpeed",state.applied_speed},{"motorSpeed",state.motor_speed},{"lagRemainingMs",state.lag_remaining_ms}};
+        if (after.tracks_objects()) {
+            if (!before.object_motion.is_null()) evaluator["objectMotion"] = before.object_motion;
+            evaluator["nextObjectRevision"] = after.object_motion().revision;
+        }
     }
 };
 
 Json manifest(const Tape& tape, const EpisodeOptions& options, const Renderer& renderer,
-              const std::string& source, const std::string& controller, std::uint32_t samples_hash) {
+              const std::string& source, const std::string& controller, std::uint32_t samples_hash, bool original_manifest = false) {
     const auto& image = options.image;
     Json result = {{"schemaVersion",1},{"classification","non-sensor"},
                    {"cameraId","front_camera"},{"imageFormat","image/jpeg"},{"kind",source == "feedback" ? "branch" : "player"},
@@ -113,6 +120,7 @@ Json manifest(const Tape& tape, const EpisodeOptions& options, const Renderer& r
                    {"capture",options.capture},{"samplesHash",samples_hash},
                    {"imageSource",source},{"verified",true},{"trace32",tape.evaluator().at("trace32")}};
     if (image.rendering != Rendering::standard) result["rendering"] = rendering_name(image.rendering);
+    if (image.rendering == Rendering::picar && !original_manifest) result["surfaceVersion"] = 2;
     result["settingsHash"] = recording_checksum(result.dump());
     require(metadata(result.dump()) == result, "Invalid manifest metadata");
     return result;
@@ -170,9 +178,10 @@ Json export_episode(const Tape& tape, const fs::path& output, Catalog assets,
             world.step();
             continue;
         }
-        Before before(world);
+        const bool sample_frame = (i-options.first) % options.stride == 0;
+        Before before(world,sample_frame);
         Bytes jpeg;
-        if ((i-options.first) % options.stride == 0) {
+        if (sample_frame) {
             if (options.recorded_jpeg) {
                 jpeg = options.recorded_jpeg(i);
                 decode(jpeg, options.image);
@@ -245,8 +254,13 @@ std::pair<EpisodeOptions,std::uint32_t> read_options(const fs::path& root, const
     require(source == "recorded" || source == "rerendered", "Expected a player episode");
     require(doc.at("samplesHash").is_number_unsigned(), "Invalid sample checksum");
     auto hash = doc.at("samplesHash").get<std::uint32_t>();
-    auto expected = manifest(tape, options, renderer, source, "player", hash).dump(2) + "\n";
+    // Original PiCar episodes predate detailed surfaces. Verify their exact
+    // manifest before selecting that renderer. Never infer it by trying
+    // different renderings until one happens to match the cut image.
+    const bool original = options.image.rendering == Rendering::picar && !doc.contains("surfaceVersion");
+    auto expected = manifest(tape, options, renderer, source, "player", hash, original).dump(2) + "\n";
     require(bytes == expected, "Episode manifest mismatch");
+    if (original) options.image.rendering = Rendering::picar_v1;
     return {options, hash};
 }
 
@@ -286,9 +300,10 @@ Cut restore(const fs::path& root, const Tape& tape, const EpisodeOptions& option
             state.advance(command);
             continue;
         }
-        Before before(state.world);
+        const bool sample_frame = (i-options.first) % options.stride == 0;
+        Before before(state.world,sample_frame);
         Bytes jpeg;
-        if ((i-options.first) % options.stride == 0) {
+        if (sample_frame) {
             jpeg = read_recording_file<Bytes>(root/episode_image(i), std::min(remaining, max_jpeg));
             remaining -= jpeg.size();
         }

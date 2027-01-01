@@ -103,35 +103,47 @@ void Survey::observe(const Map& map, VehiclePose pose) {
     observe(map,pose,{0,body_shell_height});
 }
 
-void Survey::observe(const Map& map, VehiclePose pose, VerticalBand band) {
+void Survey::observe(const Map& map, VehiclePose pose, VerticalBand band, bool refresh_hits) {
     if (!(band.bottom < band.top)) return;
     double norm = std::hypot(pose.direction.x, pose.direction.z);
     if (!(norm > 0 && std::isfinite(norm) && std::abs(pose.position.x) <= map.columns / 2 &&
           std::abs(pose.position.z) <= map.rows / 2)) return;
     origin_ = pose.position;
     sample(map, origin_, {pose.direction.x / norm, pose.direction.z / norm}, band, fan_);
-    for (const Ray& ray : fan_) integrate(ray);
+    // A return wins over free rays in the same cell. Clear older hits
+    // only along observed segments, without invalidating an unchanged grid.
+    Returns current;
+    for (const Ray& ray : fan_) if (ray.hit) {
+        int x = index(ray.end.x), z = index(ray.end.z);
+        if (!inside(x,z)) continue;
+        if (refresh_hits) current[z*side+x] = true;
+        mark(x,z,Cell::hit);
+    }
+    for (const Ray& ray : fan_) integrate(ray,refresh_hits ? &current : nullptr);
 }
 
-void Survey::integrate(const Ray& ray) {
+void Survey::integrate(const Ray& ray, const Returns* current) {
     Axis x(origin_.x, ray.end.x), z(origin_.z, ray.end.z);
     // Only positive-length crossings are evidence. Skip roundoff at corners
     // and never step past a return to complete a cell or fill between rays.
     double t = 0;
     while (t < 1) {
         double next = std::min({x.next, z.next, 1.0});
-        if (next > t + 1e-12) mark(x.cell, z.cell, Cell::free);
+        if (next > t + 1e-12 && inside(x.cell,z.cell)) {
+            int cell = z.cell*side+x.cell;
+            if (cells_[cell] != Cell::hit || (current && !(*current)[cell]))
+                mark(x.cell,z.cell,Cell::free);
+        }
         if (x.next == next) x.advance();
         if (z.next == next) z.advance();
         t = next;
     }
-    if (ray.hit) mark(index(ray.end.x), index(ray.end.z), Cell::hit);
 }
 
 void Survey::mark(int column, int row, Cell value) {
     if (!inside(column, row)) return;
     Cell& current = cells_[row * side + column];
-    if (current == Cell::hit || current == value) return;
+    if (current == value) return;
     if (current == Cell::free) --free_count_;
     if (value == Cell::free) ++free_count_;
     current = value;

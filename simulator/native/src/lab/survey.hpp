@@ -1,6 +1,7 @@
 #pragma once
 #include "physics/vehicle.hpp"
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <vector>
 
@@ -27,7 +28,8 @@ public:
 
     // The convenience overload uses a reference chassis on level ground.
     void observe(const Map& map, VehiclePose pose);
-    void observe(const Map& map, VehiclePose pose, VerticalBand band);
+    // With loose props, a later clear ray may replace a historical hit.
+    void observe(const Map& map, VehiclePose pose, VerticalBand band, bool refresh_hits = false);
     void reset();
 
     // Row-major, index = row * side + column. Row zero is north.
@@ -42,7 +44,8 @@ public:
     const std::vector<Ray>& fan() const { return fan_; }
 
 private:
-    void integrate(const Ray& ray);
+    using Returns = std::bitset<side * side>;
+    void integrate(const Ray& ray, const Returns* current);
     void mark(int column, int row, Cell value);
 
     std::array<Cell, side * side> cells_{};

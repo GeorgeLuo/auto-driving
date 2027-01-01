@@ -4,5 +4,14 @@
     {"type": "box", "x": 0, "y": 0, "z": 0.46, "width": 0.08, "depth": 0.07, "height": 2.04, "rotationRadians": 0, "material": "door-wood"},
     {"type": "box", "x": 0, "y": 1.98, "z": 0, "width": 0.08, "depth": 0.99, "height": 0.08, "rotationRadians": 0, "material": "door-wood"}
   ],
+  "details": [
+    {"type": "box", "x": 0, "y": 0, "z": -0.4215, "width": 0.026, "height": 1.97, "depth": 0.01, "rotationRadians": 0, "material": "trim-wood"},
+    {"type": "box", "x": -0.042, "y": 0, "z": -0.4605, "width": 0.008, "height": 2.04, "depth": 0.046, "rotationRadians": 0, "edgeRadius": 0.0035, "material": "door-wood"},
+    {"type": "box", "x": 0, "y": 0, "z": 0.4215, "width": 0.026, "height": 1.97, "depth": 0.01, "rotationRadians": 0, "material": "trim-wood"},
+    {"type": "box", "x": -0.042, "y": 0, "z": 0.4605, "width": 0.008, "height": 2.04, "depth": 0.046, "rotationRadians": 0, "edgeRadius": 0.0035, "material": "door-wood"},
+    {"type": "box", "x": 0, "y": 1.97, "z": 0, "width": 0.026, "height": 0.01, "depth": 0.85, "rotationRadians": 0, "material": "trim-wood"},
+    {"type": "box", "x": -0.042, "y": 1.997, "z": 0, "width": 0.008, "height": 0.05, "depth": 0.965, "rotationRadians": 0, "edgeRadius": 0.0035, "material": "door-wood"},
+    {"type": "box", "x": -0.018, "y": 0.9125, "z": 0.4245, "width": 0.03, "height": 0.075, "depth": 0.0016, "rotationRadians": 0, "material": "brass"}
+  ],
   "collision": {"type":"parts","indices":[0,1,2]}
 }

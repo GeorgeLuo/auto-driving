@@ -46,6 +46,11 @@ encode a video for this connection. Scene geometry and materials are
 resolved against the viewer's own installed catalog. Keep the builds
 matched. There is no asset synchronization or content negotiation.
 
+For scenes with [object motion](object-motion.md), every observer reply
+includes `objectMotion` with the complete ordered placements and latches,
+even when settings have stayed the same. This lets a viewer join after an
+impact or skip frames. The camera stream never includes this state.
+
 Only one request can be outstanding. Polling is capped at 30 Hz and can
 be slower depending on the network and local event loop. **RTT** measures
 the observer request through reply receipt on one clock, excluding display

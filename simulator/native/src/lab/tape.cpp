@@ -154,6 +154,18 @@ void Tape::append(const World& world) {
                      pose_.direction.x, pose_.direction.z, state.lift, state.pitch_up,
                      state.lag_remaining_ms, state.applied_speed})
         mix_number(trace_, v);
+    if (world.tracks_objects()) {
+        // Distinguish a bump even when the car ends the tick at the same
+        // point. Latches affect whether a later collision can move a prop.
+        const auto& state = world.object_motion();
+        mix_number(trace_,state.revision);
+        for (const auto& object : state.objects) {
+            mix_number(trace_,object.index);
+            mix_number(trace_,object.position.x);
+            mix_number(trace_,object.position.z);
+            mix(trace_,object.latched);
+        }
+    }
     if (world.configuration.fidelity.drive_model == "rc") {
         auto applied = world.applied_input();
         mix(trace_,direction(applied)+1);
@@ -245,8 +257,11 @@ struct Trial {
             settings["driveModel"] = "rc";
             settings["rc"] = world.configuration.document.at("fidelity").value("rc",Json::object());
         }
-        return {{"fidelity",settings},
-                {"displacement",distance(spawn, world.pose.position)}, {"evaluator",measured.evaluator()}};
+        if (f.object_motion) settings["objectMotion"] = true;
+        Json result = {{"fidelity",settings},{"displacement",distance(spawn,world.pose.position)},
+                       {"evaluator",measured.evaluator()}};
+        if (world.tracks_objects()) result["objectMotion"] = world.object_state();
+        return result;
     }
 };
 }

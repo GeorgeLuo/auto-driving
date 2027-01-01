@@ -8,8 +8,8 @@
 
 int sim::lab::ghost_command(int argc, char** argv, const std::filesystem::path& asset_dir) {
     constexpr auto usage =
-        "usage: native-sim-ghost compare MAP RECORDING OUT [--receipts] [--camera-rendering standard|picar]\n"
-        "       native-sim-ghost fit MAP TRAIN HELDOUT OUT [--receipts] [--camera-rendering standard|picar]\n"
+        "usage: native-sim-ghost compare MAP RECORDING OUT [--receipts] [--camera-rendering standard|picar|picar-v1]\n"
+        "       native-sim-ghost fit MAP TRAIN HELDOUT OUT [--receipts] [--camera-rendering standard|picar|picar-v1]\n"
         "Replay local PiRacer recording directories. OUT must be new.\n"
         "Fit requires independent motion.json in TRAIN. See docs/ghost.md.\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {

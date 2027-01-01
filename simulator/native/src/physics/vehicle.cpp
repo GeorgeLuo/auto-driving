@@ -1,4 +1,6 @@
 #include "physics/vehicle.hpp"
+#include "physics/contact.hpp"
+#include "physics/object_motion.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -83,113 +85,8 @@ static double projected_distance(Vec position, Vec intended, double distance, co
     return std::copysign(available,distance);
 }
 
+using namespace contact;
 namespace {
-constexpr double tolerance = 1e-12;
-
-Vec delta(Vec a, Vec b) { return {a.x-b.x,a.z-b.z}; }
-Vec lateral(Vec axis) { return {-axis.z,axis.x}; }
-double dot(Vec a, Vec b) { return a.x*b.x+a.z*b.z; }
-double norm(Vec p) { return std::sqrt(dot(p,p)); }
-
-struct Chassis {
-    Vec half; // Rectangular core in longitudinal, lateral coordinates.
-    double corner, height;
-
-    explicit Chassis(const VehicleSettings& vehicle) {
-        double scale = vehicle.radius/body_radius;
-        half = {(body_half_length-body_corner)*scale,(body_half_width-body_corner)*scale};
-        corner = body_corner*scale;
-        height = std::max(body_shell_height*scale,vehicle.camera_height+camera_cap*scale);
-    }
-    double reach() const { return norm(half)+corner; }
-};
-
-Vec outside(Vec p, Vec half) {
-    return {p.x-std::clamp(p.x,-half.x,half.x),p.z-std::clamp(p.z,-half.z,half.z)};
-}
-
-// Projection of a rectangle's half extents on a unit separating axis.
-double support(Vec half, Vec direction, Vec axis) {
-    return half.x*std::abs(dot(direction,axis))+half.z*std::abs(dot(lateral(direction),axis));
-}
-
-struct Footprint {
-    Vec center, direction, half;
-    double radius;
-
-    explicit Footprint(const Solid& solid) : center(solid.pose.position) {
-        const auto& shape = solid.shape;
-        if (shape.circular) {
-            direction = {1,0};
-            half = {};
-            radius = shape.width/2;
-        } else {
-            direction = {std::cos(solid.pose.rotation),-std::sin(solid.pose.rotation)};
-            half = {shape.width/2,shape.depth/2};
-            radius = 0;
-        }
-    }
-};
-
-// Motion within a tick (or RC substep) uses the same linear center chord
-// and proportional yaw as the drive integrator. The maximum deviation of
-// a rotating vertex from its endpoint chord is bounded by max|p''| / 8.
-bool separated(const Chassis& car, const Footprint& obstacle,
-               VehiclePose a, VehiclePose b, double angle, double slack) {
-    Vec u = delta(obstacle.center,a.position), v = delta(obstacle.center,b.position);
-    double margin = car.corner + obstacle.radius - slack;
-    auto clear = [&](Vec m, Vec n, double deviation) {
-        double p = dot(u,m), q = dot(v,n);
-        if (p*q < 0) return false;
-        auto limit = [&](Vec direction, Vec axis) {
-            return support(car.half,direction,axis)+support(obstacle.half,obstacle.direction,axis)
-                   +margin+deviation;
-        };
-        return std::abs(p) >= limit(a.direction,m) && std::abs(q) >= limit(b.direction,n);
-    };
-    // Fixed axes in world space. Only the chassis corners rotate.
-    double error = angle*angle*norm(car.half)/8;
-    auto fixed = [&](Vec axis) { return clear(axis,axis,error); };
-    if (obstacle.radius == 0 && (fixed(obstacle.direction) || fixed(lateral(obstacle.direction)))) return true;
-
-    // The other two face normals are fixed in the chassis frame. In that
-    // frame obstacle vertices both translate and rotate about the car.
-    double relative = 0;
-    if (angle != 0) {
-        double reach = std::max(norm(u),norm(v))+norm(obstacle.half);
-        relative = (2*std::abs(angle)*norm(delta(u,v))+angle*angle*reach)/8;
-    }
-    if (clear(a.direction,b.direction,relative) ||
-        clear(lateral(a.direction),lateral(b.direction),relative)) return true;
-
-    // A rounded corner can still clear another corner when all face
-    // projections overlap. Try their closest-point normals at each end.
-    auto corner = [&](Vec p, Vec direction) {
-        Vec n = outside(rotate(p,direction.x,direction.z),car.half);
-        if (n.x == 0 || n.z == 0) return false;
-        double length = norm(n);
-        if (length < margin) return false;
-        return fixed(rotate({n.x/length,n.z/length},direction.x,-direction.z));
-    };
-    if (obstacle.radius > 0) return corner(u,a.direction) || corner(v,b.direction);
-    for (double x : {-obstacle.half.x,obstacle.half.x}) {
-        for (double z : {-obstacle.half.z,obstacle.half.z}) {
-            Vec offset = rotate({x,z},obstacle.direction.x,-obstacle.direction.z);
-            if (corner(delta(u,offset),a.direction) || corner(delta(v,offset),b.direction)) return true;
-        }
-    }
-    return false;
-}
-
-bool inside_room(const Map& map, const Chassis& car, VehiclePose a, VehiclePose b,
-                 double angle, double slack) {
-    double margin = car.corner + angle*angle*norm(car.half)/8 - slack;
-    auto inside = [&](VehiclePose p) {
-        return std::abs(p.position.x)+support(car.half,p.direction,{1,0})+margin <= map.columns/2 &&
-               std::abs(p.position.z)+support(car.half,p.direction,{0,1})+margin <= map.rows/2;
-    };
-    return inside(a) && inside(b);
-}
 
 // Bound the floor under a center or axle throughout an interval. The pad
 // height decreases monotonically with max(|x|,|z|) in its local frame.
@@ -232,59 +129,43 @@ bool clears(const Chassis& car, const VehicleSettings& vehicle, const Map& map,
     return !intersects(solid,{band.bottom+slack,band.top-slack});
 }
 
-struct Sweep {
-    VehiclePose start;
-    Vec travel;
-    double turn, motion;
-
-    VehiclePose at(double t) const {
-        Vec p{start.position.x+travel.x*t,start.position.z+travel.z*t};
-        Vec d = start.direction;
-        if (turn != 0) d = rotate(d,std::cos(turn*t),std::sin(turn*t));
-        return {p,d};
+// Closest core points determine the common normal. Rounding contributes no
+// normal velocity from rotation. At a parallel face use the fastest closing
+// point on the shared edge. Pure vertical contact cannot push horizontally.
+ObjectImpact incident(std::size_t index, const Chassis& car, const Footprint& obstacle,
+                      const Sweep& sweep, double fraction, double seconds) {
+    auto pose = sweep.at(fraction);
+    ObjectImpact hit;
+    if (!separated(car,obstacle,pose,pose,0,1e-9)) return hit;
+    auto consider = [&](Vec arm, Vec gap) {
+        double length = norm(gap);
+        if (std::abs(length-car.corner-obstacle.radius) > 1e-9) return;
+        Vec normal{gap.x/length,gap.z/length};
+        Vec motion{sweep.travel.x+sweep.turn*arm.z,sweep.travel.z-sweep.turn*arm.x};
+        double speed = dot(motion,normal)/seconds;
+        if (speed > hit.speed) hit = {index,normal,speed};
+    };
+    auto difference = [](Vec offset, Vec axis, Vec half) {
+        Vec gap = outside(rotate(offset,axis.x,axis.z),half);
+        return rotate(gap,axis.x,-axis.z);
+    };
+    Vec center = delta(obstacle.center,pose.position);
+    auto vertex = [&](Vec p) {
+        Vec gap = difference(p,pose.direction,car.half);
+        consider(delta(p,gap),gap);
+    };
+    if (obstacle.radius > 0) vertex(center);
+    else for (double i : {-1.,1.}) for (double j : {-1.,1.}) {
+        vertex(delta(center,rotate({i*obstacle.half.x,j*obstacle.half.z},
+                                   obstacle.direction.x,-obstacle.direction.z)));
+        Vec arm = rotate({i*car.half.x,j*car.half.z},pose.direction.x,-pose.direction.z);
+        consider(arm,difference(delta(center,arm),obstacle.direction,obstacle.half));
     }
+    return hit;
+}
 
-    // Skip only intervals certified clear in their entirety. Search the
-    // earlier half first so a transient strike cannot be skipped by bisection.
-    template<class Clear>
-    double first_contact(const Clear& clear) const {
-        auto search = [&](auto&& visit, double lo, VehiclePose a, double hi, VehiclePose b) -> double {
-            if (clear(a,b,(hi-lo)*turn,tolerance)) return 1;
-            double mid = (lo+hi)/2;
-            if ((hi-lo)*motion <= tolerance || mid == lo || mid == hi) return lo;
-            if (lo == 0 && hi == 1) {
-                // Repeated pressure can reach a solid within the very first
-                // length tolerance. Prove that crossing directly, avoiding a
-                // full subdivision on every blocked tick. Leave a roundoff
-                // margin at both poses so tangency or retreat stays free.
-                auto probe = at(tolerance/motion);
-                if (!clear(probe,probe,0,tolerance/4) && clear(a,a,0,tolerance/4)) return 0;
-            }
-            auto p = at(mid);
-            double hit = visit(visit,lo,a,mid,p);
-            return hit < 1 ? hit : visit(visit,mid,p,hi,b);
-        };
-        double hit = search(search,0,start,1,at(1));
-        if (hit == 1) return 1;
-        if (hit*motion <= tolerance) return 0;
-        // Move the numerical contact back to the exterior. This avoids
-        // starting the next tick in penetration and blocking a retreat.
-        auto point = at(hit);
-        if (!clear(point,point,0,0)) {
-            double lo = 0;
-            for (int i=0;i<52 && (hit-lo)*motion > tolerance/16;++i) {
-                double mid = (lo+hit)/2;
-                auto p = at(mid);
-                if (clear(p,p,0,0)) lo = mid;
-                else hit = mid;
-            }
-            hit = lo;
-        }
-        return hit*motion <= tolerance ? 0 : hit;
-    }
-};
-
-double contact_fraction(Vec end, VehiclePose pose, const VehicleSettings& vehicle, double turn, const Map& map) {
+double contact_fraction(Vec end, VehiclePose pose, const VehicleSettings& vehicle, double turn,
+                        const Map& map, ObjectImpact* impact, double seconds) {
     Chassis car(vehicle);
     double reach = car.reach();
     Vec start = pose.position, travel = delta(end,start);
@@ -297,8 +178,10 @@ double contact_fraction(Vec end, VehiclePose pose, const VehicleSettings& vehicl
             return inside_room(map,car,a,b,angle,slack);
         });
     }
-    for_each_solid(map,[&](const ObjectInstance&, const Solid& solid) {
-        if (fraction == 0) return;
+    const ObjectInstance* target = nullptr;
+    std::optional<Footprint> face;
+    for_each_solid(map,[&](const ObjectInstance& object, const Solid& solid) {
+        if (fraction == 0 && !target) return;
         const auto& shape = solid.shape;
         // Use the exact broad bounds of axis-aligned walls before any
         // rotation or interval work. Rotated boxes fit in the summed spans.
@@ -313,8 +196,15 @@ double contact_fraction(Vec end, VehiclePose pose, const VehicleSettings& vehicl
         double entry = sweep.first_contact([&](VehiclePose a, VehiclePose b, double angle, double slack) {
             return clears(car,vehicle,map,solid,obstacle,a,b,angle,slack);
         });
+        if (impact && entry < fraction) {
+            target = object.motion ? &object : nullptr;
+            if (target) face = obstacle;
+        } else if (target && entry == fraction && target != &object) {
+            target = nullptr; // Multiple simultaneous contacts, no impulse.
+        }
         fraction = std::min(fraction,entry);
     });
+    if (target && face) *impact = incident(target-map.objects.data(),car,*face,sweep,fraction,seconds);
     return fraction;
 }
 }
@@ -353,7 +243,9 @@ void validate_vehicle_pose(Vec position, double radius, const Map& map, Vec dire
     validate_vehicle_pose({position,direction},{0,.46,radius,0},map);
 }
 
-StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map) {
+StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map,
+                                  ObjectImpact* impact, double seconds) {
+    if (impact) *impact = {};
     auto [position,direction] = pose;
     double sign = input.forward ? 1 : input.reverse ? -1 : 0;
     double distance = vehicle.speed * input.throttle * sign;
@@ -373,7 +265,7 @@ StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const Ve
             intended = vehicle_motion(position,direction,distance,yaw,next_direction);
         }
     }
-    double swept_fraction = contact_fraction(intended,pose,vehicle,yaw,map);
+    double swept_fraction = contact_fraction(intended,pose,vehicle,yaw,map,impact,seconds);
     Vec next{position.x+(intended.x-position.x)*swept_fraction,
              position.z+(intended.z-position.z)*swept_fraction};
     if (swept_fraction < 1) {
@@ -412,7 +304,8 @@ double motor_travel(double& speed, double force, double loss, double dt) {
 }
 
 // Use the same Chase sign, floor projection and continuous contacts as the ideal bicycle.
-StepOutcome rc_sweep(VehiclePose pose, const Map& map, const VehicleSettings& vehicle, double distance, double curvature) {
+StepOutcome rc_sweep(VehiclePose pose, const Map& map, const VehicleSettings& vehicle, double distance,
+                     double curvature, ObjectImpact* impact, double seconds) {
     auto endpoint = [&](double travel) {
         double half = curvature*travel/2;
         auto heading = rotate(pose.direction,std::cos(half),std::sin(half));
@@ -423,7 +316,7 @@ StepOutcome rc_sweep(VehiclePose pose, const Map& map, const VehicleSettings& ve
         distance = projected_distance(pose.position,end,distance,*map.raised_floor);
         end = endpoint(distance);
     }
-    double fraction = contact_fraction(end,pose,vehicle,curvature*distance,map);
+    double fraction = contact_fraction(end,pose,vehicle,curvature*distance,map,impact,seconds);
     Vec next{pose.position.x+fraction*(end.x-pose.position.x),
              pose.position.z+fraction*(end.z-pose.position.z)};
     double moved = distance*fraction, turn = curvature*moved;
@@ -441,7 +334,9 @@ void wait(double& available, double& timer) {
 }
 
 StepOutcome step_rc(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map,
-                    const RcSettings& rc, double startup_seconds, double dt, RcState& state, Input& applied) {
+                    const RcSettings& rc, double startup_seconds, double dt, RcState& state, Input& applied,
+                    ObjectImpact* impact) {
+    if (impact) *impact = {};
     double duty = std::max(0.,input.throttle-rc.deadband)/(1-rc.deadband);
     int direction = duty>0 && rc.full_speed>0 ? int(input.forward)-int(input.reverse) : 0;
     if (state.request != direction) {
@@ -467,6 +362,7 @@ StepOutcome step_rc(VehiclePose pose, const Input& input, const VehicleSettings&
         int count = std::max(1,int(std::ceil(duration*hz)));
         double h = duration/count;
         for (int i=0;i<count;++i) {
+            double initial_speed = state.speed;
             double distance = motor_travel(state.speed,force,loss,h);
             double steer = servo(elapsed+h/2);
             double curvature = std::tan(steer*vehicle.max_steering_angle)/vehicle.wheelbase;
@@ -475,7 +371,24 @@ StepOutcome step_rc(VehiclePose pose, const Input& input, const VehicleSettings&
                 curvature = std::copysign(rc.lateral_acceleration/(speed*speed),curvature);
                 state.traction_limited = true;
             }
-            auto sweep = rc_sweep(total.pose,map,vehicle,distance,curvature);
+            auto sweep = rc_sweep(total.pose,map,vehicle,distance,curvature,
+                                  total.contact_limited ? nullptr : impact,h);
+            if (impact && !total.contact_limited && impact->speed > 0 && speed != 0) {
+                // Convert the chord's mean closing speed to speed at impact.
+                // Travel is monotonic within a powered or braking substep.
+                double at_hit = initial_speed;
+                if (sweep.travel_fraction > 0) {
+                    double lo = 0, hi = h;
+                    for (int n=0;n<36;++n) {
+                        double t = (lo+hi)/2;
+                        at_hit = initial_speed;
+                        double d = motor_travel(at_hit,force,loss,t);
+                        if (std::abs(d) < std::abs(distance)*sweep.travel_fraction) lo = t;
+                        else hi = t;
+                    }
+                }
+                impact->speed *= std::abs(at_hit/speed);
+            }
             elapsed += h;
             total.pose = sweep.pose;
             total.intended_distance += sweep.intended_distance;

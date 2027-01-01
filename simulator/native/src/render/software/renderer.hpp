@@ -5,7 +5,7 @@
 #include <mutex>
 
 namespace sim {
-namespace software { class MeshBvh; }
+namespace software { class MeshBvh; class PhotoStage; }
 
 class SoftwareRenderer final : public Renderer {
 public:
@@ -23,6 +23,7 @@ private:
     mutable std::mutex render_mutex_;
     mutable software::TilePool tiles_;
     mutable std::unique_ptr<const ShadowCache> shadows_;
+    mutable std::unique_ptr<const software::PhotoStage> photo_;
     mutable std::map<std::weak_ptr<const TriangleMesh>,std::shared_ptr<const software::MeshBvh>,
                      std::owner_less<>> meshes_;
 };

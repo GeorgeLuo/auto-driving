@@ -32,11 +32,35 @@ void add_obstacles(Map& map, const Json& obstacles) {
     }
 }
 
+// Historical centered footprints extend upwards indefinitely. A floor
+// object with that convention would be pinned by a ceiling. Bound its
+// height once from the visual parts in their rolled and pitched poses.
+double motion_top(const Asset& asset) {
+    double declared = asset.collision_band.top;
+    if (!asset.collision || std::isfinite(declared)) return declared;
+    double top = 0;
+    auto include = [&](const VisualPart& part) {
+        double cp = std::cos(part.pitch);
+        double x = cp*std::sin(part.roll), y = cp*std::cos(part.roll), z = -std::sin(part.pitch);
+        if (part.mesh) {
+            for (auto p : part.mesh->positions)
+                top = std::max(top,part.offset.y+x*p.x+y*p.y+z*p.z);
+        } else {
+            double rise = std::abs(x)*part.width/2+std::max(0.,y)*part.height+std::abs(z)*part.depth/2;
+            top = std::max(top,part.offset.y+rise);
+        }
+    };
+    for (const auto& part : asset.visuals) include(part);
+    for (const auto& part : asset.details) include(part);
+    return top > asset.collision_band.bottom ? top : declared;
+}
+
 void add_instances(Map& map, const Json& instances, const AssetCatalog& assets) {
     if (!instances.is_array() || instances.size() > 1000-map.objects.size())
         throw std::invalid_argument("Expected at most 1000 map objects");
+    size_t movable = 0;
     for (const auto& instance : instances) {
-        require_keys(instance,{"id","asset","x","z","rotationRadians","material","color"});
+        require_keys(instance,{"id","asset","x","z","rotationRadians","material","color","motion"});
         auto name = instance.at("asset").get<std::string>();
         auto asset = assets.objects.find(name);
         if (asset == assets.objects.end()) throw std::invalid_argument("Unknown asset: " + name);
@@ -52,6 +76,18 @@ void add_instances(Map& map, const Json& instances, const AssetCatalog& assets) 
                 throw std::invalid_argument("Unknown instance material: " + *object.material);
         }
         if (instance.contains("color")) object.color = rgb_color(instance.at("color"));
+        if (instance.contains("motion")) {
+            const auto& motion = instance.at("motion");
+            require_keys(motion,{"massKg","friction"});
+            const auto& shape = *object.asset;
+            size_t count = shape.solids.size()+shape.collision.has_value();
+            if (++movable > 32) throw std::invalid_argument("Expected at most 32 movable objects");
+            // Count generated slices too. A splayed three-leg stool uses 19.
+            if (count == 0 || count > 32)
+                throw std::invalid_argument("Expected 1 to 32 collision solids for movable object " + object.id);
+            object.motion = MotionProfile{number(motion,"massKg",.02,50),number(motion,"friction",.05,1.5),
+                                          object.pose.position,motion_top(shape)};
+        }
         map.objects.push_back(std::move(object));
     }
 }

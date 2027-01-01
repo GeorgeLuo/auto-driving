@@ -100,19 +100,32 @@ void add_solid(Asset& asset, const VisualPart& part) {
     }
 }
 
+Finish read_finish(const std::string& name) {
+    static const std::unordered_map<std::string,Finish> finishes{
+        {"cardboard",Finish::cardboard}, {"concrete",Finish::concrete}, {"paint",Finish::paint},
+        {"metal",Finish::metal}, {"plastic",Finish::plastic}, {"laminate",Finish::laminate},
+        {"quilt",Finish::quilt}, {"leaf",Finish::leaf}, {"pages",Finish::pages}};
+    const auto found = finishes.find(name);
+    if (found == finishes.end()) throw std::invalid_argument("Unknown material finish: "+name);
+    return found->second;
+}
+
+std::vector<size_t> read_indices(const Json& json, size_t count, const std::string& purpose) {
+    if (!json.is_array() || json.empty()) throw std::invalid_argument("Expected "+purpose+" part indices");
+    std::vector<size_t> indices;
+    for (const auto& value : json) {
+        if (!value.is_number_unsigned() || value >= count || (!indices.empty() && value <= indices.back()))
+            throw std::invalid_argument("Expected increasing "+purpose+" part indices in range");
+        indices.push_back(value.get<size_t>());
+    }
+    return indices;
+}
+
 void read_solids(Asset& asset, const Json& collision) {
     require_keys(collision,{"type","indices"});
     const auto indices = collision.find("indices");
-    if (indices == collision.end() || !indices->is_array() || indices->empty())
-        throw std::invalid_argument("Expected collision part indices");
-    size_t next = 0;
-    for (const auto& value : *indices) {
-        if (!value.is_number_unsigned() || value < next || value >= asset.visuals.size())
-            throw std::invalid_argument("Expected increasing collision part indices in range");
-        const auto index = value.get<size_t>();
-        add_solid(asset,asset.visuals[index]);
-        next = index+1;
-    }
+    if (indices == collision.end()) throw std::invalid_argument("Expected collision part indices");
+    for (size_t index : read_indices(*indices,asset.visuals.size(),"collision")) add_solid(asset,asset.visuals[index]);
 }
 }
 
@@ -135,10 +148,18 @@ bool JsonAssetLoader::supports(const std::filesystem::path& source) const {
 
 Asset JsonAssetLoader::load(const std::filesystem::path& source) const {
     const auto json = read_json(source);
-    require_keys(json,{"visuals","collision"});
+    require_keys(json,{"visuals","details","replaces","collision"});
     if (!json.at("visuals").is_array()) throw std::invalid_argument("Expected an array of visual parts");
     Asset asset;
     for (const auto& part : json.at("visuals")) asset.visuals.push_back(read_part(part));
+    if (json.contains("details")) {
+        if (!json.at("details").is_array()) throw std::invalid_argument("Expected an array of detail parts");
+        for (const auto& part : json.at("details")) asset.details.push_back(read_part(part));
+    }
+    if (json.contains("replaces")) {
+        if (asset.details.empty()) throw std::invalid_argument("Expected details for replaced parts");
+        asset.replaced = read_indices(json.at("replaces"),asset.visuals.size(),"replaced");
+    }
     const auto& collision = json.at("collision");
     if (collision.contains("type") && collision.at("type") == "parts") read_solids(asset,collision);
     else asset.collision = read_collision(collision);
@@ -153,10 +174,12 @@ AssetCatalog load_asset_catalog(const std::filesystem::path& directory) {
     const auto materials = read_json(directory/"materials.json");
     if (!materials.is_object()) throw std::invalid_argument("Expected named materials");
     for (const auto& [name,json] : materials.items()) {
-        require_keys(json,{"baseColor","texture","specular","emission"});
+        require_keys(json,{"baseColor","texture","specular","emission","finish","gloss"});
         Material material{rgb_color(json.at("baseColor")),read_texture(json.at("texture"),directory)};
         if (json.contains("specular")) material.specular = number(json,"specular",0,1);
         if (json.contains("emission")) material.emission = number(json,"emission",0,4);
+        if (json.contains("gloss")) material.gloss = number(json,"gloss",0,1);
+        if (json.contains("finish")) material.finish = read_finish(json.at("finish").get<std::string>());
         catalog.materials.emplace(name,std::move(material));
     }
     for (const auto* name : {"floor","obstacle","wall","sky"})
@@ -170,10 +193,10 @@ AssetCatalog load_asset_catalog(const std::filesystem::path& directory) {
             if (!loader->supports(source)) continue;
             try {
                 auto asset = loader->load(source);
-                for (const auto& part : asset.visuals) {
-                    if (!part.embedded_material && !catalog.materials.count(part.material))
-                        throw std::invalid_argument("Unknown material: " + part.material);
-                }
+                for (const auto* parts : {&asset.visuals,&asset.details})
+                    for (const auto& part : *parts)
+                        if (!part.embedded_material && !catalog.materials.count(part.material))
+                            throw std::invalid_argument("Unknown material: " + part.material);
                 if (!catalog.objects.emplace(source.stem().string(),std::make_shared<const Asset>(std::move(asset))).second)
                     throw std::invalid_argument("Duplicate asset name: " + source.stem().string());
             } catch (const std::exception& error) {

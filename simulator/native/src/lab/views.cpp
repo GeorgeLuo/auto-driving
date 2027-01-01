@@ -216,10 +216,10 @@ void Views::request(const World& world, View view, int width, int height, uint64
     auto state = world.fidelity_state();
     auto applied = world.applied_input();
     if (view != View::front) rendering = Rendering::standard;
-    const bool picar = rendering == Rendering::picar;
+    const bool picar = photographic(rendering);
     Job job{{config.map,world.frame,view,{width,height ? height : width*3/4},{},available_us,
              world.epoch,config.document.at("scenarioId"),world.revision,world.simulation_time,
-             world.pose,world.camera_pose(),rendering,picar ? quality : 0},
+             world.pose,world.camera_pose(),rendering,picar ? quality : 0,world.object_motion().revision},
             config.vehicle.radius,applied.steering*config.vehicle.max_steering_angle,
             state.lift,state.pitch_up,applied.reverse,config.camera_sampler,picar ? world.exposure() : Exposure{}};
     {
@@ -284,8 +284,8 @@ std::optional<CameraFrame> Views::render(Job job) const {
     }
     const auto& sampler = frame.view == View::front || frame.view == View::rear
                         ? *job.sampler : observer_;
-    const bool picar = frame.rendering == Rendering::picar;
-    if (picar) frame.camera.projection.photographic = true;
+    const bool picar = photographic(frame.rendering);
+    frame.camera.projection.set_rendering(frame.rendering);
     auto linear = renderer_->render_preview(scene,frame.camera,frame.size,obsolete_);
     if (obsolete_) return std::nullopt;
     if (!linear) throw std::runtime_error("Missing display frame");

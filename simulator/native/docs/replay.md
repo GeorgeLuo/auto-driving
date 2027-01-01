@@ -20,6 +20,7 @@ run=runs/drive.json
 "$replay" "$run" --raised-floor true
 "$replay" "$run" --floor-texture wood
 "$replay" "$run" --drive-model rc
+"$replay" "$run" --object-motion false
 ```
 
 The first invocation verifies the drive. Each subsequent invocation also
@@ -31,6 +32,7 @@ Omitted options retain the recorded settings.
 | --- | --- | --- |
 | `--startup-lag-ms` | 0 through 5000 simulated milliseconds, including fractional values | 0 |
 | `--raised-floor` | `true` or `false` | `false` |
+| `--object-motion` | `true` or `false` for [profiled props](object-motion.md) | `false` |
 | `--drive-model` | `ideal` or [`rc`](rc.md) | `ideal` |
 | `--floor-texture` | `map`, `plain`, `wood` or `carpet` | `map` |
 
@@ -54,6 +56,7 @@ added to compensate for a delayed start.
 | `displacement` | Straight-line distance from spawn to the final position in world units |
 | `finalPose` | Planar x, z and unit heading vector directionX, directionZ |
 | `peakLift`, `peakAbsPitchRadians` | Maximum lift in world units and maximum absolute pitch in radians relative to level, sampled after each step |
+| `objectMotion` | When tracking loose items, the final displacement revision and ordered positions and latches for that world |
 | `separation` | Final, maximum and root mean square Euclidean distance between the two planar positions at corresponding post-step frames, in world units |
 
 For example, the [116-step test drive](../tests/tape.cpp) on the default
@@ -156,7 +159,8 @@ Version 1 is compact JSON with five fields.
 - `evaluator` holds the recorded non-sensor results, including `trace32`.
   This 32-bit FNV-1a checksum covers the compact configuration, commands
   and per-step outcomes including pose, contact and fidelity state.
-  RC also includes the final motor speed, effective duty and servo position.
+  With movable props the checksum includes each position and latch and
+  the displacement revision. RC also includes the final motor speed, effective duty and servo position.
   It can catch changes hidden by matching endpoints. Collisions are
   possible and it provides no authentication.
 

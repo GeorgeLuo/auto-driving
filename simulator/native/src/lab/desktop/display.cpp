@@ -22,7 +22,8 @@ constexpr Rect tabs[] = {{880,90,188,48},{1068,90,188,48}};
 
 Rect menu_row(int count, int i) {
     if (count == 4) return {944,300+i*68,312,60};
-    return count == 8 ? Rect{880,158+i*65,376,57} : Rect{880,158+i*54,376,47};
+    int stride = 540/count;
+    return {880,158+i*stride,376,stride-7};
 }
 
 Rect option_arrow(Rect row, int direction) {
@@ -51,6 +52,7 @@ std::string difference(const FidelitySettings& own, const FidelitySettings& othe
     add(own.drive_model != other.drive_model,own.drive_model == "rc" ? "RC" : "Ideal");
     add(own.startup_lag_ms != other.startup_lag_ms,decimal_text(own.startup_lag_ms,0)+" ms");
     add(own.raised_floor != other.raised_floor,own.raised_floor ? "pad" : "no pad");
+    add(own.object_motion != other.object_motion,own.object_motion ? "loose" : "fixed");
     add(own.floor_texture != other.floor_texture,own.floor_texture);
     return text;
 }
@@ -70,7 +72,7 @@ std::string option(const Options& o, int row) {
     switch (row) {
     case 8: return o.motor ? "RC car" : "Ideal";
     case 12: return std::to_string(rates[o.rate])+" Hz";
-    case 16: return o.rendering ? "PiCar" : "Standard";
+    case 16: return Rendering(o.rendering) == Rendering::picar_v1 ? "PiCar v1" : o.rendering ? "PiCar" : "Standard";
     case 17: return o.lens ? "PiCar 119" : "Map";
     default: return label(o.value(row));
     }
@@ -284,7 +286,7 @@ void Application::menu() {
         c.center(tab,i ? "Car + video" : "Track",15,selected || controls_.hovered(tab) ? light : grey);
         c.fill({tab.x,tab.y+tab.h-2,tab.w,2},selected ? light : edge);
     }
-    const char* track[] = {"Course","Floor","Seed","Raised pad","Start lag","View size","First view"};
+    const char* track[] = {"Course","Floor","Seed","Raised pad","Start lag","View size","First view","Object motion"};
     const char* car[] = {"Drivetrain","Lighting","Rendering","Lens","RC camera","Device","Sample rate","JPEG quality","Record run"};
     for (int i=0;i<options_count();++i) {
         auto row = menu_row(options_count(),i);
@@ -307,12 +309,14 @@ void Application::menu() {
         c.center({row.x+204,row.y,130,row.h},option(options_,option_row(i)),13,light);
     }
     const char* track_help[] = {"","Changes appearance only","Type a number from 0 to 999",
-        "Adds a driveable platform","From rest or reversal","Spectator views only","Starting camera",""};
+        "Adds a driveable platform","From rest or reversal","Spectator views only","Starting camera",
+        preview_.object_motion().objects.empty() ? "No loose items on this course" : "Loose items shift on impact",""};
     const char* lighting = options_.light == 1 ? "Fast removes lamps and shadows" :
                            options_.light == 2 ? (picar() ? "Dim limits exposure to 20 lux" : "Dim needs PiCar rendering") :
                            "Use the lights in the scene";
     const char* car_help[] = {"RC adds inertia and servo lag",lighting,
-        "PiCar adds its exposure and noise","PiCar spans 119 degrees",
+        Rendering(options_.rendering) == Rendering::picar_v1 ? "Original surfaces and lighting" :
+            "PiCar adds rich surfaces and light","PiCar spans 119 degrees",
         "Front view and saved frames","Pi 4 timing is estimated","Requested capture rate",
         picar() ? "Front view and saved frames" : "Saved frames only","Front images and every input",""};
     c.text(892,739,equipment_ ? car_help[selection_] : track_help[selection_],13,grey);
@@ -652,7 +656,8 @@ void Application::telemetry(int bottom) {
     // recording, pad or device budget. Compress spacing before dropping rows.
     const bool floor = settings.floor_texture != "map" || settings.raised_floor;
     const bool delay = sensor && options_.device && !switching();
-    const int rows = 18+floor+(settings.startup_lag_ms > 0)+settings.raised_floor+delay+
+    const bool props = !w.object_motion().objects.empty();
+    const int rows = 18+floor+props+(settings.startup_lag_ms > 0)+settings.raised_floor+delay+
                      (watch && remote_rtt_us_);
     const int stride = std::clamp((bottom-y-24)/rows,14,20);
     auto row = [&](std::string_view name, const std::string& value, const std::string& asked = {}) {
@@ -694,7 +699,7 @@ void Application::telemetry(int bottom) {
         row("Image",std::to_string(frame_->step)+suffix);
         row("Pixels",std::to_string(frame_->size.width)+" x "+std::to_string(frame_->size.height));
     }
-    if (sensor && picar() && !switching()) row("Rendering","PiCar");
+    if (sensor && picar() && !switching()) row("Rendering",option(options_,16));
     if (delay) row("Est. delay",decimal_text(options_.camera_budget().latency_us()/1000.,1)+" ms");
 
     // A remote host reports what it applied and not what was asked of it.
@@ -711,6 +716,8 @@ void Application::telemetry(int bottom) {
     group("Ground truth","",gold);
     row("Clearance",decimal_text(nearest(w).gap,3)+" U");
     row("Contacts",std::to_string(m.contacts));
+    if (props)
+        row("Item shifts",settings.object_motion ? std::to_string(w.object_motion().revision) : "Fixed");
     const auto p = w.pose.position, d = w.pose.direction;
     row("X, Z",decimal_text(p.x,3)+", "+decimal_text(p.z,3));
     row("Heading",decimal_text(std::atan2(d.z,d.x),3)+" rad");
@@ -841,12 +848,15 @@ int Application::readouts(const Contact& contact) {
     const double total = drive.mode() == Mode::replay ? drive.tape()->size()/w.configuration.fps : 0;
     if (drive.comparison()) {
         const auto& gap = drive.comparison()->gap;
-        const auto row = block(34);
+        const auto row = block(44);
         if (!drive.finished() || drive.verified()) {
-            c.text(row.x+12,row.y+8,drive.finished() ? "RMS" : "Gap",12,grey);
-            c.right(row.x+92,row.y+8,decimal_text(drive.finished() ? gap.rms() : gap.current,2),12,light);
-            c.text(row.x+104,row.y+8,"Peak",12,grey);
-            c.right(row.x+190,row.y+8,decimal_text(gap.peak,2),12,light);
+            // Small nudges can leave gaps of only a few thousandths of a map unit.
+            auto distance = [&](int x, const char* label, double value) {
+                c.center({x,row.y,100,19},label,11,grey);
+                c.center({x,row.y+18,100,21},decimal_text(value,value < 1 ? 3 : 2)+" U",12,light);
+            };
+            distance(row.x,drive.finished() ? "RMS" : "Gap",drive.finished() ? gap.rms() : gap.current);
+            distance(row.x+100,"Peak",gap.peak);
         }
         progress(row,total ? w.simulation_time/total : 1);
     }
@@ -1014,7 +1024,7 @@ void Application::hud() {
         c.right(column.x+column.w-6,75,source,13,light);
         if (sensor && !switching()) {
             c.right(column.x+column.w-6,99,option(options_,10),12,grey);
-            if (picar()) c.right(column.x+column.w-6,121,"PiCar",12,grey);
+            if (picar()) c.right(column.x+column.w-6,121,option(options_,16),12,grey);
         }
     }
 }

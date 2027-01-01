@@ -6,5 +6,16 @@
     {"type": "box", "x": 0, "y": 1.08, "z": 0.01, "width": 0.91, "depth": 0.02, "height": 0.03, "rotationRadians": 0, "material": "black-metal"},
     {"type": "box", "x": 0, "y": 2.18, "z": 0.01, "width": 0.91, "depth": 0.02, "height": 0.03, "rotationRadians": 0, "material": "black-metal"}
   ],
+  "details": [
+    {"type": "box", "x": 0, "y": 1.641, "z": 0.012, "width": 0.86, "height": 0.028, "depth": 0.02, "rotationRadians": 0, "edgeRadius": 0.003, "material": "black-metal"},
+    {"type": "box", "x": 0, "y": 1.052, "z": 0.03, "width": 1, "height": 0.026, "depth": 0.066, "rotationRadians": 0, "edgeRadius": 0.005, "material": "trim-wood"},
+    {"type": "box", "x": 0, "y": 0.992, "z": 0.008, "width": 0.93, "height": 0.06, "depth": 0.016, "rotationRadians": 0, "edgeRadius": 0.003, "material": "trim-wood"},
+    {"type": "box", "x": 0, "y": 2.1975, "z": 0.01, "width": 1, "height": 0.075, "depth": 0.022, "rotationRadians": 0, "edgeRadius": 0.004, "material": "trim-wood"},
+    {"type": "cylinder", "x": -0.42, "y": 2.155, "z": 0.03, "width": 0.036, "height": 0.84, "depth": 0.036, "rotationRadians": 1.5708, "pitchRadians": 1.5708, "material": "linen"},
+    {"type": "box", "x": 0, "y": 1.91, "z": 0.022, "width": 0.83, "height": 0.24, "depth": 0.003, "rotationRadians": 0, "material": "linen"},
+    {"type": "box", "x": 0, "y": 1.905, "z": 0.022, "width": 0.83, "height": 0.014, "depth": 0.009, "rotationRadians": 0, "edgeRadius": 0.003, "material": "enamel"},
+    {"type": "box", "x": -0.475, "y": 1.05, "z": 0.01, "width": 0.058, "height": 1.2, "depth": 0.02, "rotationRadians": 0, "edgeRadius": 0.004, "material": "trim-wood"},
+    {"type": "box", "x": 0.475, "y": 1.05, "z": 0.01, "width": 0.058, "height": 1.2, "depth": 0.02, "rotationRadians": 0, "edgeRadius": 0.004, "material": "trim-wood"}
+  ],
   "collision": null
 }

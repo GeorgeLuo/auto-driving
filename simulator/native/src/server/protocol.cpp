@@ -33,7 +33,7 @@ std::vector<unsigned char> render_rgb(const World& world, const Renderer& render
     if (size.width < 1 || size.height < 1 || size.width > ImageRequest::max_width || size.height > ImageRequest::max_height)
         throw std::invalid_argument("Invalid render dimensions");
     auto camera = world.camera_pose();
-    camera.projection.photographic = true;
+    camera.projection.set_rendering(request.rendering);
     const auto light = renderer.render(world.configuration.map,camera,size);
     if (light.size.width != size.width || light.size.height != size.height)
         throw std::runtime_error("Renderer returned unexpected image dimensions");
@@ -76,7 +76,7 @@ Json stream_frame(const World& world, const Renderer& renderer, const ImageReque
 Json usage() {
     Json camera = {{"supported",true},
         {"actors",{"chaser"}},{"cameras",{"front_camera"}},{"imageFormat","image/jpeg"},
-        {"dropPolicies",{"latest-frame"}},{"renderings",{"standard","picar"}},
+        {"dropPolicies",{"latest-frame"}},{"renderings",{"standard","picar","picar-v1"}},
         {"bounds",{{"width",{ImageRequest::min_width,ImageRequest::max_width}},
                    {"height",{ImageRequest::min_height,ImageRequest::max_height}},
                    {"maxRateHz",{CameraBudget::min_hz,CameraBudget::max_hz}}}}};

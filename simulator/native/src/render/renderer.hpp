@@ -17,6 +17,12 @@ struct Projection {
     // Trace the lens exactly and average light over each pixel's area. The
     // channels then hold linear light with 1 as reference white.
     bool photographic = false;
+    bool original_surfaces = false;
+
+    void set_rendering(Rendering mode) {
+        photographic = sim::photographic(mode);
+        original_surfaces = mode == Rendering::picar_v1;
+    }
 };
 
 struct CameraPose {

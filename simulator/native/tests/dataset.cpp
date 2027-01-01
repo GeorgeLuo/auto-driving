@@ -83,7 +83,7 @@ void check_no_evaluator_leakage(const sim::Json& config, const std::vector<sim::
         "pose", "x", "z", "heading_rad", "headingRadians", "direction_x", "direction_z",
         "yaw_delta_rad", "yaw_rate_rad_s", "signed_displacement", "intended_distance",
         "fidelity", "applied_speed_units_per_second", "lag_remaining_ms", "lift", "pitch_up_radians",
-        "lux", "material_seed", "rendering",
+        "lux", "material_seed", "rendering", "surface_version", "object_motion", "massKg", "friction", "latched",
         "raised_floor", "floor_texture", "startup_lag_ms", "materials", "variable_speed_model",
         "travel_fraction", "contact_limited", "native-state", "native_state", "spawn",
     };
@@ -250,7 +250,8 @@ void test_picar(const std::filesystem::path& default_map,
     check(lens.at("projection") == "equidistant" && lens.at("horizontal_fov_degrees") == 119 &&
           lens.at("vertical_fov_degrees") == 89.25 && lens.at("barrel_distortion") == 0, "Effective lens");
     const auto& photo = result.config.at("evaluator_metadata").at("picar");
-    check(result.config.at("capture").at("rendering") == "picar" && photo.at("lux") == 20 &&
+    check(result.config.at("capture").at("rendering") == "picar" &&
+          result.config.at("capture").at("surface_version") == 2 && photo.at("lux") == 20 &&
           photo.at("material_seed") == scene.at("materials").at("seed"), "Camera provenance");
     check_no_evaluator_leakage(result.config, read_jsonl(out.path / "trajectory.jsonl"));
     sim::World reference(spec.map_document, assets);
@@ -258,6 +259,27 @@ void test_picar(const std::filesystem::path& default_map,
     const auto first = read_bytes(out.path / "images/000000.jpg");
     check(first == std::string(jpeg.begin(), jpeg.end()) && first != read_bytes(out.path / "images/000001.jpg"),
           "PiCar dataset must use the sensor exposure at each step");
+
+    // Straight from Room 06 spawn, the car bumps a loose bag. Object
+    // positions live on the evaluator side even when the image changes.
+    spec_json["map"] = "room-run6.json";
+    spec_json["overrides"] = {{"fidelity",{{"objectMotion",true}}}};
+    spec_json["capture"].update({{"rendering","picar-v1"},{"stride",30}});
+    spec_json["segments"] = {{{"frames",30},{"motion","forward"}}};
+    const auto loose = sim::dataset::load_episode_spec(spec_json,default_map.parent_path());
+    TempDir bumped("bumped");
+    auto shifted = sim::dataset::generate_episode(loose,bumped.path,assets,renderer);
+    const auto rows = read_jsonl(bumped.path/"trajectory.jsonl");
+    check_no_evaluator_leakage(shifted.config,rows);
+    check(shifted.config.at("capture").at("rendering")=="picar-v1" &&
+          !shifted.config.at("capture").contains("surface_version") &&
+          shifted.config.at("evaluator_metadata").at("fidelity").at("object_motion")==true,
+          "Dataset lost original surfaces or motion setting");
+    const auto& initial = rows.front().at("evaluator").at("object_motion");
+    const auto& final = rows.back().at("evaluator").at("object_motion");
+    check(initial.at("revision")==0 && final.at("revision")==1 && initial.at("objects")!=final.at("objects"),
+          "Evaluator did not track displacement");
+    check(!shifted.valid_for_turn_id,"Contact accepted for turn identification");
 }
 
 void test_fidelity(const std::filesystem::path& default_map,

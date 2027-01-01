@@ -105,9 +105,12 @@ the map's camera position, projection and physics.
 | [Ghost comparison](ghost.md) | `--camera-rendering picar` |
 | Dataset spec | `"rendering": "picar"` under `capture` |
 
-Use `standard` in place of `picar` to override a server default. The
-non-sensor `camera-profile` report includes `rendering` for PiCar. The
-agent receives the usual front JPEG, with no new image fields. Starting a
+Use `standard` to override a server default or `picar-v1` for the original
+PiCar surfaces and lighting. Both PiCar modes use the same exposure,
+sensor processing and camera calibration. **G** switches between Standard
+and the last PiCar mode selected. The non-sensor `camera-profile` report
+includes `rendering` for PiCar and `surfaceVersion: 2` for detailed surfaces.
+The agent receives the usual front JPEG, with no new image fields. Starting a
 server directly lets existing clients use the mode without a client flag.
 
 Two independent scene settings complete the look. Both are optional, belong
@@ -117,7 +120,7 @@ to the map document and travel with a tape.
   horizontal field of a centred equidistant lens. The vertical field is
   the horizontal field times height divided by width, capped at 180°.
   A ray beyond the forward hemisphere falls outside the image circle.
-  This overrides the map's vertical field and barrel distortion in both
+  This overrides the map's vertical field and barrel distortion in all
   renderings. Leave it unset to preserve the original calibration. The
   Room 06 photo fitter supports only the original projection.
 - `map.light.lux` (1–100000, default 300) models illuminance at a white
@@ -140,29 +143,65 @@ PY
 
 ### Image model
 
-1. Trace rays through the selected lens. Filter textures over the pixel
-   footprint and refine up to a quarter of the pixels at high-contrast edges.
-2. Convert authored colors to linear light, with extra range for emitters
-   such as lamps and windows.
-3. Model optical softness and glare, then meter the image. Limit the gain
+1. Trace rays through the selected lens and refine up to a quarter of the
+   pixels at high-contrast edges. Draw the [construction details](#surfaces-and-light)
+   of each object, such as casters, zips and door moldings.
+2. Evaluate each surface at the size of its pixel. Convert authored colors
+   to linear light, with extra range for emitters such as lamps and windows.
+3. Light it with the map's lamps and the room around it. Nearby objects
+   block light and return some in their own color.
+4. Model optical softness and glare, then meter the image. Limit the gain
    using the scene's illuminance.
-4. Apply the vignette, color falloff, signal-dependent noise, tone curve,
+5. Apply the vignette, color falloff, signal-dependent noise, tone curve,
    denoising and sharpening. Encode at the requested JPEG quality.
 
 This approximation draws on a small sample of indoor JPEGs under bright
 and dim lighting. The 119° lens is an estimate. The response uses a fixed
 color model and meters each frame independently. It omits gradual exposure
-adaptation, motion blur, rolling shutter and moving reflections from glossy
-floors. Scene materials, camera mounting and lighting still matter. Validate
-policies using physical camera data before drawing hardware conclusions.
+adaptation, motion blur and rolling shutter. Scene materials, camera
+mounting and lighting still matter. Validate policies using physical camera
+data before drawing hardware conclusions.
 
 For the same settings, assets, build and JPEG codec, repeating a simulated
 step yields the same bytes across renderer worker counts. The map's
 `materials.seed` and the step index select the noise pattern. A new step
 changes the noise even at rest. Player episodes keep one rendering for the
-entire recording. A command tape can be re-rendered with either mode.
+entire recording. A command tape can be re-rendered with any mode.
+
+### Surfaces and light
+
+The current `picar` mode gives materials a finish, such as wood grain along the longest
+side of a part, stitched leather, taped cartons, brick with recessed mortar,
+saw-cut concrete and standing carpet pile. Detail fades out as it becomes
+smaller than a pixel. Pile, seams and scratches are drawn into the surface.
+They do not change its outline.
+
+Objects can carry small `details` that only these images show. They never
+add collision. Some replace a simple part, for example twin wheels in
+place of a plain caster. A [geometry test](../tests/photograph.cpp)
+samples the lower 0.26 U of the bundled objects in both directions.
+It checks that details stay near a solid or Standard part (0.0125 U
+tolerance), and that redrawn parts still cover the obstacle (0.06 U
+tolerance). The slalom base retains its 0.38 U diameter. These checks
+allow small trim differences and approximate shapes. Collision, survey
+and evaluation use the same physical solids in every rendering.
+
+The surrounding light is an estimate. It treats nearby parts as boxes, adds
+one bounce of their base color and ignores light that bounces further. The
+ceiling is a plane at the top of the tallest part. Polished floors and
+furniture reflect a blurred copy of the scene at a quarter of the
+resolution. Reflected objects show their plain color without texture.
+
+Patterns, details, occlusion and shadows follow the placement of their
+object. The pattern of the floor stays with the floor. The renderer
+prepares its lights and occluders again whenever the map changes, which
+took 1 to 3.5 ms in the bundled maps. This work also runs after
+[an impact displaces a prop](object-motion.md).
+
+See [extension points](../README.md#native-layout-and-extension-points) to author a
+finish or details.
 
 The [extra host work](rendering-performance.md#picar-rendering) can reduce
 actual camera throughput. The Pi 4 timing estimate above stays the same
-for both renderings. Watch mode renders its own local preview. Pressing
+for all renderings. Watch mode renders its own local preview. Pressing
 **G** there leaves the host and agent stream unchanged.

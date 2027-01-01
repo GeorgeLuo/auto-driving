@@ -40,15 +40,21 @@ Evidence outside this window is discarded.
 | --- | --- |
 | Unknown | No beam has crossed the cell or returned there. Space behind a blocker stays unknown until seen from another direction. |
 | Free | A beam crossed part of this cell on its way to a return or the range limit. |
-| Hit | At least one beam returned in this cell. A hit takes precedence over free evidence, including from later scans. |
+| Hit | At least one beam returned in this cell. A hit takes precedence over other rays in this scan. |
 
 The survey keeps earlier observations and never fills gaps between
 rays. Thin objects can fall between rays. A cell can contain both
 floor and an obstacle edge. **Free area** counts each currently free
 cell once at 0.0025 square world units per cell. It can decrease when a
 later hit replaces a free cell. This estimate gives neither a coverage
-percentage nor a guarantee of vehicle clearance. It assumes static
-geometry, noiseless ranges and exact registration at each sample.
+percentage nor a guarantee of vehicle clearance. It assumes noiseless ranges
+and exact registration at each sample.
+
+In static scenes, returns persist until reset. When tracking [movable
+objects](object-motion.md), the lab passes `refresh_hits=true` to
+`observe`. A later beam crossing an old return can then mark the cell
+free. Moving an object out of sight leaves the old reading in place until
+another scan reaches it.
 
 ## Using and checking the survey
 

@@ -28,7 +28,7 @@ constexpr auto usage =
     "Chase Lab [--runs-dir DIR] [--replay FILE | --connect PORT | --listen PORT [--config FILE] | --smoke-test]\n"
     "Chase Lab --inspect DIR [--from N] [--count N] [--compare DIR] [--runs-dir DIR]\n"
     "Chase Lab --feedback DIR | --verify-feedback DIR\n"
-    "Add --camera-rendering standard|picar to choose the front camera of a drive or host.\n"
+    "Add --camera-rendering standard|picar|picar-v1 to choose the front camera of a drive or host.\n"
     "Chase Lab <command> [arguments]\n"
     "Available commands include automa-native-sim, native-sim-replay, native-sim-trial, native-sim-ghost.\n"
     "Pass --help after a command for its options.\n";
@@ -158,13 +158,19 @@ void smoke(Application& app, bool save) {
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_8); key(SDL_SCANCODE_5); key(SDL_SCANCODE_2);
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT);
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); key(SDL_SCANCODE_RIGHT);
+    for (int i=0;i<3;++i) key(SDL_SCANCODE_DOWN);
+    key(SDL_SCANCODE_RIGHT);
+    events(app);
+    check(!app.world().configuration.fidelity.object_motion,"anchor loose objects");
+    key(SDL_SCANCODE_LEFT);
     std::cerr << "Smoke starting the manual drive\n";
     key(SDL_SCANCODE_ESCAPE); key(SDL_SCANCODE_RETURN); key(SDL_SCANCODE_P);
     key(SDL_SCANCODE_W);
     for (int i=0;i<12;++i) key(SDL_SCANCODE_PERIOD);
     show();
     const auto& config = app.world().configuration;
-    check(config.fidelity.floor_texture == "wood" && config.fidelity.raised_floor &&
+    check(config.fidelity.object_motion && !app.world().object_motion().objects.empty() &&
+          config.fidelity.floor_texture == "wood" && config.fidelity.raised_floor &&
           config.fidelity.startup_lag_ms == 200 && config.document.at("materials").at("seed") == 852,
           "options");
     check(app.drive() && app.world().frame == 12 && app.world().last_step.signed_distance == 0,

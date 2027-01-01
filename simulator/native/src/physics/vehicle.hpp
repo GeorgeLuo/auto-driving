@@ -46,8 +46,10 @@ struct StepOutcome {
     bool contact_limited = false;
 };
 
+struct ObjectImpact;
 StepOutcome step_rc(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map,
-                    const RcSettings& settings, double startup_seconds, double dt, RcState& state, Input& applied);
+                    const RcSettings& settings, double startup_seconds, double dt, RcState& state, Input& applied,
+                    ObjectImpact* impact = nullptr);
 
 // The chassis, shell and camera cap scale with the configured vehicle radius.
 // Camera height itself is an absolute height above the deck in map units.
@@ -64,6 +66,7 @@ double circle_clearance(VehiclePose pose, double car_radius, Vec center, double 
 
 // With no heading, reject only positions blocked for every orientation.
 void validate_vehicle_pose(Vec position, double radius, const Map& map, Vec direction = {});
-StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map);
+StepOutcome step_vehicle_detailed(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map,
+                                  ObjectImpact* impact = nullptr, double seconds = 1);
 VehiclePose step_vehicle(VehiclePose pose, const Input& input, const VehicleSettings& vehicle, const Map& map);
 }

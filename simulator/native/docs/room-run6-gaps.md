@@ -23,7 +23,7 @@ of glare, but the spread around a bright window remains approximate.
 
 ## Leather highlight (frames 31, 42)
 
-`leather` adds a grazing sheen. The ottoman in those frames has a hot, blooming streak along the top edge. A specular lobe, or the same bloom pass, would.
+In Standard, `leather` adds a grazing sheen. The ottoman in those frames has a hot, blooming streak along the top edge. PiCar adds a soft highlight, folds and stitched seams, but the streak stays weaker than in the frames.
 
 ## One image per part (frame 58)
 
@@ -34,7 +34,8 @@ A box has one material, so a printed face is a second thin part rather than a pe
 In Standard the carpet shader samples mottling and cell noise once per
 primary ray. Close views expose the cell pattern and distant oblique views
 can undersample it. PiCar filters several scales of texture over an
-estimated pixel footprint. Individual tufts have no physical depth.
+estimated pixel footprint and keeps the contrast of standing pile at
+grazing angles. Individual tufts still have no physical depth.
 
 ## Hinges (frames 52, 58)
 

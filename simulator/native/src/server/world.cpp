@@ -40,7 +40,7 @@ static RcSettings read_rc(const Json& tuning) {
 }
 
 FidelitySettings read_fidelity(const Json& settings) {
-    require_keys(settings,{"floorTexture","raisedFloor","startupLagMs","driveModel","rc"});
+    require_keys(settings,{"floorTexture","raisedFloor","startupLagMs","driveModel","rc","objectMotion"});
     FidelitySettings result;
     if (settings.contains("floorTexture")) {
         const auto& texture = settings.at("floorTexture");
@@ -52,6 +52,11 @@ FidelitySettings read_fidelity(const Json& settings) {
         if (!settings.at("raisedFloor").is_boolean())
             throw std::invalid_argument("raisedFloor must be a boolean");
         result.raised_floor = settings.at("raisedFloor").get<bool>();
+    }
+    if (settings.contains("objectMotion")) {
+        if (!settings.at("objectMotion").is_boolean())
+            throw std::invalid_argument("objectMotion must be a boolean");
+        result.object_motion = settings.at("objectMotion").get<bool>();
     }
     if (settings.contains("startupLagMs"))
         result.startup_lag_ms = number(settings,"startupLagMs",0,5000);
@@ -106,39 +111,47 @@ static Configuration load_configuration(const Json& c, const AssetCatalog& asset
             std::make_shared<const CameraSampler>(effects),height,fps,std::move(fidelity)};
 }
 
-static VehiclePose read_start_pose(const Json& start, const Configuration& configuration) {
+static VehiclePose read_start_pose(const Json& start, const Configuration& configuration, const Map& map) {
     Vec position{number(start,"x",-1000,1000),number(start,"z",-1000,1000)};
     double angle = number(start,"headingRadians",-2*pi,2*pi);
     VehiclePose pose{position,{std::cos(angle),std::sin(angle)}};
-    validate_vehicle_pose(pose,configuration.vehicle,*configuration.map);
+    validate_vehicle_pose(pose,configuration.vehicle,map);
     return pose;
 }
 
-static std::pair<VehiclePose,double> read_tour_start(const Json& start, const Configuration& configuration) {
+static std::pair<VehiclePose,double> read_tour_start(const Json& start, const Configuration& configuration, const Map& map) {
     require_keys(start,{"x","z","headingRadians","steering"});
-    return {read_start_pose(start,configuration),number(start,"steering",-1,1)};
+    return {read_start_pose(start,configuration,map),number(start,"steering",-1,1)};
 }
 
 static VehiclePose validate_start_poses(const Configuration& configuration) {
     const auto& document = configuration.document;
     const auto& spawn = document.at("spawn");
     require_keys(spawn,{"x","z","headingRadians"});
-    if (document.contains("tour")) read_tour_start(document.at("tour"),configuration);
-    return read_start_pose(spawn,configuration);
+    if (document.contains("tour")) read_tour_start(document.at("tour"),configuration,*configuration.map);
+    return read_start_pose(spawn,configuration,*configuration.map);
 }
 
 World::World(const Json& document, std::shared_ptr<const AssetCatalog> catalog)
     : epoch(new_epoch()), configuration(load_configuration(document,*catalog)),
       pose(validate_start_poses(configuration)), last_step{pose,0,0,0,1,false},
-      assets(std::move(catalog)) {}
+      assets(std::move(catalog)), objects_(initial_objects(*configuration.map)) {}
 
 void World::start_tour(const Json& overrides) {
     const auto& document = configuration.document;
     auto start = document.value("tour",document.at("spawn"));
     if (!start.contains("steering")) start["steering"] = .57;
     start.update(overrides);
-    const auto [tour_pose,steering] = read_tour_start(start,configuration);
-    if (pending_) validate_vehicle_pose(tour_pose,pending_->vehicle,*pending_->map);
+    auto initial = initial_objects(*configuration.map);
+    auto scene = position_objects(configuration.map,initial);
+    const auto [tour_pose,steering] = read_tour_start(start,configuration,*scene);
+    if (pending_) {
+        auto pending_scene = position_objects(pending_->map,initial);
+        validate_vehicle_pose(tour_pose,pending_->vehicle,*pending_scene);
+        pending_->map = std::move(pending_scene);
+    }
+    configuration.map = std::move(scene);
+    objects_ = std::move(initial);
     pose = tour_pose;
     last_step = {pose,0,0,0,1,false};
     input = {true,false,steering,1};
@@ -214,17 +227,27 @@ void World::step() {
     const double interval = next_step_interval();
     if (pending_) apply_configuration(std::move(*pending_));
     const auto& f = configuration.fidelity;
+    ObjectImpact hit;
+    auto impact = f.object_motion && !objects_.objects.empty() ? &hit : nullptr;
+    bool approaching = !last_step.contact_limited && applied_speed_ != 0;
     if (f.drive_model == "rc") {
         last_step = step_rc(pose,input,configuration.vehicle,*configuration.map,f.rc,
-                            f.startup_lag_ms/1000,interval,rc_,applied_);
+                            f.startup_lag_ms/1000,interval,rc_,applied_,impact);
     } else {
         applied_ = drive_input(interval);
-        last_step = step_vehicle_detailed(pose,applied_,configuration.vehicle,*configuration.map);
+        double active = interval;
+        if (impact && applied_.throttle > 0) active *= applied_.throttle/input.throttle;
+        last_step = step_vehicle_detailed(pose,applied_,configuration.vehicle,*configuration.map,impact,active);
         if (drive_direction_ == 0 || applied_.throttle == 0)
             applied_ = {false,false,input.steering,0};
     }
     applied_speed_ = last_step.signed_distance*configuration.fps;
     pose = last_step.pose;
+    // A car already pressed against a surface has no incoming momentum.
+    // Retain a real approach ending exactly at the preceding tick boundary.
+    if (last_step.signed_distance == 0 && !approaching) hit = {};
+    if (hit.speed > 0 || (objects_.revision && last_step.signed_distance != 0))
+        apply_impact(configuration.map,objects_,pose,configuration.vehicle,hit);
     ++frame;
     applied_command_sequence = command_sequence;
     simulation_time += interval;
@@ -238,10 +261,54 @@ Json World::configure(const Json& patch) {
     next.merge_patch(patch);
     auto candidate = load_configuration(next,*assets);
     validate_start_poses(candidate);
+    if (objects_.revision) candidate.map = position_objects(candidate.map,objects_);
     validate_vehicle_pose(pose,candidate.vehicle,*candidate.map);
     if (playing) pending_ = std::move(candidate);
     else apply_configuration(std::move(candidate));
     return {{"configurationRevision",revision+(playing ? 1 : 0)}, {"effectiveFrameIndex",frame+(playing ? 1 : 0)}};
+}
+
+Json World::object_state() const {
+    Json entries = Json::array();
+    for (const auto& object : objects_.objects) {
+        entries.push_back({{"index",object.index},{"x",object.position.x},{"z",object.position.z},
+                           {"latched",object.latched}});
+    }
+    return {{"revision",objects_.revision},{"objects",std::move(entries)}};
+}
+
+void World::set_display_objects(const Json& state) {
+    require_keys(state,{"revision","objects"});
+    const auto& entries = state.at("objects");
+    if (!state.at("revision").is_number_unsigned() || !entries.is_array() ||
+        entries.size() != objects_.objects.size())
+        throw std::invalid_argument("Invalid object motion state");
+    auto next = objects_;
+    next.revision = state.at("revision").get<uint64_t>();
+    if (next.revision > frame || (entries.empty() && next.revision))
+        throw std::invalid_argument("Invalid object motion revision");
+    double distance = 0;
+    std::size_t changes = 0;
+    for (std::size_t i=0;i<entries.size();++i) {
+        auto& object = next.objects[i];
+        const auto& value = entries[i];
+        require_keys(value,{"index","x","z","latched"});
+        if (!value.at("index").is_number_unsigned() || value.at("index") != object.index ||
+            !value.at("latched").is_boolean())
+            throw std::invalid_argument("Invalid object motion entry");
+        object.position = {number(value,"x",-1000,1000),number(value,"z",-1000,1000)};
+        object.latched = value.at("latched").get<bool>();
+        auto origin = configuration.map->objects[object.index].motion->origin;
+        double offset = std::hypot(object.position.x-origin.x,object.position.z-origin.z);
+        distance += offset;
+        if (object.latched || offset > 0) ++changes;
+    }
+    if (changes > next.revision || distance > max_object_slide*next.revision+1e-9)
+        throw std::invalid_argument("Impossible object displacement");
+    auto map = position_objects(configuration.map,next);
+    validate_vehicle_pose(pose,configuration.vehicle,*map);
+    configuration.map = std::move(map);
+    objects_ = std::move(next);
 }
 
 FidelityState World::fidelity_state() const {
@@ -304,6 +371,8 @@ Json World::native_state() const {
         {"settings",configuration.document},{"configurationRevision",revision},{"pendingConfiguration",pending_ ? pending_->document : Json(nullptr)},
         {"frameIdentity",identity()},{"simulationTimeSeconds",simulation_time},{"playing",playing},
         {"acceptedCommandSequence",command_sequence},{"appliedCommandSequence",applied_command_sequence}};
+    if (tracks_objects())
+        result["objectMotion"] = object_state();
     if (configuration.document.contains("fidelity")) {
         auto state = fidelity_state();
         result["fidelity"] = {{"lift",state.lift},{"pitchUpRadians",state.pitch_up},

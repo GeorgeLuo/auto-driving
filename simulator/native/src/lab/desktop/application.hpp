@@ -24,11 +24,14 @@ constexpr int rates[] = {5,10,15,20,30};
 constexpr int qualities[] = {50,65,75,80,90};
 constexpr const char* angles[] = {"FRONT","FOLLOW","OVERHEAD","REAR"};
 // Option values behind the rows of the Car + video panel, ending with Done.
+constexpr int track_rows[] = {0,1,2,3,4,5,6,18,7};
 constexpr int car_rows[] = {8,9,16,17,10,11,12,13,14,15};
 struct Options {
     int course = 0, texture = 0, seed = 7, raised = 0, lag = 0, width = 1, angle = 1;
     int motor = 0, light = 0, mode = 1, device = 0, rate = 4, quality = 3, record = 0;
     int rendering = 0, lens = 0;
+    int last_camera = int(Rendering::picar);
+    bool object_motion = true;
     void adjust(int row, int delta);
     double jpeg_quality() const { return qualities[quality]/100.; }
     CameraBudget camera_budget() const;
@@ -104,9 +107,9 @@ private:
     Vec touch_; // Last contact, forward and left of the car's center.
     Controls controls_;
     static constexpr int home_count = 4;
-    int options_count() const { return equipment_ ? int(std::size(car_rows)) : 8; }
-    int option_row(int i) const { return equipment_ ? car_rows[i] : i; }
-    bool picar() const { return Rendering(options_.rendering) == Rendering::picar; }
+    int options_count() const { return equipment_ ? int(std::size(car_rows)) : int(std::size(track_rows)); }
+    int option_row(int i) const { return equipment_ ? car_rows[i] : track_rows[i]; }
+    bool picar() const { return photographic(Rendering(options_.rendering)); }
     int selection_ = 0;
     int seed_digits_ = 0;
     View view_ = View::follow;

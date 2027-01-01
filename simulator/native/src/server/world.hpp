@@ -1,5 +1,6 @@
 #pragma once
 #include "physics/vehicle.hpp"
+#include "physics/object_motion.hpp"
 #include "render/renderer.hpp"
 #include "scene/map_loader.hpp"
 #include "sensor/camera.hpp"
@@ -12,6 +13,7 @@ struct FidelitySettings {
     double startup_lag_ms = 0;
     std::string drive_model = "ideal";
     RcSettings rc{};
+    bool object_motion = false;
 };
 
 FidelitySettings read_fidelity(const Json& settings);
@@ -63,6 +65,11 @@ struct World {
         applied_ = applied;
         display_ = DisplayMotion{lag_ms,motor_speed};
     }
+    const ObjectMotionState& object_motion() const { return objects_; }
+    bool tracks_objects() const { return (configuration.fidelity.object_motion && !objects_.objects.empty()) || objects_.revision != 0; }
+    Json object_state() const;
+    // Observer display only. Install frame and vehicle pose first.
+    void set_display_objects(const Json& state);
     CameraPose camera_pose() const;
     // Light and noise of a photographic capture at this step. Repeating the
     // step repeats both, whenever and wherever the image is rendered.
@@ -74,6 +81,7 @@ struct World {
     Json identity() const;
     Json native_state() const;
 private:
+    ObjectMotionState objects_;
     std::optional<Configuration> pending_;
     Input applied_{false,false,0,0};
     struct DisplayMotion { double lag_ms, motor_speed; };

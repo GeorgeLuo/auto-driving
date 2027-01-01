@@ -99,7 +99,7 @@ on **Seed**. Done or Esc returns to the menu. Esc at the menu quits.
 | 1, 2, 3, 4 | Front camera, follow, north-up overhead, rear. C, Tab or a click on the image cycles views. |
 | M, Z | M or a click on the map switches the known floor and ground truth. Z cycles the fixed overview and a 2× view centred on the car. Ground truth adds a close-up scaled to the car. |
 | I | Toggle **Details** in a drive, replay or watch. |
-| G | Switch the front camera between standard and [PiCar](camera.md#picar-rendering) rendering. Other views do not change. Finish a recording first. |
+| G | Switch between Standard and the last selected [PiCar](camera.md#picar-rendering) version. Other views do not change. Finish a recording first. |
 | T | Toggle the four-second **Motion trace** with telemetry in a drive or replay. Clicking the speed readout also toggles it. |
 | R, L | Restart the current mode from spawn, or replay the drive from the beginning. |
 | F | Finish an active player episode. |
@@ -184,7 +184,7 @@ display refreshes have separate clocks.
    the first 12 powered steps are stationary. Step 13 moves. By powered step
    30 the car is on the pad. Press T to inspect the response and K to save.
 3. Return to Options, set just lag to 0 and choose Replay. **A** uses the
-   recording. **B** applies the current drivetrain, floor, pad and lag to
+   recording. **B** applies the current drivetrain, floor, pad, object motion and lag to
    the same map, lighting, seed and step-by-step commands. B exists only when these settings differ.
    Press B to swap worlds. The Truth map shows the other path in white. The
    display reports current and peak planar separation, then the root mean
@@ -230,6 +230,13 @@ standard headless server for unattended timing runs to avoid display work.
 In Options, click the tabs or press Tab to switch between **Track** and
 **Car + video**. The six courses include [Studio](studio.md), a furnished
 room with a window, colored lights and a mix of soft and sharp shadows.
+**Object motion** on the Track tab starts on for new desktop drives.
+In Room 06, drive straight into the backpack, reverse and look at its new
+position. **I** shows **Item shifts** under **Ground truth**. Save with
+**K**, disable Object motion and replay to compare with the bag held in
+place. The [motion model](object-motion.md) applies only to profiled
+objects. Server and offline scenarios keep objects fixed by default.
+
 Use **Scene** lighting for the authored map. **Dim** sets 20 lux, which
 shows in PiCar rendering. **Fast** removes local lamps
 and directional shadows when creating the scene. It leaves the obstacles
@@ -239,10 +246,12 @@ Wide frames are letterboxed. JPEG quality affects the PiCar preview and
 saved JPEGs. The standard preview stays uncompressed.
 
 **Rendering** selects the look of the front camera. **PiCar** approximates
-exposure, color, softness and noise. **Lens** keeps the map's calibration
-or uses a 119° horizontal field. The lens and Dim lighting travel with a
-saved drive. You can replay a drive in either rendering.
-See [PiCar rendering](camera.md#picar-rendering).
+an indoor camera and draws finer surfaces, light and object details.
+**PiCar v1** keeps the earlier, usually faster surfaces and lighting with
+the same sensor processing.
+**Lens** keeps the map's calibration or uses a 119° horizontal field. The
+lens and Dim lighting travel with a saved drive. You can replay a drive in
+any rendering. See [PiCar rendering](camera.md#picar-rendering).
 
 **Ideal** uses the original per-frame speed. [RC car](rc.md) adds motor
 torque, drag, servo and traction constraints. Releasing the controls in

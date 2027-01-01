@@ -25,7 +25,7 @@ add_library(sim_scene src/scene/asset_loader.cpp src/scene/gltf_asset_loader.cpp
 target_include_directories(sim_scene SYSTEM PRIVATE third_party/cgltf third_party/stb_image)
 target_link_libraries(sim_scene PUBLIC sim_core)
 
-add_library(sim_physics src/physics/vehicle.cpp)
+add_library(sim_physics src/physics/vehicle.cpp src/physics/object_motion.cpp)
 target_link_libraries(sim_physics PUBLIC sim_scene sim_core)
 
 # Each backend owns its implementation sources under src/render/<name>/.
@@ -135,8 +135,10 @@ lab_test(drive)
 lab_test(observer)
 lab_test(profile)
 lab_test(picar)
+lab_test(photograph)
 lab_test(recording)
 lab_test(rc)
+lab_test(object_motion)
 lab_test(studio)
 lab_test(trial)
 lab_test(ghost)

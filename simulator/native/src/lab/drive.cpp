@@ -26,7 +26,7 @@ void Metrics::observe(const World& world) {
     if (survey.fan().empty() ||
         world.frame - last_scan_ >= uint64_t(std::max(1., std::round(world.configuration.fps / 10)))) {
         const auto& map = *world.configuration.map;
-        survey.observe(map,world.pose,body_band(world.pose,world.configuration.vehicle,map));
+        survey.observe(map,world.pose,body_band(world.pose,world.configuration.vehicle,map),world.tracks_objects());
         last_scan_ = world.frame;
     }
     // Never interpolate missing server observations or infer actuation from

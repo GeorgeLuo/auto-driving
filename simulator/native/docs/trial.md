@@ -21,13 +21,16 @@ should coincide and their controller times can differ.
 
 ## Files and alignment (schemaVersion 1)
 
-`native-sim-trial export TAPE OUT [--first N] [--steps N] [--stride N] [--width W] [--height H] [--quality Q] [--camera-rendering standard|picar]`
+`native-sim-trial export TAPE OUT [--first N] [--steps N] [--stride N] [--width W] [--height H] [--quality Q] [--camera-rendering standard|picar|picar-v1]`
 writes one chronological player episode. These are front JPEGs re-rendered
 from a verified lab tape, independent of the view or cadence the player saw.
 Export defaults to `standard`. For [PiCar rendering](camera.md#picar-rendering)
 set `--camera-rendering picar`. Live episodes and exports record this in the
 manifest as `rendering`. An absent field means `standard`. A fork inherits
-this selection for both futures.
+this selection for both futures. New `picar` episodes specify
+`surfaceVersion: 2`. For an earlier `picar` manifest without that field,
+fork verifies the original manifest and uses `picar-v1` to reproduce the
+cut and continue each branch. Use the matching assets and JPEG codec.
 
 `native-sim-trial fork EPISODE OUT --cut N [--steps N] [--a edge|color] [--b edge|color]` writes a comparison
 with two episode directories `a/` and `b/`. Each starts at the absolute cut
@@ -60,7 +63,10 @@ Player and branch directories use the same files.
   `motorSpeed`, `appliedSpeed` and `lagRemainingMs`. Transition results
   and body measurements refer to the just-completed step. Distance and
   lift use Chase world units, speeds use units per simulated second and
-  angles are in radians.
+  angles are in radians. When [object motion](object-motion.md) is active,
+  `objectMotion` on sampled rows gives the scene at the exposure and
+  `nextObjectRevision` on every row counts shifts through that command.
+  These fields are absent from observations and policy inputs.
 - `tape.json` carries all world settings and complete commands from spawn.
   Keep it, evaluator rows and manifests out of the agent input.
 

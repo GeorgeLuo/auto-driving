@@ -30,7 +30,8 @@ checks the timing and step budget before it starts a drive.
 
 The seeds change several things at once. To choose the maps and conditions
 yourself, [check them](check.md) first and drive the usable cases with
-`--checked checks/report.json`.
+`--checked checks/report.json`. To run your own policies from the same starts
+and keep their drives, [compare them](compare.md).
 
 With the [packaged app](lab.md#research-without-a-source-checkout), use
 `"$app" native-sim-lockstep` as the command. For the example, pass both
@@ -203,7 +204,13 @@ where an irregular policy might have skipped the camera. Cross-check
 `lockstep.frames` before treating a new rendering as a policy input.
 There is no episode row for a terminal image without a following action.
 Use `"$build/chase-lab" --inspect episode` to examine the exported images
-and actions. `--replay` uses the desktop's selected view and resolution.
+and actions. `--replay` starts at the desktop's selected angle. Press **1**
+for the front camera. It re-renders at the tape's resolution, rendering
+mode and JPEG quality. **Exposure step** marks a frame in the exposure
+list. Other frames say **Replay preview**, including the alternate world.
+Playback can skip intermediate frames. Use **P** and **.** to step through
+them. Press **G** to switch to desktop settings and back. Passing
+`--camera-rendering` explicitly starts with the desktop settings.
 Keep tapes and exports away from the policy.
 
 ## Keep the policy separate

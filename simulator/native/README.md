@@ -24,6 +24,7 @@ pen or press **F2** to annotate the current view and export a reproducible
 | Approximate the indoor PiCar front camera | [PiCar rendering](docs/camera.md#picar-rendering) |
 | Find out which maps work under which conditions, and what the front camera sees first | [Map checks](docs/check.md) |
 | Drive from camera images in a repeatable offline loop, and vary maps by seed | [Lockstep drives](docs/lockstep.md) |
+| Run two camera-only policies from the same starts and see where they differ | [Policy comparison](docs/compare.md) |
 | Run a separate host, render locally or control the car from a program | [Remote view and Automa](docs/remote.md) |
 | Record player examples or compare two policies at a moving decision | [Episodes and forks](docs/trial.md) |
 | Play a bounded interval of a recorded drive or Automa run | [Decision inspector](docs/inspect.md) |

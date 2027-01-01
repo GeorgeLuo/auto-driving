@@ -354,6 +354,47 @@ void transitions(SDL_Renderer* display, const fs::path& root) {
           "Changing JPEG quality hid an in-flight preview change");
     show();
     check(save().at("view").at("image").at("jpegQuality")==.75,"New preview JPEG quality missing");
+
+    // Compare a policy tape with the desktop camera. A paused step between
+    // observations must never be labelled as an exposure on the tape.
+    World source(app.world().configuration.document,app.assets());
+    Tape tape(source.configuration.document,{160,90,.67,Device::native,Rendering::picar_v1},true);
+    for (int i=0;i<3;++i) {
+        if (i != 1) tape.record_exposure();
+        source.step();
+        tape.append(source);
+    }
+    const auto file = work.directory()/"agent.json";
+    tape.save(file);
+    app.replay_file(file);
+    fs::remove(file);
+    key(SDL_SCANCODE_P);
+    key(SDL_SCANCODE_1);
+    show();
+    auto front = [&] { return save().at("view").at("image"); };
+    const auto initial = front();
+    check(initial.at("tapeCamera") == true && initial.at("exposureStep") == true && initial.at("frame") == 0 &&
+          initial.at("width") == 160 && initial.at("height") == 90 && initial.at("jpegQuality") == .67 &&
+          initial.at("rendering") == "picar-v1","Replay lost the policy camera");
+    key(SDL_SCANCODE_PERIOD);
+    show();
+    const auto between = front();
+    check(between.at("exposureStep") == false && between.at("frame") == 1,"Intervening preview became an exposure");
+    key(SDL_SCANCODE_PERIOD);
+    show();
+    const auto again = front();
+    check(again.at("exposureStep") == true && again.at("frame") == 2,"Missing exposure after a stationary step");
+    key(SDL_SCANCODE_G);
+    show();
+    const auto local = front();
+    check(local.at("exposureStep") == false && local.at("tapeCamera") == false &&
+          local.at("jpegQuality") == .75 && local.at("width") == 320,"Replay changed the selected desktop camera");
+    key(SDL_SCANCODE_G);
+    show();
+    check(front() == again,"Cannot return to the recorded exposure");
+    key(SDL_SCANCODE_PERIOD);
+    show();
+    check(app.drive()->verified() && front().at("exposureStep") == false,"Final preview or replay verification");
 }
 
 void exercise(SDL_Renderer* display, const fs::path& root) {

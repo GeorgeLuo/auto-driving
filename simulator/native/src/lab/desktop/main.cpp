@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -31,7 +32,7 @@ constexpr auto usage =
     "Add --camera-rendering standard|picar|picar-v1 to choose the front camera of a drive or host.\n"
     "Chase Lab <command> [arguments]\n"
     "Available commands include automa-native-sim, native-sim-replay, native-sim-trial, native-sim-ghost,\n"
-    "native-sim-lockstep, native-sim-check.\n"
+    "native-sim-lockstep, native-sim-check, native-sim-compare.\n"
     "Pass --help after a command for its options.\n";
 
 struct Arguments {
@@ -41,7 +42,7 @@ struct Arguments {
     bool slice = false;
     int port = 0, connect = 0;
     bool smoke = false;
-    Rendering rendering = Rendering::standard;
+    std::optional<Rendering> rendering;
 };
 
 Arguments parse(int argc, char** argv) {
@@ -303,7 +304,7 @@ void run(const Arguments& args) {
     unsigned workers = std::clamp(std::thread::hardware_concurrency(),1u,args.port ? 2u : 4u);
     if (std::getenv("AUTOMA_NATIVE_RENDER_WORKERS")) workers = 0;
     Application app(display.get(),root,args.saves,make_renderer("software",workers));
-    app.set_rendering(args.rendering);
+    if (args.rendering) app.set_rendering(*args.rendering);
     if (args.smoke) {
         std::cerr << "Smoke rendering menu preview\n";
         smoke(app, !args.saves.empty());
@@ -318,14 +319,14 @@ void run(const Arguments& args) {
         auto config = args.config.empty() ? root/default_map : args.config;
         World world(read_json(config),app.assets());
         server = std::make_unique<Server>(args.port,std::move(world),make_renderer("software"),
-                                          ImageRequest{640,480,.8,Device::native,args.rendering});
+                                          ImageRequest{640,480,.8,Device::native,args.rendering.value_or(Rendering::standard)});
         server->start();
         app.watch(server->copy_world());
         std::cout << "CHASE_UI_WS_URL=ws://127.0.0.1:" << args.port << "/ws/control" << std::endl;
     } else if (args.connect) {
         app.set_remote_rtt(0);
         remote = std::make_unique<RemoteView>(args.connect);
-    } else if (!args.replay.empty()) app.replay_file(args.replay);
+    } else if (!args.replay.empty()) app.replay_file(args.replay,!args.rendering);
 
     auto last = monotonic_us();
     while (app.running()) {
@@ -370,6 +371,7 @@ int main(int argc, char** argv) {
             if (command == "native-sim-ghost") return ghost_command(argc-1, argv+1, resources()/"assets");
             if (command == "native-sim-lockstep") return lockstep_command(argc-1, argv+1, resources()/"assets");
             if (command == "native-sim-check") return check_command(argc-1, argv+1, resources()/"assets");
+            if (command == "native-sim-compare") return compare_command(argc-1, argv+1, resources()/"assets");
         }
         const auto args = parse(argc,argv);
         run(args);

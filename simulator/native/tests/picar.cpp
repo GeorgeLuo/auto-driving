@@ -236,9 +236,9 @@ void recordings(const Json& config, const std::shared_ptr<const AssetCatalog>& a
           "Default manifest changed");
 
     Views views(make_renderer("software",1));
-    auto show = [&](View view, Rendering rendering) {
+    auto show = [&](View view, Rendering rendering, bool taped = false) {
         views.discard();
-        views.request(world,view,160,120,0,rendering,.8);
+        views.request(world,view,160,120,0,rendering,.8,taped);
         for (int i=0;i<5000;++i) {
             if (auto frame = views.take()) return frame->rgb;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -250,8 +250,10 @@ void recordings(const Json& config, const std::shared_ptr<const AssetCatalog>& a
     check(show(View::front,Rendering::picar_v1) == decode_jpeg(render_jpeg(world,renderer,original),{160,120}),
           "Original display differs from the delivered JPEG");
     check(show(View::front,Rendering::standard) == render_rgb(world,renderer,standard),"Standard display");
+    check(show(View::front,Rendering::standard,true) == decode_jpeg(render_jpeg(world,renderer,standard),{160,120}),
+          "Standard replay skipped the JPEG seen by the policy");
     for (auto view : {View::follow,View::overhead,View::rear})
-        check(show(view,Rendering::picar) == show(view,Rendering::standard),"Rendering reached another view");
+        check(show(view,Rendering::picar,true) == show(view,Rendering::standard),"Rendering reached another view");
 }
 }
 

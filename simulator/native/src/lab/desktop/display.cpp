@@ -1,10 +1,10 @@
 #include "lab/desktop/application.hpp"
+#include "lab/clearance.hpp"
+#include "lab/floor_plan.hpp"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cctype>
 #include <iomanip>
-#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -68,11 +68,16 @@ std::string camera_label(View view) {
     return view == View::preview ? "Preview" : label(angles[int(view)]);
 }
 
+std::string rendering_label(Rendering rendering) {
+    if (rendering == Rendering::picar_v1) return "PiCar v1";
+    return rendering == Rendering::picar ? "PiCar" : "Standard";
+}
+
 std::string option(const Options& o, int row) {
     switch (row) {
     case 8: return o.motor ? "RC car" : "Ideal";
     case 12: return std::to_string(rates[o.rate])+" Hz";
-    case 16: return Rendering(o.rendering) == Rendering::picar_v1 ? "PiCar v1" : o.rendering ? "PiCar" : "Standard";
+    case 16: return rendering_label(Rendering(o.rendering));
     case 17: return o.lens ? "PiCar 119" : "Map";
     default: return label(o.value(row));
     }
@@ -89,99 +94,8 @@ void dot(Canvas& c, int x, int y, Color color, std::string_view text) {
     c.text(x+20,y,text,13,light);
 }
 
-double body_scale(const World& w) { return w.configuration.vehicle.radius/body_radius; }
-
 std::string zoom_label(double magnification) {
     return decimal_text(magnification,magnification < 1 ? 1 : 0)+"x";
-}
-
-// Every map layer, contact cue and clearance readout takes its shapes here.
-// The last argument tells whether the shape is at the height of the car.
-template<class Visit>
-void footprints(const World& w, Visit&& visit) {
-    const auto& map = *w.configuration.map;
-    const auto band = body_band(w.pose,w.configuration.vehicle,map);
-    for_each_solid(map,[&](const ObjectInstance&, const Solid& solid) {
-        // Furniture above the car matters to a driver. A ceiling does not.
-        if (solid.bottom < band.top+1) visit(solid.pose,solid.shape,intersects(solid,band));
-    });
-}
-
-// Closest points on an obstacle and on the car, forward and left of its center.
-struct Nearest {
-    double gap = std::numeric_limits<double>::infinity();
-    Vec at, from;
-};
-
-// True horizontal gap from the rounded chassis to a footprint or the room
-// edge. Two separated rectangles are always closest at a corner of one.
-Nearest nearest(const World& w) {
-    const double scale = body_scale(w), corner = body_corner*scale;
-    const Vec half{body_half_length*scale-corner,body_half_width*scale-corner};
-    const Vec p = w.pose.position, d = w.pose.direction;
-    std::array<Nearest,8> found;
-    int count = 0;
-    Nearest best;
-    auto body = [&](Vec q) {
-        const Vec r{q.x-p.x,q.z-p.z};
-        return Vec{r.x*d.x+r.z*d.z,r.x*d.z-r.z*d.x};
-    };
-    auto consider = [&](Vec at, double radius = 0) {
-        const Vec core{std::clamp(at.x,-half.x,half.x),std::clamp(at.z,-half.z,half.z)};
-        const double distance = std::hypot(at.x-core.x,at.z-core.z);
-        const Vec n = distance > 0 ? Vec{(at.x-core.x)/distance,(at.z-core.z)/distance} : Vec{};
-        found[count++] = {std::max(0.,distance-radius-corner),{at.x-radius*n.x,at.z-radius*n.z},
-                          {core.x+corner*n.x,core.z+corner*n.z}};
-    };
-    // A face meets two corners of the car almost at once. Report its middle.
-    auto finish = [&] {
-        const auto end = found.begin()+count;
-        const auto first = std::min_element(found.begin(),end,[](const auto& a, const auto& b) { return a.gap < b.gap; });
-        count = 0;
-        if (first == end || first->gap >= best.gap) return;
-        Nearest sum{first->gap,{},{}};
-        int near = 0;
-        for (auto i=found.begin();i!=end;++i) {
-            if (i->gap > sum.gap+.02*scale) continue;
-            sum.at = {sum.at.x+i->at.x,sum.at.z+i->at.z};
-            sum.from = {sum.from.x+i->from.x,sum.from.z+i->from.z};
-            ++near;
-        }
-        best = {sum.gap,{sum.at.x/near,sum.at.z/near},{sum.from.x/near,sum.from.z/near}};
-    };
-    const auto& map = *w.configuration.map;
-    std::array<Vec,4> corners;
-    for (int i=0;i<4;++i) {
-        const double f = i<2 ? half.x : -half.x, l = i%2 ? half.z : -half.z;
-        corners[i] = {p.x+f*d.x+l*d.z,p.z+f*d.z-l*d.x};
-    }
-    for (double edge : {-.5,.5}) {
-        for (auto q : corners) consider(body({edge*map.columns,q.z}));
-        finish();
-        for (auto q : corners) consider(body({q.x,edge*map.rows}));
-        finish();
-    }
-    footprints(w,[&](const Pose2& pose, const CollisionBox& shape, bool blocks) {
-        if (!blocks) return;
-        if (shape.circular) {
-            consider(body(pose.position),shape.width/2);
-            finish();
-            return;
-        }
-        const double c = std::cos(pose.rotation), s = std::sin(pose.rotation);
-        auto place = [&](double x, double z) {
-            const Vec q = rotate({x,z},c,s);
-            consider(body({pose.position.x+q.x,pose.position.z+q.z}));
-        };
-        const double x = shape.width/2, z = shape.depth/2;
-        for (int i=0;i<4;++i) {
-            place(i<2 ? x : -x,i%2 ? z : -z);
-            const Vec q = rotate({corners[i].x-pose.position.x,corners[i].z-pose.position.z},c,-s);
-            place(std::clamp(q.x,-x,x),std::clamp(q.z,-z,z));
-        }
-        finish();
-    });
-    return best;
 }
 
 const char* contact_side(Vec at, double scale) {
@@ -379,7 +293,8 @@ void Application::show_controls() {
         items.push_back({"Map","M",SDL_SCANCODE_M,truth_ ? "Ground truth" : "Known floor"});
         items.push_back({"Map zoom","Z",SDL_SCANCODE_Z,zoom_label(map_magnification())});
         items.push_back({"Details","I",SDL_SCANCODE_I,details_ ? "On" : "Off"});
-        items.push_back({"Rendering","G",SDL_SCANCODE_G,option(options_,16)});
+        if (lockstep()) items.push_back({"Front settings","G",SDL_SCANCODE_G,tape_camera() ? "Tape" : "Desktop"});
+        else items.push_back({"Rendering","G",SDL_SCANCODE_G,option(options_,16)});
         if (watch) items.push_back({"Camera size","V",SDL_SCANCODE_V,option(options_,10)});
         else {
             items.push_back({"Motion trace","T",SDL_SCANCODE_T,trace_ ? "On" : "Off"});
@@ -520,12 +435,7 @@ void Application::floor_plan(Rect box) {
     }
     auto trace = [&](const auto& trail, Color color) {
         std::vector<SDL_FPoint> path;
-        for (auto p : trail) {
-            const auto next = place(p);
-            const bool step = path.size() < 2 || std::hypot(next.x-path.back().x,next.y-path.back().y) > 1.5f;
-            if (step) path.push_back(next);
-            else path.back() = next; // the end always reaches the car
-        }
+        for (auto p : thin_path(trail,1.5/pixels)) path.push_back(place(p));
         c.stroke(path,1.5f,color);
     };
     if (truth_ && drive_->comparison()) {
@@ -655,7 +565,7 @@ void Application::telemetry(int bottom) {
     // Keep the pose and clearance visible alongside a sprint, comparison,
     // recording, pad or device budget. Compress spacing before dropping rows.
     const bool floor = settings.floor_texture != "map" || settings.raised_floor;
-    const bool delay = sensor && options_.device && !switching();
+    const bool delay = sensor && options_.device && !tape_camera() && !switching();
     const bool props = !w.object_motion().objects.empty();
     const int rows = 18+floor+props+(settings.startup_lag_ms > 0)+settings.raised_floor+delay+
                      (watch && remote_rtt_us_);
@@ -699,7 +609,7 @@ void Application::telemetry(int bottom) {
         row("Image",std::to_string(frame_->step)+suffix);
         row("Pixels",std::to_string(frame_->size.width)+" x "+std::to_string(frame_->size.height));
     }
-    if (sensor && picar() && !switching()) row("Rendering",option(options_,16));
+    if (sensor && frame_ && !switching() && (lockstep() || picar())) row("Rendering",rendering_label(frame_->rendering));
     if (delay) row("Est. delay",decimal_text(options_.camera_budget().latency_us()/1000.,1)+" ms");
 
     // A remote host reports what it applied and not what was asked of it.
@@ -995,6 +905,7 @@ void Application::show_prompt(const Prompt& p, Rect view, int bottom) {
 }
 
 const char* Application::front_source() const {
+    if (lockstep()) return exposure_step() ? "Exposure step" : "Replay preview";
     if (picar()) return remote_rtt_us_ ? "Local JPEG" : "Camera JPEG";
     return remote_rtt_us_ ? "Local RGB" : "Camera RGB";
 }
@@ -1023,8 +934,9 @@ void Application::hud() {
         c.circle(column.x+column.w-w+13,83,4,sensor && !switching() ? mint : gold);
         c.right(column.x+column.w-6,75,source,13,light);
         if (sensor && !switching()) {
-            c.right(column.x+column.w-6,99,option(options_,10),12,grey);
-            if (picar()) c.right(column.x+column.w-6,121,option(options_,16),12,grey);
+            const auto image = display_camera().image;
+            c.right(column.x+column.w-6,99,std::to_string(image.width)+" x "+std::to_string(image.height),12,grey);
+            if (picar() || lockstep()) c.right(column.x+column.w-6,121,rendering_label(image.rendering),12,grey);
         }
     }
 }

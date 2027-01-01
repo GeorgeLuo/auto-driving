@@ -94,7 +94,11 @@ Keep the directory together. All files are **non-sensor** evidence.
   `source` is `camera-rgb` for a local front image, `local-rgb` for a
   locally rendered remote front image and `ground-truth` for spectator
   angles. For front images, `view.image.rendering` names the displayed
-  rendering. PiCar displays decoded RGB and records `jpegQuality` too.
+  rendering. PiCar and lockstep tape cameras display decoded RGB and
+  record `jpegQuality` too. After a lockstep front view finishes switching,
+  `tapeCamera` identifies whether the taped settings are in use.
+  `exposureStep` is true only on A at a recorded observation step with
+  those settings. The picture is re-rendered.
   `surfaceVersion: 2` marks the detailed PiCar renderer. `objectRevision`
   counts translations up to the displayed frame. It can differ from the
   current scene during a transition after impact.

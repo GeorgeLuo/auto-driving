@@ -206,7 +206,7 @@ void grouping() {
     const auto notes = maps[1].notes();
     check(maps[0].notes()[0].text == "light=night: Too dark" && notes.size() == 2 && notes[0].failed && !notes[1].failed &&
           notes[0].text == "all cases: No room" && notes[1].text == "light=night: Too dark","Errors first, with conditions");
-    const auto sections = check_overview(plan,maps);
+    const auto sections = check_overview(plan,maps).sections;
     const auto& tiles = sections.at(0).tiles;
     check(sections.size() == 2 && tiles.size() == 2 && tiles[0].caption == "light=day/dusk" && tiles[0].mark.empty() &&
           tiles[1].caption == "light=night" && tiles[1].mark == "dark" && sections[1].tiles.empty(),"Different pictures once");
@@ -354,9 +354,11 @@ void overviews() {
     const auto expected = decode_jpeg(jpeg,size);
     std::vector<DecodedImage> pages;
     auto keep = [&](const DecodedImage& page) { pages.push_back(page); };
+    const auto picture = [&] { return read_jpeg(jpeg); };
     const std::string name(100000,'w'); // a map can hold any name
-    draw_overview({{"","",{},{{"one","",{},jpeg},{"two",name,{{true,name}}},{"three","",{{false,name}},jpeg,"dark"}}},
-                   {"four",name,{{true,name},{false,name}}}},keep);
+    const OverviewNote error{tones::coral,"Error",name}, warning{tones::gold,"Warning",name};
+    const OverviewSection mixed{"","",{},{{"one","",{},picture},{"two",name,{error}},{"three","",{warning},picture,"dark"}}};
+    draw_overview({"Title","",{},{mixed,{"four",name,{error,warning}}}},keep);
     check(pages.size() == 1 && pages[0].size.height < 1200,"Long names fit on one page");
     const auto& page = pages[0];
     check(page.rgb.size() == std::size_t(page.size.width)*page.size.height*3,"Page size");
@@ -370,10 +372,21 @@ void overviews() {
     check(shown,"The sheet does not show the recorded image");
     pages.clear();
     OverviewSection many{"many",""};
-    many.tiles.assign(100,{"","level=x",{},jpeg});
-    draw_overview({many,{"failed","3 with errors",{{true,"all cases: Unknown asset"}},{}}},keep);
+    many.tiles.assign(100,{"","level=x",{},picture});
+    draw_overview({"Title","",{},{many,{"failed","3 with errors",{{tones::coral,"Error","all cases: Unknown asset"}},{}}}},keep);
     check(pages.size() == 2,"Ten rows fit on the first page and seven on the next");
     for (const auto& sheet : pages) check(sheet.size.height <= 2400 && encode_jpeg(sheet.rgb,sheet.size,.9).size() > 1000,"Page height");
+
+    // Long words above the pictures take more lines. They never run off the page.
+    auto height = [&](const std::string& subtitle, const std::vector<OverviewNote>& legend) {
+        pages.clear();
+        draw_overview({"Title",subtitle,legend,{mixed}},keep);
+        return pages.at(0).size.height;
+    };
+    std::string sentence;
+    for (int i=0;i<30;++i) sentence += "several words ";
+    const int plain = height("short",{});
+    check(height(sentence,{}) >= plain+2*17 && height("short",{{tones::gold,"one","thing"},{tones::grey,"two","things"}}) == plain+2*17+8,"Header lines");
 }
 }
 

@@ -40,7 +40,7 @@ completion after the rendering threads and SDL shut down.
 
 ## Research without a source checkout
 
-The same executable runs the server and five offline tools. Each takes
+The same executable runs the server and six offline tools. Each takes
 the same arguments as its standalone counterpart. The app supplies maps
 and assets relative to its own location. User paths, including any
 `--config` override, are relative to the current working directory. The
@@ -76,7 +76,9 @@ independent recording. Run `"$app" native-sim-ghost --help` for its syntax.
 A program can [drive from camera images](lockstep.md) with
 `"$app" native-sim-lockstep map.json`. To see which maps work and what the
 front camera sees first, [check them](check.md) with
-`"$app" native-sim-check maps/*.json --output checks`.
+`"$app" native-sim-check maps/*.json --output checks`. A [policy
+comparison](compare.md) keeps its drives, and `"$app" native-sim-compare DIR`
+measures and verifies them.
 For a [remote session](remote.md), `"$app" automa-native-sim --port 5064`
 starts a headless host on loopback. Run `"$app" --connect 5064` in another
 terminal to observe it. Stop the host with Ctrl+C.
@@ -103,7 +105,7 @@ on **Seed**. Done or Esc returns to the menu. Esc at the menu quits.
 | 1, 2, 3, 4 | Front camera, follow, north-up overhead, rear. C, Tab or a click on the image cycles views. |
 | M, Z | M or a click on the map switches the known floor and ground truth. Z cycles the fixed overview and a 2× view centred on the car. Ground truth adds a close-up scaled to the car. |
 | I | Toggle **Details** in a drive, replay or watch. |
-| G | Switch between Standard and the last selected [PiCar](camera.md#picar-rendering) version. Other views do not change. Finish a recording first. |
+| G | Switch between Standard and the last selected [PiCar](camera.md#picar-rendering) version. Other views do not change. Finish a recording first. On a lockstep replay G switches the taped and desktop front camera settings. |
 | T | Toggle the four-second **Motion trace** with telemetry in a drive or replay. Clicking the speed readout also toggles it. |
 | R, L | Restart the current mode from spawn, or replay the drive from the beginning. |
 | F | Finish an active player episode. |
@@ -134,6 +136,11 @@ display refreshes have separate clocks.
   **Local RGB** or **Local JPEG** means the viewer rendered its own
   image from a remote pose. Here **G** affects only the viewer.
   Use the agent camera interface for measurements of delivered pixels.
+- During [lockstep playback](lockstep.md#evaluate-a-drive) the front view
+  defaults to the tape's camera settings, including JPEG compression.
+  **Exposure step** identifies a re-render at a recorded observation step.
+  **Replay preview** marks intervening images, the alternate world or an
+  override. Press **G** to switch to the desktop camera or back.
 - **Details** identifies the displayed camera. **Image** gives the step
   used to render it. **Held** means the pose and relevant view inputs
   stayed unchanged. **Prior** means a newer image is pending. During

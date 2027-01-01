@@ -47,7 +47,7 @@ public:
                 std::filesystem::path saves, std::unique_ptr<Renderer> renderer);
     ~Application();
     bool save();
-    void replay_file(const std::filesystem::path& path);
+    void replay_file(const std::filesystem::path& path, bool use_recorded = true);
     void watch(World world);
     void set_rendering(Rendering rendering) { options_.rendering = int(rendering); }
     void set_remote_rtt(uint64_t us) { remote_rtt_us_ = us; }
@@ -103,6 +103,7 @@ private:
     int zoom_ = 1;
     bool trace_ = false, equipment_ = false;
     bool replacing_ = false;
+    bool use_recorded_ = true; // only applies to a lockstep replay
     bool details_ = false, driven_ = false;
     Vec touch_; // Last contact, forward and left of the car's center.
     Controls controls_;
@@ -119,7 +120,7 @@ private:
 
     World spawn() const;
     void remember();
-    void start(Mode mode, std::shared_ptr<const Tape> replay = {});
+    void start(Mode mode, std::shared_ptr<const Tape> replay = {}, bool use_recorded = true);
     void home();
     void activate(int delta = 1);
     void key(SDL_Scancode code);
@@ -132,6 +133,10 @@ private:
     void end_recording();
     void check_export(bool wait);
     void update_camera();
+    const Tape::LockstepCapture* lockstep() const;
+    bool tape_camera() const { return use_recorded_ && lockstep(); }
+    bool exposure_step() const;
+    CameraBudget display_camera() const;
     ImageSize target_size() const;
     bool changed_pose() const;
     bool switching() const;

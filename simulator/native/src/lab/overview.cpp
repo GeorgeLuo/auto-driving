@@ -10,9 +10,9 @@
 
 namespace sim::lab {
 namespace {
-struct Color { int r, g, b; };
-constexpr Color ink{10,10,10}, panel{21,21,21}, light{237,237,237}, grey{166,166,166}, gold{230,179,37}, coral{239,107,107};
-constexpr int margin = 24, gap = 16, thumb_width = 240, thumb_height = 180;
+using namespace tones;
+constexpr Tone ink{10,10,10}, panel{21,21,21};
+constexpr int margin = 24, gap = 16, thumb_width = overview_picture.width, thumb_height = overview_picture.height;
 constexpr int body = 12, title = 16, line = 17, heading = 32, page_height = 2400;
 using Lines = std::vector<std::string>;
 
@@ -78,11 +78,11 @@ public:
         fill(0,0,width,page_height,ink);
     }
 
-    void fill(int x, int y, int w, int h, Color color) {
+    void fill(int x, int y, int w, int h, Tone color) {
         for (int v=y;v<y+h;++v) for (int u=x;u<x+w;++u) blend(u,v,color,255);
     }
 
-    int text(int x, int y, std::string_view text, int size, Color color) {
+    int text(int x, int y, std::string_view text, int size, Tone color) {
         for (char c : text) {
             const auto& mask = lettering_.letter(c,size);
             for (int v=0;v<mask.height;++v)
@@ -125,7 +125,7 @@ private:
     DecodedImage image_;
     Lettering& lettering_;
 
-    void blend(int x, int y, Color color, int alpha) {
+    void blend(int x, int y, Tone color, int alpha) {
         if (!alpha || x < 0 || y < 0 || x >= image_.size.width || y >= image_.size.height) return;
         auto* pixel = &image_.rgb[3*(std::size_t(y)*image_.size.width+x)];
         const int channels[] = {color.r,color.g,color.b};
@@ -135,8 +135,8 @@ private:
 
 class Sheet {
 public:
-    Sheet(int width, std::string subtitle, const OverviewPage& page)
-        : width_(width), subtitle_(std::move(subtitle)), sink_(page) {}
+    Sheet(int width, const Overview& overview, const OverviewPage& page)
+        : width_(width), overview_(overview), sink_(page) {}
 
     void add(const OverviewSection& section) {
         const auto columns = std::size_t(section.columns);
@@ -162,20 +162,24 @@ public:
     }
 
 private:
-    struct Note { bool failed; Lines lines; };
-    struct Tile { const OverviewTile* source; Lines label, caption; std::vector<Note> notes; };
+    struct Note { Tone tone; Lines lines; };
+    struct Tile {
+        const OverviewTile* source;
+        Lines label, caption;
+        std::vector<Note> notes;
+        int below = 0;
+    };
     struct Row { std::vector<Tile> tiles; int height = 0; };
 
     int width_, y_ = 0;
-    std::string subtitle_;
+    const Overview& overview_;
     const OverviewPage& sink_;
     Lettering lettering_;
     std::unique_ptr<Page> page_;
 
     std::vector<Note> paragraphs(const std::vector<OverviewNote>& notes, int width, std::size_t most) {
         std::vector<Note> result;
-        for (const auto& note : notes)
-            result.push_back({note.failed,lettering_.wrap((note.failed ? "Error " : "Warning ")+note.text,width,most)});
+        for (const auto& note : notes) result.push_back({note.tone,lettering_.wrap(note.label+" "+note.text,width,most)});
         return result;
     }
 
@@ -187,15 +191,22 @@ private:
 
     Row prepare(const OverviewSection& section, std::size_t first, std::size_t last) {
         Row row;
+        int align = 0;
         for (auto i=first;i<last;++i) {
             const auto& tile = section.tiles[i];
-            const bool blank = tile.jpeg.empty();
+            const bool blank = !tile.picture;
             row.tiles.push_back({&tile,lettering_.wrap(tile.title,thumb_width,8),lettering_.wrap(tile.caption,thumb_width,8),
                                  paragraphs(tile.notes,blank ? thumb_width-2*gap : thumb_width,12)});
-            const auto& ready = row.tiles.back();
-            const int lines = count(ready.notes), below = int(ready.label.size()+ready.caption.size())+!tile.mark.empty();
-            row.height = std::max(row.height,blank ? std::max(thumb_height,2*gap+line*lines)+8+line*below
-                                                   : thumb_height+8+line*(below+lines));
+            auto& ready = row.tiles.back();
+            ready.below = int(ready.label.size()+ready.caption.size())+!tile.mark.empty();
+            if (!blank && !ready.notes.empty()) align = std::max(align,ready.below);
+        }
+        for (auto& tile : row.tiles) {
+            const int lines = count(tile.notes);
+            const bool picture = bool(tile.source->picture);
+            if (picture && lines) tile.below = align;
+            const int height = picture ? thumb_height+line*lines : std::max(thumb_height,2*gap+line*lines);
+            row.height = std::max(row.height,height+8+line*tile.below);
         }
         row.height += gap;
         return row;
@@ -206,13 +217,14 @@ private:
         if (page_ && y_+height <= page_height-margin) return false;
         finish();
         page_ = std::make_unique<Page>(width_,lettering_);
-        page_->text(margin,margin,"First front camera images",title,light);
-        page_->text(margin,margin+25,subtitle_,body,grey);
-        y_ = margin+58;
+        page_->text(margin,margin,overview_.title,title,light);
+        y_ = write(lettering_.wrap(overview_.subtitle,width_-2*margin,4),margin,margin+25,grey);
+        if (!overview_.legend.empty()) y_ += gap/2;
+        y_ = write(paragraphs(overview_.legend,width_-2*margin,2),margin,y_)+gap;
         return true;
     }
 
-    int write(const Lines& lines, int x, int y, Color color) {
+    int write(const Lines& lines, int x, int y, Tone color) {
         for (const auto& text : lines) {
             page_->text(x,y,text,body,color);
             y += line;
@@ -225,7 +237,7 @@ private:
         for (const auto& note : notes) {
             const auto& first = note.lines.front();
             const auto word = std::min(first.find(' '),first.size());
-            const int end = page_->text(x,y,first.substr(0,word),body,note.failed ? coral : gold);
+            const int end = page_->text(x,y,first.substr(0,word),body,note.tone);
             page_->text(end,y,first.substr(word),body,grey);
             y = write(Lines(note.lines.begin()+1,note.lines.end()),x,y+line,grey);
         }
@@ -234,31 +246,29 @@ private:
 
     void draw(const Tile& tile, int x) {
         int y = y_+thumb_height+8;
-        if (tile.source->jpeg.empty()) {
+        if (!tile.source->picture) {
             const int height = std::max(thumb_height,2*gap+line*count(tile.notes));
             page_->fill(x,y_,thumb_width,height,panel);
             write(tile.notes,x+gap,y_+gap);
             y = y_+height+8;
         } else {
             page_->fill(x,y_,thumb_width,thumb_height,panel);
-            page_->picture(x,y_,read_jpeg(tile.source->jpeg));
+            page_->picture(x,y_,tile.source->picture());
         }
         y = write(tile.label,x,y,light);
         y = write(tile.caption,x,y,grey);
         if (!tile.source->mark.empty()) y = write(Lines{tile.source->mark},x,y,gold);
-        if (!tile.source->jpeg.empty()) write(tile.notes,x,y);
+        if (tile.source->picture) write(tile.notes,x,y_+thumb_height+8+tile.below*line);
     }
 };
 }
 
-void draw_overview(const std::vector<OverviewSection>& sections, const OverviewPage& page) {
+void draw_overview(const Overview& overview, const OverviewPage& page) {
     std::size_t widest = 3; // room for the headings
-    for (const auto& section : sections)
+    for (const auto& section : overview.sections)
         widest = std::max(widest,std::min(section.tiles.size(),std::size_t(section.columns)));
-    std::string subtitle = "Starts were checked, routes were not.";
-    if (!sections.empty() && !sections[0].title.empty()) subtitle += " Equal images of one map appear once.";
-    Sheet sheet(2*margin+int(widest)*(thumb_width+gap)-gap,subtitle,page);
-    for (const auto& section : sections) sheet.add(section);
+    Sheet sheet(2*margin+int(widest)*(thumb_width+gap)-gap,overview,page);
+    for (const auto& section : overview.sections) sheet.add(section);
     sheet.finish();
 }
 }

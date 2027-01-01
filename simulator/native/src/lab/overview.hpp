@@ -5,14 +5,20 @@
 #include <vector>
 
 namespace sim::lab {
-struct OverviewNote { bool failed; std::string text; };
+struct Tone { int r, g, b; };
+namespace tones {
+inline constexpr Tone light{237,237,237}, grey{166,166,166}, gold{230,179,37}, coral{239,107,107};
+}
 
-// One recorded front camera image. Without one, the notes take its place.
+// A paragraph whose first word carries a colour.
+struct OverviewNote { Tone tone; std::string label, text; };
+
+// One picture with what belongs to it. Without one, the notes take its place.
 struct OverviewTile {
     std::string title, caption;
     std::vector<OverviewNote> notes{};
-    std::vector<unsigned char> jpeg{};
-    std::string mark{}; // a word or two about the picture itself
+    std::function<DecodedImage()> picture{}; // made only when it is drawn
+    std::string mark{};                      // a word or two about the picture itself
 };
 
 struct OverviewSection {
@@ -23,7 +29,14 @@ struct OverviewSection {
     static constexpr int most_columns = 6;
 };
 
+struct Overview {
+    std::string title, subtitle;
+    std::vector<OverviewNote> legend{};
+    std::vector<OverviewSection> sections{};
+};
+
 // Draw contact sheets for people. Long ones continue on another page.
+inline constexpr ImageSize overview_picture{240,180}; // the largest picture that is not scaled down
 using OverviewPage = std::function<void(const DecodedImage&)>;
-void draw_overview(const std::vector<OverviewSection>& sections, const OverviewPage& page);
+void draw_overview(const Overview& overview, const OverviewPage& page);
 }

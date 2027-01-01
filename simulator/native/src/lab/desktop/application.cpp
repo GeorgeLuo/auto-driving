@@ -129,8 +129,8 @@ World Application::spawn() const {
     return World(config,assets_);
 }
 
-void Application::replay_file(const fs::path& path) {
-    start(Mode::replay,std::make_shared<Tape>(Tape::load(path)));
+void Application::replay_file(const fs::path& path, bool use_recorded) {
+    start(Mode::replay,std::make_shared<Tape>(Tape::load(path)),use_recorded);
 }
 
 void Application::watch(World world) {
@@ -165,7 +165,7 @@ void Application::remember() {
     if (drive_ && drive_->tape() && drive_->tape()->size()) last_ = drive_->last_run();
 }
 
-void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
+void Application::start(Mode mode, std::shared_ptr<const Tape> replay, bool use_recorded) {
     if (mode == Mode::replay && !replay) replay = last_;
     if (mode == Mode::replay && !replay) {
         notify("Drive first or drop a saved JSON run here");
@@ -176,6 +176,7 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay) {
     end_recording();
     // Keep the previous run available if a dropped file fails validation.
     drive_.emplace(replay ? World(replay->configuration(),assets_) : spawn(),mode,replay);
+    use_recorded_ = use_recorded;
     alternate_ = false;
     if (replay) {
         const auto& a = drive_->world().configuration.fidelity;
@@ -357,8 +358,8 @@ Json Application::navigation() const {
             {"floor",truth_ ? "ground-truth" : "known"},{"zoom",zoom_},
             {"mapMagnification",map_magnification()},{"trace",trace_},
             {"comparison",bool(drive_->comparison())},{"alternate",alternate_},{"paused",drive_->paused()},
-            {"finished",drive_->finished()},{"resolution",camera_modes[options_.mode].name},
-            {"rendering",rendering_name(Rendering(options_.rendering))},
+            {"finished",drive_->finished()},{"resolution",tape_camera() ? "tape" : camera_modes[options_.mode].name},
+            {"rendering",rendering_name(display_camera().image.rendering)},
             {"details",trace_ || details_}};
 }
 
@@ -410,6 +411,10 @@ Json Application::feedback_context(const fs::path& dir) const {
             view["image"]["rendering"] = rendering_name(f.rendering);
             if (f.rendering == Rendering::picar) view["image"]["surfaceVersion"] = 2;
             if (f.jpeg_quality > 0) view["image"]["jpegQuality"] = f.jpeg_quality;
+            if (lockstep() && !switching()) {
+                view["image"]["tapeCamera"] = tape_camera();
+                view["image"]["exposureStep"] = exposure_step();
+            }
         }
     }
     return {{"view",std::move(view)},{"state",save_feedback_state(dir,world(),drive(),alternate_,bool(remote_rtt_us_))}};
@@ -472,7 +477,10 @@ void Application::key(SDL_Scancode code) {
     if (code == SDL_SCANCODE_G) {
         // An episode has one camera from start to finish.
         if (recording_) notify("End the recording to change the camera.");
-        else {
+        else if (lockstep()) {
+            use_recorded_ = !use_recorded_;
+            if (view_ != View::front) notify(use_recorded_ ? "Front camera from tape" : "Desktop front camera",1.8);
+        } else {
             if (picar()) {
                 options_.last_camera = options_.rendering;
                 options_.rendering = int(Rendering::standard);
@@ -512,7 +520,7 @@ void Application::key(SDL_Scancode code) {
             }
         }
         break;
-    case SDL_SCANCODE_R: remember(); start(drive_->mode()); break;
+    case SDL_SCANCODE_R: remember(); start(drive_->mode(),{},use_recorded_); break;
     case SDL_SCANCODE_K:
         feedback_.event(world().frame,"save-tape");
         if (queued_.empty()) save();
@@ -630,9 +638,28 @@ View Application::angle() const {
     return view_;
 }
 
+const Tape::LockstepCapture* Application::lockstep() const {
+    if (!drive_ || drive_->mode() != Mode::replay) return nullptr;
+    const auto& capture = drive_->tape()->lockstep();
+    return capture ? &*capture : nullptr;
+}
+
+CameraBudget Application::display_camera() const {
+    if (tape_camera()) return camera_budget(lockstep()->image,rates[options_.rate]);
+    return options_.camera_budget();
+}
+
+// Playback re-renders at the current pace. Only A at a recorded exposure
+// with the taped camera shares the policy's sampling grid.
+bool Application::exposure_step() const {
+    if (!frame_ || alternate_ || !tape_camera()) return false;
+    const auto& frames = lockstep()->frames;
+    return std::binary_search(frames.begin(),frames.end(),frame_->step);
+}
+
 ImageSize Application::target_size() const {
     if (angle() == View::front) {
-        const auto& mode = camera_modes[options_.mode];
+        const auto mode = display_camera().image;
         return {mode.width,mode.height};
     }
     int width = page_ == Page::run ? widths[options_.width] : 640;
@@ -645,8 +672,9 @@ bool Application::switching() const {
     if (replacing_ || !frame_->matches(world(),angle(),size.width,size.height)) return true;
     // Feedback can open between the input event and the next update_camera().
     if (angle() != View::front) return false;
-    return frame_->rendering != Rendering(options_.rendering) ||
-           (picar() && frame_->jpeg_quality != options_.jpeg_quality());
+    const auto image = display_camera().image;
+    const double quality = tape_camera() || photographic(image.rendering) ? image.quality : 0;
+    return frame_->rendering != image.rendering || frame_->jpeg_quality != quality;
 }
 
 bool Application::changed_pose() const {
@@ -655,7 +683,7 @@ bool Application::changed_pose() const {
     if (p.position.x != w.pose.position.x || p.position.z != w.pose.position.z ||
         p.direction.x != w.pose.direction.x || p.direction.z != w.pose.direction.z) return true;
     // Each step is a new exposure with its own noise, even at rest.
-    if (angle() == View::front) return picar() && requested_step_ != w.frame;
+    if (angle() == View::front) return (tape_camera() || picar()) && requested_step_ != w.frame;
     if (angle() != View::follow && angle() != View::overhead) return false;
     const auto applied = w.applied_input();
     return requested_steering_ != applied.steering || requested_reverse_ != applied.reverse;
@@ -685,11 +713,11 @@ void Application::update_camera() {
     const auto& w = world();
     const auto [width,height] = target_size();
     const bool front = angle() == View::front;
-    const auto budget = options_.camera_budget();
+    const auto budget = display_camera();
     const auto interval = front ? budget.period_us*budget.slots : 0;
     const auto latency = front ? budget.latency_us() : 0;
     const auto rendering = front ? budget.image.rendering : Rendering::standard;
-    const double quality = photographic(rendering) ? budget.image.quality : 0; // visible in its JPEG
+    const double quality = (photographic(rendering) || (front && tape_camera())) ? budget.image.quality : 0;
     const auto now = monotonic_us();
     const bool changed = w.configuration.map != requested_map_ || angle() != requested_view_ ||
                          w.epoch != requested_epoch_ || w.revision != requested_revision_ ||
@@ -709,7 +737,7 @@ void Application::update_camera() {
     // exposure keep the rate slots in phase across UI jitter.
     // Never catch up with a burst or overlap modeled device occupancy.
     if (changed || (now >= next_exposure_us_ && changed_pose())) {
-        views_.request(w,angle(),width,height,now+latency,rendering,quality);
+        views_.request(w,angle(),width,height,now+latency,rendering,quality,tape_camera());
         requested_rendering_ = rendering;
         requested_quality_ = quality;
         if (now-next_exposure_us_ >= interval) next_exposure_us_ = now;

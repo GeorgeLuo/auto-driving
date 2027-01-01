@@ -224,5 +224,46 @@ if(NOT usable EQUAL 2 OR NOT unusable EQUAL 2 OR bright STREQUAL dim OR NOT EXIS
   message(FATAL_ERROR "Unexpected results for ${usable} usable and ${unusable} unusable cases")
 endif()
 
+# Compare two policies that gave the same commands, from tapes that were just made.
+file(WRITE "${work}/requests" "{\"type\":\"observe\"}\n"
+  "{\"type\":\"act\",\"frameIndex\":0,\"steps\":8,\"motion\":\"forward\",\"steering\":0.5,\"throttle\":1}\n"
+  "{\"type\":\"observe\"}\n"
+  "{\"type\":\"act\",\"frameIndex\":8,\"steps\":8,\"motion\":\"forward\",\"steering\":-0.5,\"throttle\":1}\n")
+file(MAKE_DIRECTORY "${work}/comparison/tapes/scene")
+# Identical opaque markers stand in for the client digests in this native
+# smoke fixture. tests/compare.py also runs the real client against the app.
+file(SHA256 "${work}/checks/report.json" check_digest)
+string(SHA256 marker "same test observations")
+set(runs "")
+foreach(policy a b)
+  set(tape "tapes/scene/${policy}-1.json")
+  execute_process(COMMAND "${app}" native-sim-lockstep scene.json --width 80 --height 60 --tape "comparison/${tape}"
+    WORKING_DIRECTORY "${work}" TIMEOUT 10 INPUT_FILE "${work}/requests" OUTPUT_FILE "${work}/replies" RESULT_VARIABLE status)
+  if(NOT status STREQUAL "0")
+    message(FATAL_ERROR "Cannot make a comparison tape")
+  endif()
+  file(READ "${work}/comparison/${tape}" document)
+  string(JSON trace GET "${document}" evaluator trace32)
+  list(APPEND runs "{\"case\": \"scene\", \"policy\": \"${policy}\", \"repeat\": 1, \"status\": \"complete\", \"decisions\": 2, \"tape\": \"${tape}\", \"trace32\": ${trace}, \"firstImageSha256\": \"${marker}\", \"digest\": \"${marker}\", \"log\": null}")
+endforeach()
+list(JOIN runs ", " runs)
+file(WRITE "${work}/comparison/runs.json" "{\"schemaVersion\": 1, \"kind\": \"policy-runs\", \"classification\": \"non-sensor\", "
+  "\"complete\": true, \"schedule\": {\"decisions\": 2, \"steps\": 8, \"delay\": 0, \"repeats\": 1}, "
+  "\"policies\": [{\"name\": \"a\"}, {\"name\": \"b\"}], \"check\": {\"reportSha256\": \"${check_digest}\", \"cases\": 1, \"unusable\": [], "
+  "\"selected\": [{\"id\": \"scene\", \"map\": \"scene\", \"levels\": {}, \"warnings\": [], "
+  "\"image\": {\"width\":80,\"height\":60,\"quality\":0.8,\"rendering\":\"standard\"}}]}, \"runs\": [${runs}]}")
+foreach(expected "Saved comparison/report.json" "It agrees with comparison/report.json")
+  run(20 native-sim-compare comparison)
+  if(NOT report MATCHES "${expected}" OR NOT report MATCHES "a and b gave the same commands in 1 case")
+    message(FATAL_ERROR "Unexpected comparison: ${report}")
+  endif()
+endforeach()
+file(READ "${work}/comparison/report.json" report)
+expect(kind policy-comparison)
+string(JSON evidence GET "${report}" cases 0 drives b 0 evidence)
+if(NOT evidence STREQUAL "verified" OR NOT EXISTS "${work}/comparison/overview-1.jpg")
+  message(FATAL_ERROR "The comparison has ${evidence} evidence or no overview")
+endif()
+
 file(REMOVE_RECURSE "${work}")
-message(STATUS "Chase Lab smoke passed after shutdown, feedback, replay, export, fork, render, lockstep and check")
+message(STATUS "Chase Lab smoke passed after shutdown, feedback, replay, export, fork, render, lockstep, check and compare")

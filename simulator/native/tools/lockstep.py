@@ -178,6 +178,15 @@ def variation(scene: dict[str, Any], seed: int) -> dict[str, Any]:
     }
 
 
+def fnv32(*chunks: bytes) -> int:
+    """FNV-1a over all chunks in order, as in the native reports. It detects accidental changes only."""
+    value = 2166136261
+    for chunk in chunks:
+        for byte in chunk:
+            value = (value ^ byte) * 16777619 & 0xFFFFFFFF
+    return value
+
+
 def _checked_trial(case: dict[str, Any], directory: Path) -> Trial:
     """Bind a saved map to its camera, without accepting arbitrary launch options."""
     name, camera = case["id"], case["image"]
@@ -192,24 +201,19 @@ def _checked_trial(case: dict[str, Any], directory: Path) -> Trial:
     rendering = camera["rendering"]
     options = ["--width", str(camera["width"]), "--height", str(camera["height"]),
                "--quality", quality, "--camera-rendering", rendering]
-    if (case["lockstep"] != [relative, *options] or not isinstance(quality, str)
-            or float(quality) != camera["quality"] or not 0.4 <= camera["quality"] <= 0.9
-            or rendering not in ("standard", "picar-v1", "picar")
-            or (rendering == "picar" and camera["surfaceVersion"] != 2)):
+    valid_quality = isinstance(quality, str) and float(quality) == camera["quality"] and 0.4 <= camera["quality"] <= 0.9
+    valid_mode = rendering in ("standard", "picar-v1") or (rendering == "picar" and camera["surfaceVersion"] == 2)
+    if case["lockstep"] != [relative, *options] or not valid_quality or not valid_mode:
         raise ValueError(f"Unexpected camera options for {name}")
-    # FNV-1a over the map as saved, then the compact JSON array of camera arguments.
-    value = 2166136261
-    for data in (scene.read_bytes(), json.dumps(options, separators=(",", ":")).encode()):
-        for byte in data:
-            value = (value ^ byte) * 16777619 & 0xFFFFFFFF
-    if value != case["settingsFnv32"]:
+    # The map as saved, then the compact JSON array of camera arguments.
+    if fnv32(scene.read_bytes(), json.dumps(options, separators=(",", ":")).encode()) != case["settingsFnv32"]:
         raise ValueError(f"The map or camera settings for {name} changed. Check it again")
     return name, scene, options
 
 
-def checked_cases(report: Path) -> list[Trial]:
+def checked_cases(report: Path, *, data: bytes | None = None) -> list[Trial]:
     """Validate all the usable cases before starting even the first drive."""
-    document = json.loads(report.read_bytes())
+    document = json.loads(report.read_bytes() if data is None else data)
     try:
         if (document["schemaVersion"] != 1 or document["kind"] != "check"
                 or document["classification"] != "non-sensor" or not isinstance(document["cases"], list)):
@@ -217,13 +221,13 @@ def checked_cases(report: Path) -> list[Trial]:
         trials = []
         seen = set()
         for case in document["cases"]:
-            if case["id"] in seen or case["status"] not in ("ok", "warning", "error"):
+            if case["id"].lower() in seen or case["status"] not in ("ok", "warning", "error"):
                 raise ValueError("Duplicate case or unknown status in check report")
-            seen.add(case["id"])
+            seen.add(case["id"].lower())
             if case["status"] != "error":
                 trials.append(_checked_trial(case, report.parent))
         return trials
-    except (KeyError, IndexError, TypeError) as error:
+    except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise ValueError("Incomplete native-sim-check report") from error
 
 

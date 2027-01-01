@@ -211,7 +211,7 @@ Views::~Views() {
 }
 
 void Views::request(const World& world, View view, int width, int height, uint64_t available_us,
-                    Rendering rendering, double quality) {
+                    Rendering rendering, double quality, bool tape_camera) {
     const auto& config = world.configuration;
     auto state = world.fidelity_state();
     auto applied = world.applied_input();
@@ -219,7 +219,8 @@ void Views::request(const World& world, View view, int width, int height, uint64
     const bool picar = photographic(rendering);
     Job job{{config.map,world.frame,view,{width,height ? height : width*3/4},{},available_us,
              world.epoch,config.document.at("scenarioId"),world.revision,world.simulation_time,
-             world.pose,world.camera_pose(),rendering,picar ? quality : 0,world.object_motion().revision},
+             world.pose,world.camera_pose(),rendering,(picar || (view == View::front && tape_camera)) ? quality : 0,
+             world.object_motion().revision},
             config.vehicle.radius,applied.steering*config.vehicle.max_steering_angle,
             state.lift,state.pitch_up,applied.reverse,config.camera_sampler,picar ? world.exposure() : Exposure{}};
     {
@@ -289,10 +290,9 @@ std::optional<CameraFrame> Views::render(Job job) const {
     auto linear = renderer_->render_preview(scene,frame.camera,frame.size,obsolete_);
     if (obsolete_) return std::nullopt;
     if (!linear) throw std::runtime_error("Missing display frame");
-    if (picar) {
-        const auto jpeg = encode_jpeg(develop_picar(*linear,job.exposure),frame.size,frame.jpeg_quality);
-        frame.rgb = decode_jpeg(jpeg,frame.size);
-    } else frame.rgb = sampler.apply(*linear,frame.size);
+    frame.rgb = picar ? develop_picar(*linear,job.exposure) : sampler.apply(*linear,frame.size);
+    if (frame.jpeg_quality > 0)
+        frame.rgb = decode_jpeg(encode_jpeg(frame.rgb,frame.size,frame.jpeg_quality),frame.size);
     return std::move(frame);
 }
 }

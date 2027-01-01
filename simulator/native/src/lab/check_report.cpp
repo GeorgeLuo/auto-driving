@@ -24,8 +24,20 @@ Json describe(const Plan& plan) {
     return result;
 }
 
+std::vector<OverviewNote> labelled(const std::vector<CheckNote>& notes) {
+    std::vector<OverviewNote> result;
+    for (const auto& note : notes)
+        result.push_back({note.failed ? tones::coral : tones::gold,note.failed ? "Error" : "Warning",note.text});
+    return result;
+}
+
+std::function<DecodedImage()> picture(const CheckResult& result) {
+    if (result.image.empty()) return {};
+    return [jpeg=result.image] { return read_jpeg(jpeg); };
+}
+
 OverviewTile marked_tile(const CheckResult& result, const std::string& caption) {
-    OverviewTile tile{"",caption,{},result.image};
+    OverviewTile tile{"",caption,{},picture(result)};
     for (const auto& problem : result.report.at("problems"))
         if (const auto code = problem.at("code").get<std::string>(); code == "dark" || code == "bright" || code == "flat")
             tile.mark = code;
@@ -85,9 +97,9 @@ std::vector<std::string> CheckGroup::conditions(const std::vector<std::vector<st
     return texts;
 }
 
-std::vector<OverviewNote> CheckGroup::notes() const {
+std::vector<CheckNote> CheckGroup::notes() const {
     std::map<std::string,std::size_t> known;
-    std::vector<OverviewNote> notes;
+    std::vector<CheckNote> notes;
     std::vector<std::vector<std::size_t>> cases;
     for (const char* severity : {"error","warning"})
         for (std::size_t i=0;i<results.size();++i)
@@ -144,20 +156,22 @@ Json check_document(const Plan& plan, const std::string& design, const std::vect
             {"design",design},{"plan",describe(plan)},{"maps",maps},{"identicalFirstImages",same},{"cases",cases}};
 }
 
-std::vector<OverviewSection> check_overview(const Plan& plan, const std::vector<CheckGroup>& maps) {
-    std::vector<OverviewSection> sections;
+Overview check_overview(const Plan& plan, const std::vector<CheckGroup>& maps) {
+    Overview overview{"First front camera images","Starts were checked, routes were not."};
+    auto& sections = overview.sections;
     if (std::all_of(maps.begin(),maps.end(),[](const CheckGroup& map) { return map.results.size() == 1; })) {
         sections.push_back({"",""});
         for (const auto& map : maps) {
             const auto& entry = map.results[0]->entry;
             std::vector<std::string> levels;
             for (const auto& [factor,level] : entry.levels) levels.push_back(factor+"="+level);
-            sections[0].tiles.push_back({map.name,join(levels,", "),map.notes(),map.results[0]->image});
+            sections[0].tiles.push_back({map.name,join(levels,", "),labelled(map.notes()),picture(*map.results[0])});
         }
-        return sections;
+        return overview;
     }
+    overview.subtitle += " Equal images of one map appear once.";
     for (const auto& map : maps) {
-        OverviewSection section{map.name,map.summary(),map.notes()};
+        OverviewSection section{map.name,map.summary(),labelled(map.notes())};
         const auto pictures = map.pictures();
         const auto captions = map.conditions(pictures);
         for (std::size_t i=0;i<pictures.size();++i)
@@ -165,6 +179,6 @@ std::vector<OverviewSection> check_overview(const Plan& plan, const std::vector<
         section.columns = steady_columns(plan,section.tiles);
         sections.push_back(std::move(section));
     }
-    return sections;
+    return overview;
 }
 }

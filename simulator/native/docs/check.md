@@ -154,9 +154,10 @@ and deliberately bad starts, and are only a hint to look at the picture.
 
 ## Drive the checked cases
 
-The [Python example](../tools/lockstep.py) drives every usable case with its
-own camera settings. For your own policy, `checked_cases` in that file returns
-the arguments for `launch`.
+To see how policies get on from these starts, [compare them](compare.md). The
+[Python example](../tools/lockstep.py) also drives every usable case with its
+own camera settings, and `checked_cases` in that file returns the arguments
+for `launch`.
 
 ```sh
 python3 simulator/native/tools/lockstep.py simulator/native/build/native-sim-lockstep \

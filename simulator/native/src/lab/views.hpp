@@ -41,9 +41,10 @@ class Views {
 public:
     explicit Views(std::unique_ptr<Renderer> renderer);
     ~Views();
-    // A PiCar front view shows its decoded JPEG, as delivered and recorded.
+    // PiCar and tape front views show the decoded JPEG that a policy sees.
+    // A live Standard preview can skip the codec.
     void request(const World& world, View view, int width, int height = 0, uint64_t available_us = 0,
-                 Rendering rendering = Rendering::standard, double quality = .8);
+                 Rendering rendering = Rendering::standard, double quality = .8, bool tape_camera = false);
     // Changing the source may cancel a slow render. Advancing simulation
     // steps never cancels it, even if the producer is slower than the car.
     void discard();

@@ -190,6 +190,31 @@ The service time can exceed the modeled delay. The stream also pays for
 host rendering and scheduling. These short local runs exercise the
 [protocol](remote.md) and timing model. They do not benchmark a Pi.
 
+### PiCar rendering
+
+These timings cover rendering, camera processing and JPEG encoding at the
+same tour poses, alternating modes with one renderer worker on x86-64 Linux.
+Cells give median / p95 / worst milliseconds over 80 frames, or 40 at
+640×480. Use `native-sim-bench --camera-rendering picar` for the stages.
+
+| Map and size | Standard | PiCar |
+| --- | ---: | ---: |
+| switchyard 160×120 | 4.1 / 4.4 / 5.8 | 10.0 / 10.3 / 11.5 |
+| switchyard 320×240 | 15.7 / 17.3 / 17.8 | 35.7 / 37.6 / 38.7 |
+| switchyard 640×480 | 60.3 / 64.0 / 74.1 | 132.1 / 136.1 / 137.8 |
+| room-run6 320×240 | 35.6 / 39.5 / 45.5 | 56.8 / 68.5 / 69.0 |
+| room-run6 640×480 | 136.3 / 153.0 / 154.2 | 217.8 / 250.3 / 252.4 |
+| studio 320×240 | 40.0 / 59.8 / 60.7 | 80.9 / 122.1 / 127.1 |
+| studio 640×480 | 155.1 / 231.8 / 235.3 | 271.4 / 392.4 / 402.9 |
+
+PiCar took 1.6 to 2.4 times as long. Camera processing runs on the
+calling thread. In a separate six-pose check across Switchyard and Studio,
+this stage alone took 31–32 ms at 640×480 and 7–8 ms at 320×240 (medians).
+Ray tracing uses the worker pool. A quarter of the pixels at most receive
+extra rays. This caps sampling work, though the cost per ray still depends
+on the scene. The benchmark's CSV reports median and p90, while this table
+summarizes individual frames.
+
 ### Desktop refresh
 
 In a 1280×800 Linux window on a virtual display with software graphics

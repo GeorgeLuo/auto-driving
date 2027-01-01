@@ -37,7 +37,7 @@ Options parse(int argc, char** argv) {
         if (flag == "--help") {
             std::cout << "usage: native-sim-bench [--map chaser-depth-obstacles|showcase-boxes|showcase|room-run6|switchyard|studio|stress|FILE]\n"
                          "                        [--frames N] [--warmup N] [--width W] [--height H]\n"
-                         "                        [--full-only] [--hash]\n";
+                         "                        [--full-only] [--hash] [--camera-rendering standard|picar]\n";
             std::exit(0);
         }
         if (flag == "--map") options.map = value();
@@ -45,6 +45,7 @@ Options parse(int argc, char** argv) {
         else if (flag == "--warmup") options.warmup = sim::integer_argument(value(),0,100000);
         else if (flag == "--width") options.image.width = sim::integer_argument(value(),1,640);
         else if (flag == "--height") options.image.height = sim::integer_argument(value(),1,480);
+        else if (flag == "--camera-rendering") options.image.rendering = sim::read_rendering(std::string(value()));
         else if (flag == "--full-only") options.full_only = true;
         else if (flag == "--hash") options.hash = true;
         else throw std::invalid_argument("Unknown argument: " + std::string(flag));
@@ -52,14 +53,24 @@ Options parse(int argc, char** argv) {
     return options;
 }
 
-std::vector<sim::CameraPose> tour_poses(sim::World world, int count) {
+struct Sample {
+    sim::CameraPose pose;
+    sim::Exposure exposure;
+};
+
+std::vector<Sample> tour_poses(sim::World world, int count, bool picar) {
     const int captures = std::max(count,tour_frames);
-    std::vector<sim::CameraPose> poses;
+    std::vector<Sample> poses;
     poses.reserve(count);
     for (int capture=0;capture<captures;++capture) {
         world.step();
         // Sample evenly across the complete tour when using fewer than 140 poses.
-        if (capture == int(int64_t(poses.size())*captures/count)) poses.push_back(world.camera_pose());
+        if (capture == int(int64_t(poses.size())*captures/count)) {
+            // A warmup repeats the same simulated steps, including their noise.
+            auto pose = world.camera_pose();
+            pose.projection.photographic = picar;
+            poses.push_back({pose,picar ? world.exposure() : sim::Exposure{}});
+        }
         for (int i=1;i<capture_interval;++i) world.step();
     }
     return poses;
@@ -138,16 +149,18 @@ void run(std::string_view name, const std::filesystem::path& path, bool stress_s
     std::cerr << name << ' ' << size.width << 'x' << size.height << ", " << scene.objects.size()
               << " objects, " << parts << " parts, " << triangles << " instanced triangles, "
               << options.warmup << " warmup frames\n";
-    const auto poses = tour_poses(world,options.frames);
+    const bool picar = options.image.rendering == sim::Rendering::picar;
+    const auto poses = tour_poses(world,options.frames,picar);
     const auto renderer = sim::make_renderer("software");
     std::vector<double> render, camera, jpeg, total;
     uint64_t rgb_hash = 14695981039346656037ULL, jpeg_hash = rgb_hash;
     for (int i=-options.warmup;i<options.frames;++i) {
-        const auto& pose = poses[i < 0 ? (i+options.warmup)%poses.size() : i];
+        const auto& sample = poses[i < 0 ? (i+options.warmup)%poses.size() : i];
         const auto start = Clock::now();
-        auto linear = renderer->render(world.configuration.map,pose,size);
+        auto linear = renderer->render(world.configuration.map,sample.pose,size);
         const auto rendered = Clock::now();
-        auto rgb = world.configuration.camera_sampler->apply(linear);
+        auto rgb = picar ? sim::develop_picar(linear,sample.exposure)
+                         : world.configuration.camera_sampler->apply(linear);
         const auto sampled = Clock::now();
         const auto encoded = sim::encode_jpeg(rgb,size,options.image.quality);
         const auto finish = Clock::now();
@@ -179,9 +192,9 @@ void run(std::string_view name, const std::filesystem::path& path, bool stress_s
         auto map = std::make_shared<const sim::Map>(std::move(variant));
         std::vector<double> times;
         for (int i=-options.warmup;i<options.frames;++i) {
-            const auto& pose = poses[i < 0 ? (i+options.warmup)%poses.size() : i];
+            const auto& sample = poses[i < 0 ? (i+options.warmup)%poses.size() : i];
             const auto start = Clock::now();
-            const auto image = renderer->render(map,pose,size);
+            const auto image = renderer->render(map,sample.pose,size);
             if (i >= 0) times.push_back(milliseconds(start,Clock::now()));
         }
         return times;

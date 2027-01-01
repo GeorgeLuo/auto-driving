@@ -429,7 +429,10 @@ struct Replay {
     VehiclePose rendered{};
     Bytes simulated;
     double angle_squared = 0, rgb_sum = 0;
-    explicit Replay(World initial) : world(std::move(initial)), tape(world.configuration.document) {}
+    Rendering rendering;
+    uint64_t rendered_step = 0;
+    Replay(World initial, Rendering rendering)
+        : world(std::move(initial)), tape(world.configuration.document), rendering(rendering) {}
 
     Json sample(const Timeline& timeline, std::size_t i, const std::optional<Pose2>& measured,
                 std::vector<const Bytes*>& panels, ImageSize size, const Renderer& renderer) {
@@ -461,8 +464,10 @@ struct Replay {
             // simulated view. Score every camera observation independently.
             if (simulated.empty() || rendered.position.x != world.pose.position.x ||
                 rendered.position.z != world.pose.position.z || rendered.direction.x != direction.x ||
-                rendered.direction.z != direction.z) {
-                auto jpeg = render_jpeg(world,renderer,{size.width,size.height,.8});
+                rendered.direction.z != direction.z ||
+                (rendering != Rendering::standard && rendered_step != world.frame)) {
+                auto jpeg = render_jpeg(world,renderer,{size.width,size.height,.8,Device::native,rendering});
+                rendered_step = world.frame;
                 simulated = decode_jpeg(jpeg,size);
                 rendered = world.pose;
             }
@@ -499,10 +504,10 @@ void write_requests(const fs::path& root, const Drive& d, const Timeline& t) {
 }
 
 Json compare(const fs::path& root, const Drive& d, const Motion& m, const Renderer& renderer,
-             World initial, const std::optional<Parameters>& fitted) {
+             World initial, const std::optional<Parameters>& fitted, Rendering rendering) {
     Timeline timeline(d,int(initial.configuration.fps));
     auto size = d.comparison;
-    Replay before(std::move(initial));
+    Replay before(std::move(initial),rendering);
     std::optional<Replay> after;
     if (fitted) {
         // Only drivetrain settings change. Keep the immutable map and
@@ -512,7 +517,7 @@ Json compare(const fs::path& root, const Drive& d, const Motion& m, const Render
         config.document["fidelity"]["rc"].update(tuning(*fitted));
         config.fidelity = read_fidelity(config.document.at("fidelity"));
         write_recording_file(root/"fitted-map.json",config.document.dump(2)+"\n");
-        after.emplace(std::move(tuned));
+        after.emplace(std::move(tuned),rendering);
     }
     write_requests(root,d,timeline);
     fs::create_directory(root/"images");
@@ -603,7 +608,7 @@ Json compare(const fs::path& root, const Drive& d, const Motion& m, const Render
 
 Json run_ghost(const Json& map, const fs::path& evaluation, const fs::path& output,
                std::shared_ptr<const AssetCatalog> assets, const Renderer& renderer,
-               std::optional<fs::path> training, AutomaCommands commands) {
+               std::optional<fs::path> training, AutomaCommands commands, Rendering rendering) {
     RecordingOutput result(output);
     auto config = map;
     if (config.contains("fidelity")) read_fidelity(config.at("fidelity"));
@@ -614,6 +619,7 @@ Json run_ghost(const Json& map, const fs::path& evaluation, const fs::path& outp
     auto drive = read_drive(evaluation,commands);
     auto motion = read_motion(evaluation,drive);
     Json report = {{"schema","piracer-ghost-report-v1"},{"fps",int(fps)},{"training",nullptr}};
+    if (rendering != Rendering::standard) report["rendering"] = rendering_name(rendering);
     std::optional<Parameters> fitted;
     if (training) {
         auto train = read_drive(*training,commands);
@@ -623,7 +629,7 @@ Json run_ghost(const Json& map, const fs::path& evaluation, const fs::path& outp
         fitted = Parameters{rc.full_speed,rc.acceleration};
         report["training"] = fit(initial,train,labels,int(fps),*fitted);
     }
-    report["evaluation"] = compare(result.directory(),drive,motion,renderer,std::move(initial),fitted);
+    report["evaluation"] = compare(result.directory(),drive,motion,renderer,std::move(initial),fitted,rendering);
     write_recording_file(result.directory()/"summary.json",report.dump(2)+"\n");
     result.finish();
     return report;

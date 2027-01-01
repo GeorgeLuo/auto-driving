@@ -1,5 +1,6 @@
 #include "runner.hpp"
 #include "core/math.hpp"
+#include "core/lens.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -74,11 +75,12 @@ void apply_overrides(Json& document, const Json& overrides) {
 }
 
 CaptureSpec parse_capture(const Json& capture) {
-    require_keys(capture, {"width", "height", "quality", "stride", "includeFrameZero"});
+    require_keys(capture, {"width", "height", "quality", "stride", "includeFrameZero", "rendering"});
     CaptureSpec result;
     if (capture.contains("width")) result.image.width = required_int(capture, "width", 80, 640);
     if (capture.contains("height")) result.image.height = required_int(capture, "height", 60, 480);
     if (capture.contains("quality")) result.image.quality = number(capture, "quality", 0.4, 0.9);
+    if (capture.contains("rendering")) result.image.rendering = read_rendering(capture.at("rendering").get<std::string>());
     if (capture.contains("stride")) result.stride = required_int(capture, "stride", 1, kMaxSegmentFrames);
     if (capture.contains("includeFrameZero")) result.include_frame_zero = required_bool(capture, "includeFrameZero");
     return result;
@@ -406,8 +408,12 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
     const auto& cam_doc = doc.at("camera");
     const auto& veh = world.configuration.vehicle;
     const double aspect = double(spec.capture.image.width) / double(spec.capture.image.height);
-    const double vfov_deg = world.configuration.projection.vertical_fov_degrees;
-    const double hfov_deg = 2.0 * std::atan(aspect * std::tan(vfov_deg * pi / 360.0)) * 180.0 / pi;
+    const double fisheye = world.configuration.projection.fisheye_fov_degrees;
+    const double vfov_deg = fisheye > 0
+        ? fisheye_vertical_fov(fisheye,{spec.capture.image.width,spec.capture.image.height})
+        : world.configuration.projection.vertical_fov_degrees;
+    const double hfov_deg = fisheye > 0 ? fisheye :
+        2.0 * std::atan(aspect * std::tan(vfov_deg * pi / 360.0)) * 180.0 / pi;
     const std::string map_hash = fnv1a_hex(doc.at("map").dump());
 
     const bool any_contact = contact_limited_steps > 0;
@@ -495,6 +501,14 @@ EpisodeResult generate_episode(const EpisodeSpec& spec, const std::filesystem::p
         }},
     };
 
+    if (spec.capture.image.rendering == Rendering::picar) {
+        config["capture"]["rendering"] = rendering_name(spec.capture.image.rendering);
+        config["evaluator_metadata"]["picar"] = {
+            {"lux", world.configuration.map->light.lux},
+            {"material_seed", doc.at("materials").at("seed")},
+        };
+    }
+    if (fisheye > 0) config["sensor_metadata"]["camera_intrinsics"]["projection"] = "equidistant";
     if (doc.contains("fidelity")) {
         config["evaluator_metadata"]["fidelity"] = {
             {"floor_texture", f.floor_texture}, {"raised_floor", f.raised_floor},

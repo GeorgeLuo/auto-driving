@@ -11,6 +11,12 @@ struct Projection {
     double pitch_down, vertical_fov_degrees, near, far;
     // Backends render the core/overscan.hpp lattice for the sensor's radial filter.
     double barrel_distortion = 0;
+    // A positive value selects an equidistant lens that spans this field across
+    // the image width. It replaces the vertical field and the radial term.
+    double fisheye_fov_degrees = 0;
+    // Trace the lens exactly and average light over each pixel's area. The
+    // channels then hold linear light with 1 as reference white.
+    bool photographic = false;
 };
 
 struct CameraPose {

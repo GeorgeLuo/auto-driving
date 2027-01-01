@@ -1,4 +1,6 @@
 #include "lab/views.hpp"
+#include "lab/images.hpp"
+#include "sensor/jpeg.hpp"
 #include "lab/survey.hpp"
 #include <algorithm>
 #include <cmath>
@@ -208,15 +210,18 @@ Views::~Views() {
     thread_.join();
 }
 
-void Views::request(const World& world, View view, int width, int height, uint64_t available_us) {
+void Views::request(const World& world, View view, int width, int height, uint64_t available_us,
+                    Rendering rendering, double quality) {
     const auto& config = world.configuration;
     auto state = world.fidelity_state();
     auto applied = world.applied_input();
+    if (view != View::front) rendering = Rendering::standard;
+    const bool picar = rendering == Rendering::picar;
     Job job{{config.map,world.frame,view,{width,height ? height : width*3/4},{},available_us,
              world.epoch,config.document.at("scenarioId"),world.revision,world.simulation_time,
-             world.pose,world.camera_pose()},
+             world.pose,world.camera_pose(),rendering,picar ? quality : 0},
             config.vehicle.radius,applied.steering*config.vehicle.max_steering_angle,
-            state.lift,state.pitch_up,applied.reverse,config.camera_sampler};
+            state.lift,state.pitch_up,applied.reverse,config.camera_sampler,picar ? world.exposure() : Exposure{}};
     {
         std::lock_guard<std::mutex> guard(mutex_);
         pending_ = std::move(job);
@@ -279,10 +284,15 @@ std::optional<CameraFrame> Views::render(Job job) const {
     }
     const auto& sampler = frame.view == View::front || frame.view == View::rear
                         ? *job.sampler : observer_;
+    const bool picar = frame.rendering == Rendering::picar;
+    if (picar) frame.camera.projection.photographic = true;
     auto linear = renderer_->render_preview(scene,frame.camera,frame.size,obsolete_);
     if (obsolete_) return std::nullopt;
     if (!linear) throw std::runtime_error("Missing display frame");
-    frame.rgb = sampler.apply(*linear,frame.size);
+    if (picar) {
+        const auto jpeg = encode_jpeg(develop_picar(*linear,job.exposure),frame.size,frame.jpeg_quality);
+        frame.rgb = decode_jpeg(jpeg,frame.size);
+    } else frame.rgb = sampler.apply(*linear,frame.size);
     return std::move(frame);
 }
 }

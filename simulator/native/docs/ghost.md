@@ -4,9 +4,13 @@ Run from the native simulator directory with a local, closed recording and
 a map whose scale, camera, spawn and layout match the experiment.
 
 ```sh
-build/native-sim-ghost compare MAP RECORDING OUT [--receipts]
-build/native-sim-ghost fit MAP TRAIN HELDOUT OUT [--receipts]
+build/native-sim-ghost compare MAP RECORDING OUT [--receipts] [--camera-rendering standard|picar]
+build/native-sim-ghost fit MAP TRAIN HELDOUT OUT [--receipts] [--camera-rendering standard|picar]
 ```
+
+Use `--camera-rendering picar` for [PiCar rendering](camera.md#picar-rendering)
+of the simulated images. This leaves the imported frames and motion fit
+unchanged. The summary records the selection when enabled.
 
 Each recording is a directory containing a manifest and JPEGs. Fit estimates
 RC `fullSpeed` and `acceleration` using only independent pose measurements in

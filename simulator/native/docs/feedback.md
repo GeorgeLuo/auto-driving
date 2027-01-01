@@ -93,7 +93,12 @@ Keep the directory together. All files are **non-sensor** evidence.
   revision, simulation time, frame, vehicle pose and camera optics.
   `source` is `camera-rgb` for a local front image, `local-rgb` for a
   locally rendered remote front image and `ground-truth` for spectator
-  angles. A `held` picture still applies at an unchanged pose. A
+  angles. For front images, `view.image.rendering` names the displayed
+  rendering. PiCar displays decoded RGB and records `jpegQuality` too.
+  These can differ from the requested options during a switch. The optics
+  include the effective vertical field and `fisheyeFovDegrees` (0 for the
+  map's conventional lens). Older reports can lack these fields.
+  A `held` picture still applies at an unchanged pose. A
   `transition` picture belongs to the previous source. An older frame
   with `current` false can also reflect an in-progress render of motion.
   Read the image's own metadata before aligning it with control samples.

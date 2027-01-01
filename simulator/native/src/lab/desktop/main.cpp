@@ -28,6 +28,7 @@ constexpr auto usage =
     "Chase Lab [--runs-dir DIR] [--replay FILE | --connect PORT | --listen PORT [--config FILE] | --smoke-test]\n"
     "Chase Lab --inspect DIR [--from N] [--count N] [--compare DIR] [--runs-dir DIR]\n"
     "Chase Lab --feedback DIR | --verify-feedback DIR\n"
+    "Add --camera-rendering standard|picar to choose the front camera of a drive or host.\n"
     "Chase Lab <command> [arguments]\n"
     "Available commands include automa-native-sim, native-sim-replay, native-sim-trial, native-sim-ghost.\n"
     "Pass --help after a command for its options.\n";
@@ -39,6 +40,7 @@ struct Arguments {
     bool slice = false;
     int port = 0, connect = 0;
     bool smoke = false;
+    Rendering rendering = Rendering::standard;
 };
 
 Arguments parse(int argc, char** argv) {
@@ -62,6 +64,7 @@ Arguments parse(int argc, char** argv) {
         else if (flag == "--connect") args.connect = integer_argument(argv[i],1,65535);
         else if (flag == "--listen") args.port = integer_argument(argv[i],1,65535);
         else if (flag == "--config") args.config = argv[i];
+        else if (flag == "--camera-rendering") args.rendering = read_rendering(argv[i]);
         else throw std::invalid_argument("Unknown option "+flag);
     }
     if ((!args.config.empty() && !args.port) ||
@@ -229,9 +232,13 @@ void smoke(Application& app, bool save) {
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RETURN);
     key(SDL_SCANCODE_LEFT); // Studio
     key(SDL_SCANCODE_TAB); key(SDL_SCANCODE_RIGHT); // RC drivetrain
-    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); // wide camera
+    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); // PiCar rendering
+    show();
+    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); // PiCar lens
+    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); // wide camera
     key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); // Pi 4
     show();
+    check(app.world().configuration.projection.fisheye_fov_degrees == 119,"camera lens");
     check(app.world().configuration.document.at("scenarioId") == "studio" &&
           app.world().configuration.fidelity.drive_model == "rc","car and video options");
     SDL_Event quit{};
@@ -289,6 +296,7 @@ void run(const Arguments& args) {
     unsigned workers = std::clamp(std::thread::hardware_concurrency(),1u,args.port ? 2u : 4u);
     if (std::getenv("AUTOMA_NATIVE_RENDER_WORKERS")) workers = 0;
     Application app(display.get(),root,args.saves,make_renderer("software",workers));
+    app.set_rendering(args.rendering);
     if (args.smoke) {
         std::cerr << "Smoke rendering menu preview\n";
         smoke(app, !args.saves.empty());
@@ -302,7 +310,8 @@ void run(const Arguments& args) {
     if (args.port) {
         auto config = args.config.empty() ? root/default_map : args.config;
         World world(read_json(config),app.assets());
-        server = std::make_unique<Server>(args.port,std::move(world),make_renderer("software"));
+        server = std::make_unique<Server>(args.port,std::move(world),make_renderer("software"),
+                                          ImageRequest{640,480,.8,Device::native,args.rendering});
         server->start();
         app.watch(server->copy_world());
         std::cout << "CHASE_UI_WS_URL=ws://127.0.0.1:" << args.port << "/ws/control" << std::endl;

@@ -15,6 +15,7 @@ using namespace sim::lab;
 constexpr auto trial_usage =
     "usage: native-sim-trial export TAPE OUT [--first N] [--steps N] [--stride N]\n"
     "                                      [--width W] [--height H] [--quality Q]\n"
+    "                                      [--camera-rendering standard|picar]\n"
     "       native-sim-trial fork EPISODE OUT --cut N [--steps N] [--a edge|color] [--b edge|color]\n"
     "OUT must be new. Indices are absolute pre-step decisions. Fork defaults to 30 steps.\n";
 
@@ -42,6 +43,7 @@ Json run(int argc, char** argv, const std::filesystem::path& asset_dir) {
         else if (exporting && flag == "--stride") options.stride = integer_argument(value, 1, 20000);
         else if (exporting && flag == "--width") options.image.width = integer_argument(value, 80, 640);
         else if (exporting && flag == "--height") options.image.height = integer_argument(value, 60, 480);
+        else if (exporting && flag == "--camera-rendering") options.image.rendering = read_rendering(value);
         else if (exporting && flag == "--quality") {
             std::size_t end = 0;
             options.image.quality = std::stod(value, &end);
@@ -64,7 +66,7 @@ int sim::lab::trial_command(int argc, char** argv, const std::filesystem::path& 
         std::cout << trial_usage;
         return 0;
     }
-    if (argc < 4) {
+    if (argc < 4 || !output_argument(argv[3])) {
         std::cerr << trial_usage;
         return 2;
     }

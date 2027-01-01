@@ -77,13 +77,17 @@ static Configuration load_configuration(const Json& c, const AssetCatalog& asset
                             number(v,"radius",.001,10),number(v,"maxSteeringAngleRadians",0,70*pi/180)};
 
     const auto& camera = c.at("camera");
-    require_keys(camera,{"height","pitchDownRadians","verticalFovDegrees","near","far","barrelDistortion","vignette"});
+    require_keys(camera,{"height","pitchDownRadians","verticalFovDegrees","near","far","barrelDistortion","vignette","fisheyeFovDegrees"});
     double height = number(camera,"height",.001,10);
     vehicle.camera_height = height;
     Projection projection{number(camera,"pitchDownRadians",-pi/2+.01,pi/2-.01),
                           number(camera,"verticalFovDegrees",10,150),number(camera,"near",.001,10),
                           number(camera,"far",camera.at("near").get<double>()+.001,2000),
                           number(camera,"barrelDistortion",0,.5)};
+    if (camera.contains("fisheyeFovDegrees") && camera.at("fisheyeFovDegrees") != 0) {
+        projection.fisheye_fov_degrees = number(camera,"fisheyeFovDegrees",40,170);
+        projection.barrel_distortion = 0; // replaced, so no later resampling
+    }
     CameraEffects effects{projection.barrel_distortion,number(camera,"vignette",0,1)};
     apply_legacy_materials(map,c.at("materials"));
     FidelitySettings fidelity;
@@ -259,6 +263,12 @@ CameraPose World::camera_pose() const {
         camera.projection.pitch_down -= state.pitch_up;
     }
     return camera;
+}
+
+Exposure World::exposure() const {
+    const auto& document = configuration.document;
+    const auto seed = document.at("materials").at("seed").get<uint64_t>();
+    return {configuration.map->light.lux,document.at("camera").at("vignette").get<double>(),(seed<<32)^frame};
 }
 
 Json vehicle_pose_json(const VehiclePose& pose) {

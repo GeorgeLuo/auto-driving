@@ -4,6 +4,8 @@
 
 namespace sim {
 enum class Device { native, pi4, pi4_busy };
+// How scene light becomes an image. Independent of size, timing and lens.
+enum class Rendering { standard, picar };
 struct CameraMode { const char* name; int width, height; };
 inline constexpr CameraMode camera_modes[] = {
     {"qqvga",160,120}, {"qvga",320,240}, {"wide",640,360}, {"vga",640,480}
@@ -15,6 +17,7 @@ struct ImageRequest {
     int width = max_width, height = max_height;
     double quality = .8;
     Device device = Device::native;
+    Rendering rendering = Rendering::standard;
 
     bool valid() const {
         return width >= min_width && width <= max_width && height >= min_height && height <= max_height &&
@@ -23,6 +26,8 @@ struct ImageRequest {
 };
 ImageRequest image_request(const Json& options, ImageRequest defaults = {});
 const char* device_name(Device device);
+const char* rendering_name(Rendering rendering);
+Rendering read_rendering(const std::string& name);
 
 // Conservative, single-buffer camera path. A source exposure can start on
 // a rate slot only after the previous frame has left the modeled device.

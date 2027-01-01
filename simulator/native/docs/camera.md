@@ -11,14 +11,14 @@ sim=simulator/native/build/automa-native-sim
 "$sim" --port 5064 --camera-mode qvga --device pi4-busy
 ```
 
-A new server defaults to `native`, VGA and JPEG quality 0.8. Use
-`cameraMode`, `device` and `quality` in the payload of
+A new server defaults to `native`, VGA, standard rendering and JPEG quality
+0.8. Use `cameraMode`, `device`, [`rendering`](#picar-rendering) and `quality` in the payload of
 `atomic-evaluation-capture` or `camera-profile`, or at the top level of
 `play_camera_stream_subscribe`. The request overrides the server defaults.
 The existing numeric `width` (80–640) and `height` (60–480) fields remain
-available. Omit `cameraMode` when specifying dimensions. The vertical field
-of view is unchanged. A wider aspect samples a wider horizontal field, with
-no stretching. An agent explicitly requesting a size continues to receive it.
+available. Omit `cameraMode` when specifying dimensions. The default lens
+keeps its vertical field of view as the aspect ratio changes. The optional
+equidistant lens keeps its horizontal field instead.
 
 ## Resource model
 
@@ -85,3 +85,84 @@ up to whole physics ticks. The saved source and earliest availability times
 are model times in microseconds. They are distinct from wall-clock latency
 and from the time at which a player looked at the screen. Single JPEG output,
 benchmarks and offline exports run without sleeping.
+
+## PiCar rendering
+
+Select **Options → Car + video → Rendering → PiCar** in [Chase Lab](lab.md)
+to approximate an indoor PiCar camera. For a wide, low-light example, try
+Room 06 with **Lens → PiCar 119**, **Lighting → Dim**, **640 × 480** and
+**JPEG quality → 75**. In a drive, press **1** for the front view, **P**
+to pause and **G** to switch back and forth at the same pose. The default
+is **Standard**. This switch affects image formation only. It preserves
+the map's camera position, projection and physics.
+
+| Where | Selection |
+| --- | --- |
+| Headless server, single JPEG, tour or benchmark | `--camera-rendering picar` |
+| Chase Lab, including `--replay` and `--listen` | `--camera-rendering picar` |
+| One capture or stream | `"rendering": "picar"` beside `quality` in the request |
+| [Episodes](trial.md) | `native-sim-trial export TAPE OUT --camera-rendering picar` |
+| [Ghost comparison](ghost.md) | `--camera-rendering picar` |
+| Dataset spec | `"rendering": "picar"` under `capture` |
+
+Use `standard` in place of `picar` to override a server default. The
+non-sensor `camera-profile` report includes `rendering` for PiCar. The
+agent receives the usual front JPEG, with no new image fields. Starting a
+server directly lets existing clients use the mode without a client flag.
+
+Two independent scene settings complete the look. Both are optional, belong
+to the map document and travel with a tape.
+
+- `camera.fisheyeFovDegrees` (40–170, or 0 to disable) gives the
+  horizontal field of a centred equidistant lens. The vertical field is
+  the horizontal field times height divided by width, capped at 180°.
+  A ray beyond the forward hemisphere falls outside the image circle.
+  This overrides the map's vertical field and barrel distortion in both
+  renderings. Leave it unset to preserve the original calibration. The
+  Room 06 photo fitter supports only the original projection.
+- `map.light.lux` (1–100000, default 300) models illuminance at a white
+  surface. It limits how much PiCar can brighten a dark scene. Standard
+  rendering ignores it.
+
+To compare the two in a dim room with the wide lens, run the following.
+
+```sh
+python3 - <<'PY'
+import json
+scene = json.load(open("simulator/native/maps/room-run6.json"))
+scene["map"]["light"]["lux"] = 20
+scene["camera"]["fisheyeFovDegrees"] = 119
+json.dump(scene, open("dim-room.json", "w"))
+PY
+"$sim" --config dim-room.json --render standard.jpg
+"$sim" --config dim-room.json --render picar.jpg --camera-rendering picar
+```
+
+### Image model
+
+1. Trace rays through the selected lens. Filter textures over the pixel
+   footprint and refine up to a quarter of the pixels at high-contrast edges.
+2. Convert authored colors to linear light, with extra range for emitters
+   such as lamps and windows.
+3. Model optical softness and glare, then meter the image. Limit the gain
+   using the scene's illuminance.
+4. Apply the vignette, color falloff, signal-dependent noise, tone curve,
+   denoising and sharpening. Encode at the requested JPEG quality.
+
+This approximation draws on a small sample of indoor JPEGs under bright
+and dim lighting. The 119° lens is an estimate. The response uses a fixed
+color model and meters each frame independently. It omits gradual exposure
+adaptation, motion blur, rolling shutter and moving reflections from glossy
+floors. Scene materials, camera mounting and lighting still matter. Validate
+policies using physical camera data before drawing hardware conclusions.
+
+For the same settings, assets, build and JPEG codec, repeating a simulated
+step yields the same bytes across renderer worker counts. The map's
+`materials.seed` and the step index select the noise pattern. A new step
+changes the noise even at rest. Player episodes keep one rendering for the
+entire recording. A command tape can be re-rendered with either mode.
+
+The [extra host work](rendering-performance.md#picar-rendering) can reduce
+actual camera throughput. The Pi 4 timing estimate above stays the same
+for both renderings. Watch mode renders its own local preview. Pressing
+**G** there leaves the host and agent stream unchanged.

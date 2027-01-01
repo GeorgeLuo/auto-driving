@@ -1,4 +1,6 @@
 #include "render/software/renderer.hpp"
+#include "core/lens.hpp"
+#include "core/light.hpp"
 #include "core/overscan.hpp"
 #include "render/software/geometry.hpp"
 #include "render/software/shadow_grid.hpp"
@@ -281,87 +283,167 @@ std::optional<LinearRgbImage> SoftwareRenderer::render_preview(const std::shared
     if (parts.size() >= 64 && (d.x != 0 || d.z != 0)) eye.emplace(bounds,origin);
 
     if (obsolete.load(std::memory_order_relaxed)) return std::nullopt;
-    const OverscanAxis horizontal(width,height,projection.barrel_distortion);
-    const OverscanAxis vertical(height,width,projection.barrel_distortion);
-    std::vector<double> column_x(width), row_y(height);
-    for (int x=0;x<width;++x) {
-        const double nx = 2*(horizontal.ray_position(x)+.5)/width-1;
-        column_x[x] = nx*aspect*tan_fov;
-    }
-    for (int y=0;y<height;++y) {
-        const double ny = 1-2*(vertical.ray_position(y)+.5)/height;
-        row_y[y] = ny*tan_fov;
-    }
-    LinearRgbImage image{size,std::vector<double>(size_t(width)*height*3)};
-    auto tile = [&](int x0, int y0, int x1, int y1) {
-        for (int y=y0;y<y1;++y) for (int x=x0;x<x1;++x) {
-            double px = column_x[x], py = row_y[y];
-            Ray ray{origin,{d.x*(cp+py*sp)-d.z*px,-sp+py*cp,d.z*(cp+py*sp)+d.x*px}};
-            Surface surface{};
-            double closest = far;
-            const Material* material = nullptr;
-            const std::array<int,3>* base = nullptr;
-            size_t order = 0;
-            if (ray.direction.y < -1e-12) {
-                double distance = -origin.y/ray.direction.y;
-                auto point = ray.at(distance);
-                if (distance >= near && distance < far && std::abs(point.x) <= half_columns && std::abs(point.z) <= half_rows) {
-                    closest = distance;
-                    material = &floor;
-                    base = &floor.base_color;
-                    UV coords{point.x,point.z};
-                    surface = {distance,{0,1,0},coords,
-                               {point.x/scene.columns+.5,point.z/scene.rows+.5},coords,1,true};
-                }
-            }
-            const BoundsRay bounds_ray(origin,ray.direction);
-            auto visit = [&](size_t i) {
-                if (!bounds[i].intersects(bounds_ray,near,closest)) return false;
-                Surface candidate;
-                const auto& part = parts[i];
-                if (part.intersect(ray,near,closest,&candidate) &&
-                    (candidate.distance < closest || i+1 < order)) {
-                    closest = candidate.distance;
-                    surface = candidate;
-                    material = &part.material;
-                    base = &part.color;
-                    order = i+1;
-                }
-                return false;
-            };
-            if (eye && eye->indexed()) {
-                double depth;
-                for (const auto& entry : eye->candidates(ray.direction,depth)) {
-                    if (entry.depth > closest*depth) break;
-                    visit(entry.index);
-                }
-            } else bvh.intersect(bounds_ray,near,closest,visit);
-            size_t pixel = (size_t(y)*width+x)*3;
-            if (material) {
-                Vec3 point = ray.at(closest);
-                double brightness = material->emission ? material->emission :
-                    lighting(scene.light.ambient,lights,surface,point,bvh,parts,bounds);
-                if (shadows_->contacts && surface.normal.y > .99 && !material->emission)
-                    brightness -= scene.light.contact_strength*scene.light.ambient.value_or(0)*
-                                  shadows_->contacts->occlusion(point,parts,bounds);
-                bool local = !scene.light.points.empty() && !material->emission;
-                auto color = texture_color(*material,*base,surface,ray.direction,local ? 1. : brightness);
-                if (local) illuminate(color,brightness,*material,shadows_->points,point,surface.normal,
-                                      ray.direction,bvh,parts,bounds);
-                std::copy(color.begin(),color.end(),image.channels.data()+pixel);
-            } else {
-                std::copy(sky.base_color.begin(),sky.base_color.end(),image.channels.data()+pixel);
+    // Colour along one ray. The part is 0 for the sky, 1 for the floor and
+    // an offset index otherwise. Zero spread samples textures at a point.
+    struct Sample { std::array<double,3> color; size_t part; };
+    auto shade = [&](const Vec3& direction, double spread) -> Sample {
+        const Ray ray{origin,direction};
+        Surface surface{};
+        double closest = far;
+        const Material* material = nullptr;
+        const std::array<int,3>* base = nullptr;
+        size_t order = 0;
+        if (ray.direction.y < -1e-12) {
+            double distance = -origin.y/ray.direction.y;
+            auto point = ray.at(distance);
+            if (distance >= near && distance < far && std::abs(point.x) <= half_columns && std::abs(point.z) <= half_rows) {
+                closest = distance;
+                material = &floor;
+                base = &floor.base_color;
+                UV coords{point.x,point.z};
+                surface = {distance,{0,1,0},coords,
+                           {point.x/scene.columns+.5,point.z/scene.rows+.5},coords,1,true};
             }
         }
+        const BoundsRay bounds_ray(origin,ray.direction);
+        auto visit = [&](size_t i) {
+            if (!bounds[i].intersects(bounds_ray,near,closest)) return false;
+            Surface candidate;
+            const auto& part = parts[i];
+            if (part.intersect(ray,near,closest,&candidate) &&
+                (candidate.distance < closest || i+1 < order)) {
+                closest = candidate.distance;
+                surface = candidate;
+                material = &part.material;
+                base = &part.color;
+                order = i+1;
+            }
+            return false;
+        };
+        if (eye && eye->indexed()) {
+            double depth;
+            for (const auto& entry : eye->candidates(ray.direction,depth)) {
+                if (entry.depth > closest*depth) break;
+                visit(entry.index);
+            }
+        } else bvh.intersect(bounds_ray,near,closest,visit);
+        if (!material) {
+            std::array<double,3> color{double(sky.base_color[0]),double(sky.base_color[1]),double(sky.base_color[2])};
+            if (spread > 0) for (double& channel : color) channel = scene_light(channel,false);
+            return {color,0};
+        }
+        Vec3 point = ray.at(closest);
+        double brightness = material->emission ? material->emission :
+            lighting(scene.light.ambient,lights,surface,point,bvh,parts,bounds);
+        if (shadows_->contacts && surface.normal.y > .99 && !material->emission)
+            brightness -= scene.light.contact_strength*scene.light.ambient.value_or(0)*
+                          shadows_->contacts->occlusion(point,parts,bounds);
+        double footprint = 0;
+        if (spread > 0) {
+            // The pixel stretches along a grazing surface. Use the side of
+            // the square with the same area.
+            const double slant = std::abs(dot(surface.normal,unit(ray.direction)));
+            footprint = closest*spread/std::sqrt(std::max(.02,slant));
+        }
+        bool local = !scene.light.points.empty() && !material->emission;
+        auto color = texture_color(*material,*base,surface,ray.direction,local ? 1. : brightness,footprint);
+        if (local) illuminate(color,brightness,*material,shadows_->points,point,surface.normal,
+                              ray.direction,bvh,parts,bounds);
+        if (spread > 0) for (double& channel : color) channel = scene_light(channel,material->emission > 0);
+        return {color,order+1};
     };
+    LinearRgbImage image{size,std::vector<double>(size_t(width)*height*3)};
     constexpr int tile_width = 64, tile_height = 16;
     const int columns = (width-1)/tile_width+1, rows = (height-1)/tile_height+1;
-    tiles_.run(size_t(columns)*rows,[&](size_t index) {
-        if (obsolete.load(std::memory_order_relaxed)) return;
-        const int x = int(index%columns)*tile_width, y = int(index/columns)*tile_height;
-        tile(x,y,x+std::min(tile_width,width-x),y+std::min(tile_height,height-y));
-    });
-    if (obsolete.load(std::memory_order_relaxed)) return std::nullopt;
+    auto each_pixel = [&](const auto& visit) {
+        tiles_.run(size_t(columns)*rows,[&](size_t index) {
+            if (obsolete.load(std::memory_order_relaxed)) return;
+            const int x0 = int(index%columns)*tile_width, y0 = int(index/columns)*tile_height;
+            const int x1 = x0+std::min(tile_width,width-x0), y1 = y0+std::min(tile_height,height-y0);
+            for (int y=y0;y<y1;++y) for (int x=x0;x<x1;++x) visit(x,y);
+        });
+        return !obsolete.load(std::memory_order_relaxed);
+    };
+    if (!projection.photographic && !(projection.fisheye_fov_degrees > 0)) {
+        const OverscanAxis horizontal(width,height,projection.barrel_distortion);
+        const OverscanAxis vertical(height,width,projection.barrel_distortion);
+        std::vector<double> column_x(width), row_y(height);
+        for (int x=0;x<width;++x) {
+            const double nx = 2*(horizontal.ray_position(x)+.5)/width-1;
+            column_x[x] = nx*aspect*tan_fov;
+        }
+        for (int y=0;y<height;++y) {
+            const double ny = 1-2*(vertical.ray_position(y)+.5)/height;
+            row_y[y] = ny*tan_fov;
+        }
+        const bool complete = each_pixel([&](int x, int y) {
+            double px = column_x[x], py = row_y[y];
+            const auto sample = shade({d.x*(cp+py*sp)-d.z*px,-sp+py*cp,d.z*(cp+py*sp)+d.x*px},0);
+            std::copy(sample.color.begin(),sample.color.end(),image.channels.data()+(size_t(y)*width+x)*3);
+        });
+        if (!complete) return std::nullopt;
+        return image;
+    }
+
+    // Trace the lens itself. Pixel positions are the same as in the filtered
+    // path above, so both kinds of image share one calibration.
+    const LensRays lens(size,projection.vertical_fov_degrees,projection.barrel_distortion,projection.fisheye_fov_degrees);
+    auto cast = [&](double x, double y) {
+        const auto v = lens.at(x,y);
+        if (v.z == 0) return Sample{{0,0,0},0};
+        const double up = v.z*cp+v.y*sp;
+        return shade({d.x*up-d.z*v.x,-v.z*sp+v.y*cp,d.z*up+d.x*v.x},
+                     projection.photographic ? lens.pixel(x,y) : 0);
+    };
+    std::vector<uint32_t> visible(projection.photographic ? size_t(width)*height : 0);
+    if (!each_pixel([&](int x, int y) {
+        const size_t i = size_t(y)*width+x;
+        const auto sample = cast(x+.5,y+.5);
+        std::copy(sample.color.begin(),sample.color.end(),image.channels.data()+3*i);
+        if (!visible.empty()) visible[i] = uint32_t(sample.part);
+    })) return std::nullopt;
+    if (!projection.photographic) return image;
+
+    // Add four rays where neighbouring pixels disagree. Rank the edges by
+    // contrast and refine at most a quarter of the frame, which bounds the
+    // work in any scene and does not depend on the order of the tiles.
+    std::vector<float> tone(visible.size());
+    for (size_t i=0;i<tone.size();++i) {
+        const double* c = image.channels.data()+3*i;
+        tone[i] = float(std::sqrt(std::min(4.,.3*c[0]+.59*c[1]+.11*c[2])));
+    }
+    std::vector<unsigned char> edge(visible.size());
+    std::array<size_t,256> ranks{};
+    for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
+        const size_t i = size_t(y)*width+x;
+        float step = 0;
+        // Fine texture is already averaged. On one surface only a print, a
+        // joint or the edge of a shadow is worth more rays.
+        auto compare = [&](size_t j) {
+            const float gap = std::abs(tone[i]-tone[j]);
+            step = std::max(step,visible[i] == visible[j] ? gap-.15f : gap);
+        };
+        if (x) compare(i-1);
+        if (x+1 < width) compare(i+1);
+        if (y) compare(i-width);
+        if (y+1 < height) compare(i+width);
+        edge[i] = static_cast<unsigned char>(std::min(255.f,step*1020));
+        ++ranks[edge[i]];
+    }
+    int threshold = 256;
+    for (size_t count=0;threshold > 12 && count+ranks[threshold-1] <= edge.size()/4;) count += ranks[--threshold];
+    if (!each_pixel([&](int x, int y) {
+        const size_t i = size_t(y)*width+x;
+        if (edge[i] < threshold) return;
+        double* channels = image.channels.data()+3*i;
+        constexpr double offsets[4][2]{{.875,.625},{.375,.875},{.125,.375},{.625,.125}};
+        std::array<double,3> sum{channels[0],channels[1],channels[2]};
+        for (const auto& offset : offsets) {
+            const auto sample = cast(x+offset[0],y+offset[1]);
+            for (int c=0;c<3;++c) sum[c] += sample.color[c];
+        }
+        for (int c=0;c<3;++c) channels[c] = sum[c]/5;
+    })) return std::nullopt;
     return image;
 }
 }

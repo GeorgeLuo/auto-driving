@@ -1,5 +1,6 @@
 #include "lab/desktop/application.hpp"
 #include "lab/feedback_state.hpp"
+#include "core/lens.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/renderers.hpp"
 #include <algorithm>
@@ -43,7 +44,8 @@ Json Options::fidelity() const {
 
 CameraBudget Options::camera_budget() const {
     auto preset = camera_modes[mode];
-    return sim::camera_budget({preset.width,preset.height,qualities[quality]/100.,Device(device)},rates[rate]);
+    return sim::camera_budget({preset.width,preset.height,jpeg_quality(),Device(device),
+                               Rendering(rendering)},rates[rate]);
 }
 
 void Options::adjust(int row, int delta) {
@@ -56,12 +58,14 @@ void Options::adjust(int row, int delta) {
     case 5: width = cycle(width,delta,std::size(widths)); break;
     case 6: angle = cycle(angle,delta,std::size(angles)); break;
     case 8: motor = !motor; break;
-    case 9: light = !light; break;
+    case 9: light = cycle(light,delta,3); break;
     case 10: mode = cycle(mode,delta,std::size(camera_modes)); break;
     case 11: device = cycle(device,delta,3); break;
     case 12: rate = cycle(rate,delta,std::size(rates)); break;
     case 13: quality = cycle(quality,delta,std::size(qualities)); break;
     case 14: record = !record; break;
+    case 16: rendering = !rendering; break;
+    case 17: lens = !lens; break;
     }
 }
 
@@ -79,12 +83,14 @@ std::string Options::value(int row) const {
     case 5: return std::to_string(widths[width]) + " X " + std::to_string(widths[width]*3/4);
     case 6: return angles[angle];
     case 8: return motor ? "RC CAR" : "IDEAL";
-    case 9: return light ? "FAST" : "SCENE";
+    case 9: return light == 0 ? "SCENE" : light == 1 ? "FAST" : "DIM";
     case 10: return std::to_string(camera_modes[mode].width)+" X "+std::to_string(camera_modes[mode].height);
     case 11: return device == 0 ? "NATIVE" : device == 1 ? "PI 4" : "PI 4 BUSY";
     case 12: return std::to_string(rates[rate])+" HZ";
     case 13: return std::to_string(qualities[quality])+" / 100";
     case 14: return record ? "ON" : "OFF";
+    case 16: return rendering ? "PICAR" : "STANDARD";
+    case 17: return lens ? "PICAR" : "MAP";
     default: return "";
     }
 }
@@ -103,7 +109,11 @@ World Application::spawn() const {
     config["scenarioId"] = courses[options_.course].file;
     config["materials"]["seed"] = static_cast<unsigned>(options_.seed);
     config["fidelity"] = options_.fidelity();
-    if (options_.light) {
+    // Settings of the scene and the lens travel with the tape. Standard
+    // rendering ignores the light level.
+    if (options_.light == 2) config["map"]["light"]["lux"] = 20;
+    if (options_.lens) config["camera"]["fisheyeFovDegrees"] = 119;
+    if (options_.light == 1) {
         auto& light = config["map"]["light"];
         if (light.contains("directionals")) {
             light.erase("points");
@@ -214,10 +224,11 @@ void Application::activate(int delta) {
         case 2: page_ = Page::options; equipment_ = false; selection_ = 0; notice_seconds_ = 0; break;
         case 3: start(Mode::replay); break;
         }
-    } else if (selection_ == options_count-1) home();
+    } else if (selection_ == options_count()-1) home();
     else {
-        options_.adjust(selection_+(equipment_ ? 8 : 0),delta);
-        if (selection_ <= (equipment_ ? 1 : 4)) preview_ = spawn();
+        const int row = option_row(selection_);
+        options_.adjust(row,delta);
+        if (row <= 4 || row == 8 || row == 9 || row == 17) preview_ = spawn();
     }
 }
 
@@ -326,12 +337,13 @@ Json Application::navigation() const {
     if (page_ != Page::run) {
         static constexpr const char* menu[] = {"drive","sprint","options","replay"};
         static constexpr const char* track[] = {"course","floor","seed","raised","lag","width","angle","done"};
-        static constexpr const char* car[] = {"motor","lighting","camera","device","rate","quality","record","done"};
+        static constexpr const char* car[] = {"motor","lighting","rendering","lens","camera","device","rate","quality",
+                                                "record","done"};
         if (page_ == Page::home)
             return {{"page","home"},{"selection",menu[selection_]}};
         return {{"page","options"},{"panel",equipment_ ? "car" : "track"},
                 {"selection",equipment_ ? car[selection_] : track[selection_]},
-                {"value",options_.value(selection_+(equipment_ ? 8 : 0))}};
+                {"value",options_.value(option_row(selection_))}};
     }
     static constexpr const char* modes[] = {"drive","sprint","replay","watch"};
     return {{"page","run"},{"mode",modes[int(drive_->mode())]},{"camera",angles[int(view_)]},
@@ -339,6 +351,7 @@ Json Application::navigation() const {
             {"mapMagnification",map_magnification()},{"trace",trace_},
             {"comparison",bool(drive_->comparison())},{"alternate",alternate_},{"paused",drive_->paused()},
             {"finished",drive_->finished()},{"resolution",camera_modes[options_.mode].name},
+            {"rendering",rendering_name(Rendering(options_.rendering))},
             {"details",trace_ || details_}};
 }
 
@@ -359,7 +372,8 @@ Json Application::feedback_context(const fs::path& dir) const {
                            {"save",p.save},{"finish",p.finish}});
     auto settings = options_.fidelity();
     settings.update({{"course",courses[options_.course].file},{"seed",options_.seed},
-                     {"driveModel",options_.motor ? "rc" : "ideal"},{"lighting",options_.light ? "fast" : "scene"},
+                     {"driveModel",options_.motor ? "rc" : "ideal"},{"lighting",options_.light == 0 ? "scene" : options_.light == 1 ? "fast" : "dim"},
+                     {"rendering",rendering_name(Rendering(options_.rendering))},{"lens",options_.lens ? "picar" : "map"},
                      {"viewWidth",widths[options_.width]},{"firstView",angles[options_.angle]},
                      {"camera",options_.camera_budget().report()},{"record",bool(options_.record)}});
     view.update({{"options",std::move(settings)},{"recording",bool(recording_)},{"exporting",bool(exporting_)},
@@ -371,6 +385,9 @@ Json Application::feedback_context(const fs::path& dir) const {
         // or A/B swap before the first frame of the new source is ready.
         const auto& f = *frame_;
         const auto& camera = f.camera;
+        const auto fisheye = camera.projection.fisheye_fov_degrees;
+        const double vertical = fisheye > 0 ? fisheye_vertical_fov(fisheye,f.size)
+                                            : camera.projection.vertical_fov_degrees;
         view["image"] = {{"frame",f.step},{"width",f.size.width},{"height",f.size.height},
             {"current",current_image()},{"held",current_image() && f.step < world().frame},
             {"transition",switching()},{"camera",camera_name(f.view)},{"epoch",f.epoch},
@@ -380,7 +397,11 @@ Json Application::feedback_context(const fs::path& dir) const {
             {"optics",{{"x",camera.position.x},{"y",camera.position.y},{"z",camera.position.z},
                        {"directionX",camera.direction.x},{"directionZ",camera.direction.z},
                        {"pitchDownRadians",camera.projection.pitch_down},
-                       {"verticalFovDegrees",camera.projection.vertical_fov_degrees}}}};
+                       {"verticalFovDegrees",vertical},{"fisheyeFovDegrees",fisheye}}}};
+        if (f.view == View::front) {
+            view["image"]["rendering"] = rendering_name(f.rendering);
+            if (f.jpeg_quality > 0) view["image"]["jpegQuality"] = f.jpeg_quality;
+        }
     }
     return {{"view",std::move(view)},{"state",save_feedback_state(dir,world(),drive(),alternate_,bool(remote_rtt_us_))}};
 }
@@ -401,7 +422,7 @@ void Application::key(SDL_Scancode code) {
             return;
         }
         seed_digits_ = 0;
-        int count = page_ == Page::home ? home_count : options_count;
+        int count = page_ == Page::home ? home_count : options_count();
         if (code == SDL_SCANCODE_ESCAPE) {
             if (page_ == Page::home) running_ = false;
             else home();
@@ -439,6 +460,14 @@ void Application::key(SDL_Scancode code) {
     }
     if (code == SDL_SCANCODE_Z) zoom_ = zoom_ == 1 ? 2 : truth_ && zoom_ == 2 ? 8 : 1;
     if (code == SDL_SCANCODE_I) details_ = !details_;
+    if (code == SDL_SCANCODE_G) {
+        // An episode has one camera from start to finish.
+        if (recording_) notify("End the recording to change the camera.");
+        else {
+            options_.adjust(16,1);
+            if (view_ != View::front) notify(picar() ? "Front camera: PiCar" : "Front camera: standard",1.8);
+        }
+    }
     if (code == SDL_SCANCODE_T && drive_->mode() != Mode::watch) trace_ = !trace_;
     if (driving_key(code) && code != SDL_SCANCODE_LSHIFT && code != SDL_SCANCODE_RSHIFT)
         notify(drive_->mode() == Mode::watch ? "Watching. The host drives this car." : "Replaying recorded controls.",1.8);
@@ -582,7 +611,8 @@ const Metrics& Application::metrics() const {
 
 View Application::angle() const {
     if (page_ == Page::home) return View::preview;
-    if (page_ == Page::options && equipment_) return selection_ >= 2 ? View::front : View::follow;
+    if (page_ == Page::options && equipment_)
+        return (selection_ >= 2 || (selection_ == 1 && picar())) ? View::front : View::follow;
     if (page_ == Page::options)
         return selection_ == 6 ? static_cast<View>(options_.angle) : View::follow;
     return view_;
@@ -598,8 +628,13 @@ ImageSize Application::target_size() const {
 }
 
 bool Application::switching() const {
+    if (!frame_) return false;
     const auto size = target_size();
-    return frame_ && (replacing_ || !frame_->matches(world(),angle(),size.width,size.height));
+    if (replacing_ || !frame_->matches(world(),angle(),size.width,size.height)) return true;
+    // Feedback can open between the input event and the next update_camera().
+    if (angle() != View::front) return false;
+    return frame_->rendering != Rendering(options_.rendering) ||
+           (picar() && frame_->jpeg_quality != options_.jpeg_quality());
 }
 
 bool Application::changed_pose() const {
@@ -607,6 +642,8 @@ bool Application::changed_pose() const {
     const auto& p = requested_pose_;
     if (p.position.x != w.pose.position.x || p.position.z != w.pose.position.z ||
         p.direction.x != w.pose.direction.x || p.direction.z != w.pose.direction.z) return true;
+    // Each step is a new exposure with its own noise, even at rest.
+    if (angle() == View::front) return picar() && requested_step_ != w.frame;
     if (angle() != View::follow && angle() != View::overhead) return false;
     const auto applied = w.applied_input();
     return requested_steering_ != applied.steering || requested_reverse_ != applied.reverse;
@@ -639,11 +676,14 @@ void Application::update_camera() {
     const auto budget = options_.camera_budget();
     const auto interval = front ? budget.period_us*budget.slots : 0;
     const auto latency = front ? budget.latency_us() : 0;
+    const auto rendering = front ? budget.image.rendering : Rendering::standard;
+    const double quality = rendering == Rendering::picar ? budget.image.quality : 0; // visible in its JPEG
     const auto now = monotonic_us();
     const bool changed = w.configuration.map != requested_map_ || angle() != requested_view_ ||
                          w.epoch != requested_epoch_ || w.revision != requested_revision_ ||
                          width != requested_width_ || height != requested_height_ ||
-                         interval != interval_us_ || latency != latency_us_;
+                         interval != interval_us_ || latency != latency_us_ ||
+                         rendering != requested_rendering_ || quality != requested_quality_;
     if (changed) {
         // Discard work, never the last complete display texture. The input
         // loop and feedback editor need not wait for the new camera.
@@ -653,11 +693,13 @@ void Application::update_camera() {
         next_exposure_us_ = now;
     }
 
-    // A stationary, unchanged pose can reuse its actual exposure. For a
-    // moving front camera keep the rate slots in phase across UI jitter.
+    // A stationary standard camera can reuse its exposure. For a new
+    // exposure keep the rate slots in phase across UI jitter.
     // Never catch up with a burst or overlap modeled device occupancy.
     if (changed || (now >= next_exposure_us_ && changed_pose())) {
-        views_.request(w,angle(),width,height,now+latency);
+        views_.request(w,angle(),width,height,now+latency,rendering,quality);
+        requested_rendering_ = rendering;
+        requested_quality_ = quality;
         if (now-next_exposure_us_ >= interval) next_exposure_us_ = now;
         next_exposure_us_ = std::max(next_exposure_us_+interval,now+latency);
         interval_us_ = interval;

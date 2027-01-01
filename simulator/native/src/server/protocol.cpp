@@ -27,8 +27,20 @@ std::vector<unsigned char> render_rgb(const World& world, const Renderer& render
     return render_rgb(renderer,world.configuration.map,world.camera_pose(),{width,height},
                       *world.configuration.camera_sampler);
 }
+std::vector<unsigned char> render_rgb(const World& world, const Renderer& renderer, const ImageRequest& request) {
+    const ImageSize size{request.width,request.height};
+    if (request.rendering == Rendering::standard) return render_rgb(world,renderer,size.width,size.height);
+    if (size.width < 1 || size.height < 1 || size.width > ImageRequest::max_width || size.height > ImageRequest::max_height)
+        throw std::invalid_argument("Invalid render dimensions");
+    auto camera = world.camera_pose();
+    camera.projection.photographic = true;
+    const auto light = renderer.render(world.configuration.map,camera,size);
+    if (light.size.width != size.width || light.size.height != size.height)
+        throw std::runtime_error("Renderer returned unexpected image dimensions");
+    return develop_picar(light,world.exposure());
+}
 std::vector<unsigned char> render_jpeg(const World& world, const Renderer& renderer, const ImageRequest& request) {
-    return encode_jpeg(render_rgb(world,renderer,request.width,request.height),
+    return encode_jpeg(render_rgb(world,renderer,request),
                        {request.width,request.height},request.quality);
 }
 static Json sensor_image(const World& world, const Renderer& renderer, const ImageRequest& request) {
@@ -64,7 +76,7 @@ Json stream_frame(const World& world, const Renderer& renderer, const ImageReque
 Json usage() {
     Json camera = {{"supported",true},
         {"actors",{"chaser"}},{"cameras",{"front_camera"}},{"imageFormat","image/jpeg"},
-        {"dropPolicies",{"latest-frame"}},
+        {"dropPolicies",{"latest-frame"}},{"renderings",{"standard","picar"}},
         {"bounds",{{"width",{ImageRequest::min_width,ImageRequest::max_width}},
                    {"height",{ImageRequest::min_height,ImageRequest::max_height}},
                    {"maxRateHz",{CameraBudget::min_hz,CameraBudget::max_hz}}}}};

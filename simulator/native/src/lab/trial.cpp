@@ -112,6 +112,7 @@ Json manifest(const Tape& tape, const EpisodeOptions& options, const Renderer& r
                    {"renderer",renderer.id()},{"controller",controller},
                    {"capture",options.capture},{"samplesHash",samples_hash},
                    {"imageSource",source},{"verified",true},{"trace32",tape.evaluator().at("trace32")}};
+    if (image.rendering != Rendering::standard) result["rendering"] = rendering_name(image.rendering);
     result["settingsHash"] = recording_checksum(result.dump());
     require(metadata(result.dump()) == result, "Invalid manifest metadata");
     return result;

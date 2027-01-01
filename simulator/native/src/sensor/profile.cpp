@@ -17,6 +17,16 @@ const char* device_name(Device device) {
     return devices[0].name;
 }
 
+const char* rendering_name(Rendering rendering) {
+    return rendering == Rendering::picar ? "picar" : "standard";
+}
+
+Rendering read_rendering(const std::string& name) {
+    for (auto rendering : {Rendering::standard,Rendering::picar})
+        if (name == rendering_name(rendering)) return rendering;
+    throw std::invalid_argument("Expected standard or picar camera rendering");
+}
+
 ImageRequest image_request(const Json& options, ImageRequest request) {
     if (!options.is_object()) throw std::invalid_argument("Image options must be an object");
     if (options.value("actorId",std::string("chaser")) != "chaser" ||
@@ -40,6 +50,7 @@ ImageRequest image_request(const Json& options, ImageRequest request) {
         request.height = int(std::round(number(options,"height",ImageRequest::min_height,ImageRequest::max_height)));
     if (options.contains("quality"))
         request.quality = number(options,"quality",ImageRequest::min_quality,ImageRequest::max_quality);
+    if (options.contains("rendering")) request.rendering = read_rendering(options.at("rendering").get<std::string>());
     if (options.contains("device")) {
         auto name = options.at("device").get<std::string>();
         auto entry = std::find_if(std::begin(devices),std::end(devices),
@@ -83,6 +94,7 @@ Json CameraBudget::report() const {
         {"width",image.width},{"height",image.height},{"quality",image.quality},
         {"requestedHz",requested_hz},{"periodUs",period_us},{"slots",slots},
         {"scheduledHz",requested_hz/slots},{"modelLatencyUs",latency_us()}};
+    if (image.rendering != Rendering::standard) result["rendering"] = rendering_name(image.rendering);
     if (image.device != Device::native) {
         result["estimate"] = {{"cores",4},{"otherCoreEquivalents",other_cores},{"clockMHz",clock_mhz},
             {"memoryMBps",bandwidth_mb_s},{"linkMbps",link_mbit_s},{"readoutUs",readout_us},

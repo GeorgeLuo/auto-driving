@@ -15,7 +15,7 @@ sys.path.insert(0, str(NATIVE.parents[1] / "implementations/vehicle/chase_sim"))
 from metrics_ws import MetricsUiConnection, MetricsUiWsClient
 
 
-def image(observation):
+def image(observation, *, large=True):
     sensor = observation["sensor"]
     assert set(sensor) == {"image"}
     camera = sensor["image"]
@@ -25,7 +25,8 @@ def image(observation):
     mime, encoded = camera["dataUrl"].split(",", 1)
     assert mime == "data:image/jpeg;base64"
     # The base64 alone must cross the 64 KiB boundary, even before the JSON envelope.
-    assert len(encoded) > 65536, "Studio must exercise a large WebSocket text frame"
+    if large:
+        assert len(encoded) > 65536, "Studio must exercise a large WebSocket text frame"
     jpeg = base64.b64decode(encoded, validate=True)
     assert jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")
     # Baseline JPEG frame header: precision, height, width, component count.
@@ -71,6 +72,19 @@ def check_stream(url):
     assert capture["frameIdentity"] == identity
     assert capture["evaluator"]["classification"] == "non-sensor"
     initial = image(capture)
+    # A request can change the camera without advancing the simulation or
+    # altering the next subscriber's default. Keep the wire image schema.
+    photo = {**options, "rendering": "picar"}
+    assert agent.play_game_query("camera-profile", photo)["rendering"] == "picar"
+    exposed = agent.play_game_query("atomic-evaluation-capture", photo)
+    assert exposed["frameIdentity"] == identity
+    assert image(exposed, large=False) != initial
+    with MetricsUiConnection(url) as camera:
+        camera.send_json({"type": "register", "role": "agent"})
+        agent.wait_for_registration(camera, time.monotonic() + 5)
+        camera.send_json({"type": "play_camera_stream_subscribe", **photo})
+        first = camera.recv_json(timeout_s=5)["payload"]["frame"]
+        assert first["frameIdentity"] == identity and first["sensor"] == exposed["sensor"]
 
     with MetricsUiConnection(url) as camera:
         camera.send_json({"type": "register", "role": "agent"})

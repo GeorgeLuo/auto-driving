@@ -20,6 +20,7 @@ pen or press **F2** to annotate the current view and export a reproducible
 | Compare acceleration, coasting, braking and steering response | [RC dynamics](docs/rc.md) and [repeatable drives](docs/replay.md) |
 | Measure point lights, occlusion and materials in a furnished room | [Studio](docs/studio.md) |
 | Vary front resolution and estimated Pi 4 capture latency | [Camera profiles](docs/camera.md) |
+| Approximate the indoor PiCar front camera | [PiCar rendering](docs/camera.md#picar-rendering) |
 | Run a separate host, render locally or control the car from a program | [Remote view and Automa](docs/remote.md) |
 | Record player examples or compare two policies at a moving decision | [Episodes and forks](docs/trial.md) |
 | Play a bounded interval of a recorded drive or Automa run | [Decision inspector](docs/inspect.md) |
@@ -132,9 +133,10 @@ can change whether the rig fits through an opening.
 | `map.instances` | Place an [object](assets/objects/) by `id`, `asset` (filename stem), `x`, `z` and `rotationRadians`. Use up to 1,000 instances and obstacles combined. |
 | `material` or `color` on an instance | Apply one named material to every part, or replace the base RGB color and retain the texture. |
 | `fidelity` | Set [floor texture, raised floor and startup lag](docs/fidelity.md) for a map or a `configure` patch. |
+| `camera.fisheyeFovDegrees` | Optional horizontal equidistant lens angle. See [camera calibration](docs/camera.md#picar-rendering). |
 | `map.floorMaterial` | Select a named floor material. |
 | `materials` | Override `floor`, `obstacle` and `wall` RGB triples. Use `seed` and `textureScale` for floor and obstacle grain. |
-| `map.light` | Set `ambient` (0–4) and 1–8 `directionals`. Each takes a direction with positive Y, intensity (0–4), shadow strength and softness (both 0–1). |
+| `map.light` | Set `ambient` (0–4) and 1–8 `directionals`. Each takes a direction with positive Y, intensity (0–4), shadow strength and softness (both 0–1). Optional `lux` sets the exposure of [PiCar rendering](docs/camera.md#picar-rendering). |
 
 See the [map loader](src/scene/map_loader.cpp) for validation and defaults.
 
@@ -236,8 +238,12 @@ survey and input replay live above those layers in `src/lab/`.
   `"extras":{"nativeMaterial":"NAME"}`. Define the optional footprint
   as a box or circle under `asset.extras.collision`, as in the [tool case](assets/objects/tool-case.gltf).
 - **Renderers.** Implement [Renderer](src/render/renderer.hpp) under
-  `src/render/NAME/`. Return row-major linear RGB with 255 as reference
-  white and a stable `id()`. Use the [projection grid](src/core/overscan.hpp).
+  `src/render/NAME/`. Provide a stable `id()`. Standard rendering returns
+  row-major RGB with 255 as reference white on the
+  [projection grid](src/core/overscan.hpp). For `projection.photographic`,
+  trace the [lens rays](src/core/lens.hpp) at the requested size and return
+  linear light with 1 as reference white, retaining highlight values above
+  1. The optional equidistant lens uses the direct rays in both modes.
   Register the factory in [renderers.cpp](src/server/renderers.cpp) and
   launch the executable with `--renderer NAME`. CMake discovers the
   backend's `.cpp` files. The default is `software`. A backend may override
@@ -299,6 +305,14 @@ simulator/native/build/native-sim-dataset \
   `any_excessive_step_yaw` (inter-capture yaw exceeds
   `validation.maxStepYawRadians`), `zero_displacement`, `low_yaw_excitation`
   and `valid_for_turn_id`.
+
+For [PiCar rendering](docs/camera.md#picar-rendering), set
+`"rendering": "picar"` in `capture`. The export records the effective
+light level and material seed under `evaluator_metadata.picar`. Set
+`overrides.materials.seed` to vary texture and camera noise. The episode
+`seed` is a label. With the optional wide lens, `camera_intrinsics`
+reports `projection: "equidistant"`, the effective fields of view and
+zero barrel distortion.
 
 The map or `overrides.fidelity` can enable a [delay or raised
 floor](docs/fidelity.md). With `fidelity` present, the effective settings and

@@ -7,6 +7,7 @@ namespace sim {
 std::vector<unsigned char> render_rgb(const Renderer& renderer, const std::shared_ptr<const Map>& scene,
                                       const CameraPose& camera, ImageSize size, const CameraSampler& sampler);
 std::vector<unsigned char> render_rgb(const World& world, const Renderer& renderer, int width, int height);
+std::vector<unsigned char> render_rgb(const World& world, const Renderer& renderer, const ImageRequest& request);
 std::vector<unsigned char> render_jpeg(const World& world, const Renderer& renderer, const ImageRequest& request);
 Json message(const std::string& type, const Json& request, const Json& payload);
 Json capture(const World& world, const Renderer& renderer, const ImageRequest& request);

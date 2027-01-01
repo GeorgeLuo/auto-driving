@@ -33,7 +33,12 @@ file(GLOB renderer_sources CONFIGURE_DEPENDS "src/render/*/*.cpp")
 add_library(sim_render ${renderer_sources})
 target_link_libraries(sim_render PUBLIC sim_scene sim_core PRIVATE Threads::Threads)
 
-add_library(sim_sensor src/sensor/camera.cpp src/sensor/jpeg.cpp src/sensor/profile.cpp)
+add_library(sim_sensor src/sensor/camera.cpp src/sensor/jpeg.cpp src/sensor/picar.cpp src/sensor/profile.cpp)
+# Vectorize square roots on nonnegative signals without enabling fast-math.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set_source_files_properties(src/sensor/picar.cpp PROPERTIES
+    COMPILE_OPTIONS "-fno-math-errno;-fno-trapping-math")
+endif()
 target_link_libraries(sim_sensor PUBLIC sim_core PRIVATE JPEG::JPEG)
 
 add_library(sim_protocol src/server/world.cpp src/server/observer.cpp src/server/protocol.cpp src/server/renderers.cpp)
@@ -129,6 +134,7 @@ lab_test(tape)
 lab_test(drive)
 lab_test(observer)
 lab_test(profile)
+lab_test(picar)
 lab_test(recording)
 lab_test(rc)
 lab_test(studio)

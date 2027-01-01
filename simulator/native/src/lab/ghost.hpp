@@ -1,4 +1,5 @@
 #pragma once
+#include "sensor/profile.hpp"
 #include "server/world.hpp"
 #include <filesystem>
 #include <optional>
@@ -15,6 +16,7 @@ enum class AutomaCommands { requests, piracer_receipts };
 Json run_ghost(const Json& map, const std::filesystem::path& evaluation,
                const std::filesystem::path& output, std::shared_ptr<const AssetCatalog> assets,
                const Renderer& renderer, std::optional<std::filesystem::path> training = {},
-               AutomaCommands commands = AutomaCommands::requests);
+               AutomaCommands commands = AutomaCommands::requests,
+               Rendering rendering = Rendering::standard);
 
 }

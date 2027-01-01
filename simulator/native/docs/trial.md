@@ -21,9 +21,13 @@ should coincide and their controller times can differ.
 
 ## Files and alignment (schemaVersion 1)
 
-`native-sim-trial export TAPE OUT [--first N] [--steps N] [--stride N] [--width W] [--height H] [--quality Q]`
+`native-sim-trial export TAPE OUT [--first N] [--steps N] [--stride N] [--width W] [--height H] [--quality Q] [--camera-rendering standard|picar]`
 writes one chronological player episode. These are front JPEGs re-rendered
 from a verified lab tape, independent of the view or cadence the player saw.
+Export defaults to `standard`. For [PiCar rendering](camera.md#picar-rendering)
+set `--camera-rendering picar`. Live episodes and exports record this in the
+manifest as `rendering`. An absent field means `standard`. A fork inherits
+this selection for both futures.
 
 `native-sim-trial fork EPISODE OUT --cut N [--steps N] [--a edge|color] [--b edge|color]` writes a comparison
 with two episode directories `a/` and `b/`. Each starts at the absolute cut

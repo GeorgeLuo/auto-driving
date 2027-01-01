@@ -20,8 +20,9 @@ constexpr Rect column{1056,20,200,764}, map_box{column.x,584,column.w,200};
 constexpr Rect pen{1208,20,48,40}; // drawn by Feedback
 constexpr Rect tabs[] = {{880,90,188,48},{1068,90,188,48}};
 
-Rect menu_row(bool home, int i) {
-    return home ? Rect{944,300+i*68,312,60} : Rect{880,158+i*65,376,57};
+Rect menu_row(int count, int i) {
+    if (count == 4) return {944,300+i*68,312,60};
+    return count == 8 ? Rect{880,158+i*65,376,57} : Rect{880,158+i*54,376,47};
 }
 
 Rect option_arrow(Rect row, int direction) {
@@ -69,6 +70,8 @@ std::string option(const Options& o, int row) {
     switch (row) {
     case 8: return o.motor ? "RC car" : "Ideal";
     case 12: return std::to_string(rates[o.rate])+" Hz";
+    case 16: return o.rendering ? "PiCar" : "Standard";
+    case 17: return o.lens ? "PiCar 119" : "Map";
     default: return label(o.value(row));
     }
 }
@@ -205,8 +208,9 @@ void Application::click(SDL_Point point, bool pressed) {
         key(SDL_SCANCODE_TAB);
         return;
     }
-    for (int i=0;i<(home ? home_count : options_count);++i) {
-        auto row = menu_row(home,i);
+    const int count = home ? home_count : options_count();
+    for (int i=0;i<count;++i) {
+        auto row = menu_row(count,i);
         if (!SDL_PointInRect(&point,&row)) continue;
         if (selection_ != i) seed_digits_ = 0;
         selection_ = i;
@@ -250,7 +254,7 @@ void Application::menu() {
         if (options_.record) dot(c,1172,200,coral,"Rec on");
         const char* labels[] = {"Free drive","Survey sprint","Options","Replay"};
         for (int i=0;i<home_count;++i) {
-            auto row = menu_row(true,i);
+            auto row = menu_row(home_count,i);
             bool selected = selection_ == i;
             if (selected) {
                 c.fill(row,raised);
@@ -281,11 +285,11 @@ void Application::menu() {
         c.fill({tab.x,tab.y+tab.h-2,tab.w,2},selected ? light : edge);
     }
     const char* track[] = {"Course","Floor","Seed","Raised pad","Start lag","View size","First view"};
-    const char* car[] = {"Drivetrain","Lighting","RC camera","Device","Sample rate","JPEG quality","Record run"};
-    for (int i=0;i<options_count;++i) {
-        auto row = menu_row(false,i);
+    const char* car[] = {"Drivetrain","Lighting","Rendering","Lens","RC camera","Device","Sample rate","JPEG quality","Record run"};
+    for (int i=0;i<options_count();++i) {
+        auto row = menu_row(options_count(),i);
         bool selected = selection_ == i;
-        if (i == options_count-1) {
+        if (i == options_count()-1) {
             c.button(row,"Done",controls_.hovered(row),selected);
             continue;
         }
@@ -293,20 +297,24 @@ void Application::menu() {
             c.fill(row,raised);
             c.outline(row,controls_.hovered(row) ? grey : light);
         }
-        c.text(row.x+12,row.y+21,equipment_ ? car[i] : track[i],13,selected ? light : grey);
+        c.text(row.x+12,row.y+(row.h-15)/2,equipment_ ? car[i] : track[i],13,selected ? light : grey);
         for (int dir : {-1,1}) {
             auto arrow = option_arrow(row,dir);
             bool hot = controls_.hovered(arrow);
-            if (hot) c.fill({arrow.x+3,arrow.y+10,36,37},edge);
+            if (hot) c.fill({arrow.x+3,arrow.y+(row.h-37)/2,36,37},edge);
             c.center(arrow,dir < 0 ? "<" : ">",13,selected ? light : grey);
         }
-        c.center({row.x+204,row.y,130,row.h},option(options_,i+(equipment_ ? 8 : 0)),13,light);
+        c.center({row.x+204,row.y,130,row.h},option(options_,option_row(i)),13,light);
     }
     const char* track_help[] = {"","Changes appearance only","Type a number from 0 to 999",
         "Adds a driveable platform","From rest or reversal","Spectator views only","Starting camera",""};
-    const char* car_help[] = {"RC adds inertia and servo lag","Fast removes lamps and shadows",
+    const char* lighting = options_.light == 1 ? "Fast removes lamps and shadows" :
+                           options_.light == 2 ? (picar() ? "Dim limits exposure to 20 lux" : "Dim needs PiCar rendering") :
+                           "Use the lights in the scene";
+    const char* car_help[] = {"RC adds inertia and servo lag",lighting,
+        "PiCar adds its exposure and noise","PiCar spans 119 degrees",
         "Front view and saved frames","Pi 4 timing is estimated","Requested capture rate",
-        "Saved frames only","Front images and every input",""};
+        picar() ? "Front view and saved frames" : "Saved frames only","Front images and every input",""};
     c.text(892,739,equipment_ ? car_help[selection_] : track_help[selection_],13,grey);
 }
 
@@ -367,6 +375,7 @@ void Application::show_controls() {
         items.push_back({"Map","M",SDL_SCANCODE_M,truth_ ? "Ground truth" : "Known floor"});
         items.push_back({"Map zoom","Z",SDL_SCANCODE_Z,zoom_label(map_magnification())});
         items.push_back({"Details","I",SDL_SCANCODE_I,details_ ? "On" : "Off"});
+        items.push_back({"Rendering","G",SDL_SCANCODE_G,option(options_,16)});
         if (watch) items.push_back({"Camera size","V",SDL_SCANCODE_V,option(options_,10)});
         else {
             items.push_back({"Motion trace","T",SDL_SCANCODE_T,trace_ ? "On" : "Off"});
@@ -678,13 +687,14 @@ void Application::telemetry(int bottom) {
         if (remote_rtt_us_) row("Round trip",decimal_text(*remote_rtt_us_/1000.,1)+" ms");
     }
 
-    auto source = sensor ? remote_rtt_us_ ? "Local RGB" : "Camera RGB" : "Truth";
+    const auto source = sensor ? front_source() : "Truth";
     group(camera_label(shown_angle()),switching() ? "Previous" : source,sensor && !switching() ? mint : gold);
     if (frame_) {
         const char* suffix = !current_image() ? " prior" : frame_->step < w.frame ? " held" : "";
         row("Image",std::to_string(frame_->step)+suffix);
         row("Pixels",std::to_string(frame_->size.width)+" x "+std::to_string(frame_->size.height));
     }
+    if (sensor && picar() && !switching()) row("Rendering","PiCar");
     if (delay) row("Est. delay",decimal_text(options_.camera_budget().latency_us()/1000.,1)+" ms");
 
     // A remote host reports what it applied and not what was asked of it.
@@ -974,6 +984,11 @@ void Application::show_prompt(const Prompt& p, Rect view, int bottom) {
     }
 }
 
+const char* Application::front_source() const {
+    if (picar()) return remote_rtt_us_ ? "Local JPEG" : "Camera JPEG";
+    return remote_rtt_us_ ? "Local RGB" : "Camera RGB";
+}
+
 void Application::hud() {
     auto& c = canvas_;
     const bool sensor = shown_angle() == View::front, rows = trace_ || details_;
@@ -992,12 +1007,15 @@ void Application::hud() {
     else if (switching() || sensor || view_ == View::rear) {
         // Keep a prior view identifiable without painting over a front image.
         const std::string source = switching() ? "Previous / "+camera_label(shown_angle()) :
-                                   sensor ? remote_rtt_us_ ? "Local RGB" : "Camera RGB" : "Rear view";
+                                   sensor ? front_source() : "Rear view";
         const int w = c.measure(source,13)+32;
         if (!sensor) c.fill({column.x+column.w-w,68,w,30},veil);
         c.circle(column.x+column.w-w+13,83,4,sensor && !switching() ? mint : gold);
         c.right(column.x+column.w-6,75,source,13,light);
-        if (sensor && !switching()) c.right(column.x+column.w-6,99,option(options_,10),12,grey);
+        if (sensor && !switching()) {
+            c.right(column.x+column.w-6,99,option(options_,10),12,grey);
+            if (picar()) c.right(column.x+column.w-6,121,"PiCar",12,grey);
+        }
     }
 }
 

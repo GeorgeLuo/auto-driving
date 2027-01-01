@@ -47,7 +47,7 @@ void navigation(SDL_Renderer* display, const fs::path& root) {
     click(1020,462); // Options
     click(1140,110); // Car + video
     click(1235,185); // RC
-    click(1020,642); // Done
+    click(1020,665); // Done
     click(1020,326);
     check(app.drive() && app.world().configuration.fidelity.drive_model == "rc","Pointer option lost");
     click(1080,40); // Pause
@@ -148,6 +148,10 @@ void readouts(SDL_Renderer* display, const fs::path& root) {
     key(SDL_SCANCODE_M);
     const auto truth = show();
     check(raster(paused) == raster(touching) && raster(truth) == raster(touching),"Readout over the camera raster");
+    key(SDL_SCANCODE_G);
+    const auto picar = show();
+    key(SDL_SCANCODE_G);
+    check(raster(picar) != raster(truth) && raster(show()) == raster(truth),"Camera rendering toggle");
     check(column(paused) != column(touching) && column(truth) != column(paused),"Missing contact, pause or truth state");
 
     // A prompt's actions take the pointer. A click on its text stops there.
@@ -321,6 +325,35 @@ void transitions(SDL_Renderer* display, const fs::path& root) {
     check(app.world().frame==0 && reset.at("image").at("epoch")!=reset.at("epoch") &&
           reset.at("image").at("transition")==true && reset.at("image").at("frame")==2,
           "Restart attributed old pixels to the new drive");
+
+    key(SDL_SCANCODE_P);
+    key(SDL_SCANCODE_1);
+    key(SDL_SCANCODE_G);
+    show();
+    key(SDL_SCANCODE_PERIOD);
+    show();
+    const auto exposed = save().at("view").at("image");
+    check(exposed.at("rendering")=="picar" && exposed.at("jpegQuality")==.8 &&
+          exposed.at("held")==false && exposed.at("frame")==app.world().frame,
+          "Stationary PiCar exposure or quality missing");
+    key(SDL_SCANCODE_G); // switch before the next image arrives
+    const auto changed = save().at("view");
+    check(changed.at("rendering")=="standard" && changed.at("image").at("rendering")=="picar" &&
+          changed.at("image").at("transition")==true,"Feedback relabeled an earlier PiCar picture");
+
+    key(SDL_SCANCODE_ESCAPE);
+    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RETURN);
+    key(SDL_SCANCODE_TAB);
+    key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_DOWN); key(SDL_SCANCODE_RIGHT); // PiCar
+    for (int i=0;i<5;++i) key(SDL_SCANCODE_DOWN);
+    show();
+    key(SDL_SCANCODE_LEFT); // JPEG quality and feedback in the same event batch
+    const auto preview = save().at("view");
+    check(preview.at("options").at("camera").at("quality")==.75 &&
+          preview.at("image").at("jpegQuality")==.8 && preview.at("image").at("transition")==true,
+          "Changing JPEG quality hid an in-flight preview change");
+    show();
+    check(save().at("view").at("image").at("jpegQuality")==.75,"New preview JPEG quality missing");
 }
 
 void exercise(SDL_Renderer* display, const fs::path& root) {

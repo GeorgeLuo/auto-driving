@@ -32,6 +32,7 @@ struct Lighting {
     std::optional<double> ambient;
     std::vector<PointLight> points{};
     double contact_strength = 0;
+    double lux = 300; // On a white surface. Only a photographic camera exposes for it.
 };
 
 // A square platform with the same linear bevel on every edge.

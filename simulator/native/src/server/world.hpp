@@ -3,6 +3,7 @@
 #include "render/renderer.hpp"
 #include "scene/map_loader.hpp"
 #include "sensor/camera.hpp"
+#include "sensor/picar.hpp"
 
 namespace sim {
 struct FidelitySettings {
@@ -63,6 +64,9 @@ struct World {
         display_ = DisplayMotion{lag_ms,motor_speed};
     }
     CameraPose camera_pose() const;
+    // Light and noise of a photographic capture at this step. Repeating the
+    // step repeats both, whenever and wherever the image is rendered.
+    Exposure exposure() const;
     Json state() const;
     Json debug() const;
     Json fingerprint() const;

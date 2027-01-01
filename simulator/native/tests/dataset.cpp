@@ -83,6 +83,7 @@ void check_no_evaluator_leakage(const sim::Json& config, const std::vector<sim::
         "pose", "x", "z", "heading_rad", "headingRadians", "direction_x", "direction_z",
         "yaw_delta_rad", "yaw_rate_rad_s", "signed_displacement", "intended_distance",
         "fidelity", "applied_speed_units_per_second", "lag_remaining_ms", "lift", "pitch_up_radians",
+        "lux", "material_seed", "rendering",
         "raised_floor", "floor_texture", "startup_lag_ms", "materials", "variable_speed_model",
         "travel_fraction", "contact_limited", "native-state", "native_state", "spawn",
     };
@@ -229,6 +230,34 @@ void test_determinism_and_label_correctness(const std::filesystem::path& default
     // Segment 0: motion=none produces zero displacement and zero yaw even with steering=0.5.
     close(records[1].at("evaluator").at("transition").at("yaw_delta_rad"), 0.0, 1e-12, "Idle yaw");
     close(records[1].at("evaluator").at("transition").at("signed_displacement"), 0.0, 1e-12, "Idle disp");
+}
+
+void test_picar(const std::filesystem::path& default_map,
+                const std::shared_ptr<const sim::AssetCatalog>& assets,
+                const sim::Renderer& renderer) {
+    auto scene = sim::read_json(default_map);
+    scene["camera"]["fisheyeFovDegrees"] = 119;
+    scene["map"]["light"]["lux"] = 20;
+    sim::Json spec_json = {
+        {"episodeId", "wide_lens"}, {"map", scene},
+        {"capture", {{"width", 160}, {"height", 120}, {"rendering", "picar"}, {"stride", 1}}},
+        {"segments", {{{"frames", 1}, {"motion", "none"}}}},
+    };
+    const auto spec = sim::dataset::load_episode_spec(spec_json, default_map.parent_path());
+    TempDir out("picar");
+    const auto result = sim::dataset::generate_episode(spec, out.path, assets, renderer);
+    const auto& lens = result.config.at("sensor_metadata").at("camera_intrinsics");
+    check(lens.at("projection") == "equidistant" && lens.at("horizontal_fov_degrees") == 119 &&
+          lens.at("vertical_fov_degrees") == 89.25 && lens.at("barrel_distortion") == 0, "Effective lens");
+    const auto& photo = result.config.at("evaluator_metadata").at("picar");
+    check(result.config.at("capture").at("rendering") == "picar" && photo.at("lux") == 20 &&
+          photo.at("material_seed") == scene.at("materials").at("seed"), "Camera provenance");
+    check_no_evaluator_leakage(result.config, read_jsonl(out.path / "trajectory.jsonl"));
+    sim::World reference(spec.map_document, assets);
+    const auto jpeg = sim::render_jpeg(reference, renderer, {160,120,.8,sim::Device::native,sim::Rendering::picar});
+    const auto first = read_bytes(out.path / "images/000000.jpg");
+    check(first == std::string(jpeg.begin(), jpeg.end()) && first != read_bytes(out.path / "images/000001.jpg"),
+          "PiCar dataset must use the sensor exposure at each step");
 }
 
 void test_fidelity(const std::filesystem::path& default_map,
@@ -411,6 +440,7 @@ int main(int argc, char** argv) {
         const auto assets = std::make_shared<const sim::AssetCatalog>(sim::load_asset_catalog(argv[3]));
         const auto renderer = sim::make_renderer("software");
         test_determinism_and_label_correctness(argv[1], assets, *renderer);
+        test_picar(argv[1], assets, *renderer);
         test_fidelity(argv[1], assets, *renderer);
         test_validity_flags(argv[1], assets, *renderer);
         test_invalid_specs_and_example(argv[1], argv[2], assets, *renderer);

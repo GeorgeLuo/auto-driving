@@ -99,6 +99,7 @@ on **Seed**. Done or Esc returns to the menu. Esc at the menu quits.
 | 1, 2, 3, 4 | Front camera, follow, north-up overhead, rear. C, Tab or a click on the image cycles views. |
 | M, Z | M or a click on the map switches the known floor and ground truth. Z cycles the fixed overview and a 2× view centred on the car. Ground truth adds a close-up scaled to the car. |
 | I | Toggle **Details** in a drive, replay or watch. |
+| G | Switch the front camera between standard and [PiCar](camera.md#picar-rendering) rendering. Other views do not change. Finish a recording first. |
 | T | Toggle the four-second **Motion trace** with telemetry in a drive or replay. Clicking the speed readout also toggles it. |
 | R, L | Restart the current mode from spawn, or replay the drive from the beginning. |
 | F | Finish an active player episode. |
@@ -125,7 +126,9 @@ display refreshes have separate clocks.
   can crop to fill the window. **View size** sets their render resolution.
   **Front** fits the whole camera image and keeps the instruments outside
   it. **Camera RGB** shows the local front image before JPEG encoding.
-  **Local RGB** means the remote viewer rendered it from the host pose.
+  In PiCar mode, **Camera JPEG** shows the decoded front JPEG instead.
+  **Local RGB** or **Local JPEG** means the viewer rendered its own
+  image from a remote pose. Here **G** affects only the viewer.
   Use the agent camera interface for measurements of delivered pixels.
 - **Details** identifies the displayed camera. **Image** gives the step
   used to render it. **Held** means the pose and relevant view inputs
@@ -227,12 +230,19 @@ standard headless server for unattended timing runs to avoid display work.
 In Options, click the tabs or press Tab to switch between **Track** and
 **Car + video**. The six courses include [Studio](studio.md), a furnished
 room with a window, colored lights and a mix of soft and sharp shadows.
-Use **Scene** lighting for the authored map. **Fast** removes local lamps
+Use **Scene** lighting for the authored map. **Dim** sets 20 lux, which
+shows in PiCar rendering. **Fast** removes local lamps
 and directional shadows when creating the scene. It leaves the obstacles
 in place. View size changes the follow, overhead and rear display only.
-The RC camera size controls the front RGB view and episode JPEGs. Wide
-frames are letterboxed. The JPEG quality setting changes encoding, not
-the uncompressed preview.
+The RC camera size sets the front resolution and episode JPEG dimensions.
+Wide frames are letterboxed. JPEG quality affects the PiCar preview and
+saved JPEGs. The standard preview stays uncompressed.
+
+**Rendering** selects the look of the front camera. **PiCar** approximates
+exposure, color, softness and noise. **Lens** keeps the map's calibration
+or uses a 119° horizontal field. The lens and Dim lighting travel with a
+saved drive. You can replay a drive in either rendering.
+See [PiCar rendering](camera.md#picar-rendering).
 
 **Ideal** uses the original per-frame speed. [RC car](rc.md) adds motor
 torque, drag, servo and traction constraints. Releasing the controls in
@@ -252,7 +262,8 @@ See [remote viewing and agent control](remote.md) for separate processes.
 ## Record a player episode
 
 1. Set **Record run** to **On** in **Car + video**. Select a camera
-   resolution, device, rate and JPEG quality. Start a free drive or sprint.
+   rendering, resolution, device, rate and JPEG quality. Start a free drive
+   or sprint. The rendering stays fixed until the recording ends.
 2. Drive normally. **Rec** confirms capture. **Rec sync** means the
    camera worker is catching up. The simulated clock waits to
    keep exposures on their sampling grid. Lower the sample rate or resolution

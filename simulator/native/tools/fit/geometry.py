@@ -170,6 +170,8 @@ class Observations:
     def project(self, camera, poses, points):
         depth, xy = self.camera_coordinates(camera, poses, points)
         near = camera['near']
+        if camera.get('fisheyeFovDegrees'):
+            raise ValueError('The fitter supports the map lens, not fisheyeFovDegrees')
         xy = clip_and_project(xy, depth, near, camera['verticalFovDegrees'])
         barrel = camera['barrelDistortion']
         ray = self.pixels - CENTER

@@ -1,4 +1,5 @@
 #pragma once
+#include "sensor/profile.hpp"
 #include "server/world.hpp"
 #include <atomic>
 #include <condition_variable>
@@ -23,6 +24,8 @@ struct CameraFrame {
     double seconds;
     VehiclePose pose;
     CameraPose camera;
+    Rendering rendering = Rendering::standard; // front camera only
+    double jpeg_quality = 0; // zero for an uncompressed preview
 
     bool matches(const World& world, View angle, int width, int height) const {
         return world.configuration.map == map && world.epoch == epoch && world.revision == revision &&
@@ -36,7 +39,9 @@ class Views {
 public:
     explicit Views(std::unique_ptr<Renderer> renderer);
     ~Views();
-    void request(const World& world, View view, int width, int height = 0, uint64_t available_us = 0);
+    // A PiCar front view shows its decoded JPEG, as delivered and recorded.
+    void request(const World& world, View view, int width, int height = 0, uint64_t available_us = 0,
+                 Rendering rendering = Rendering::standard, double quality = .8);
     // Changing the source may cancel a slow render. Advancing simulation
     // steps never cancels it, even if the producer is slower than the car.
     void discard();
@@ -47,6 +52,7 @@ private:
         double radius, steering, lift, pitch;
         bool reverse;
         std::shared_ptr<const CameraSampler> sampler;
+        Exposure exposure;
     };
 
     std::unique_ptr<Renderer> renderer_;

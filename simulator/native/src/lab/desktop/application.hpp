@@ -21,12 +21,16 @@ constexpr const char* textures[] = {"map","plain","wood","carpet"};
 constexpr int delays[] = {0,100,200,350,500};
 constexpr int widths[] = {240,320,480,640};
 constexpr int rates[] = {5,10,15,20,30};
-constexpr int qualities[] = {50,65,80,90};
+constexpr int qualities[] = {50,65,75,80,90};
 constexpr const char* angles[] = {"FRONT","FOLLOW","OVERHEAD","REAR"};
+// Option values behind the rows of the Car + video panel, ending with Done.
+constexpr int car_rows[] = {8,9,16,17,10,11,12,13,14,15};
 struct Options {
     int course = 0, texture = 0, seed = 7, raised = 0, lag = 0, width = 1, angle = 1;
-    int motor = 0, light = 0, mode = 1, device = 0, rate = 4, quality = 2, record = 0;
+    int motor = 0, light = 0, mode = 1, device = 0, rate = 4, quality = 3, record = 0;
+    int rendering = 0, lens = 0;
     void adjust(int row, int delta);
+    double jpeg_quality() const { return qualities[quality]/100.; }
     CameraBudget camera_budget() const;
     std::string value(int row) const;
     Json fidelity() const;
@@ -42,6 +46,7 @@ public:
     bool save();
     void replay_file(const std::filesystem::path& path);
     void watch(World world);
+    void set_rendering(Rendering rendering) { options_.rendering = int(rendering); }
     void set_remote_rtt(uint64_t us) { remote_rtt_us_ = us; }
     void handle(const SDL_Event& event);
     void update(double elapsed);
@@ -87,6 +92,8 @@ private:
     uint64_t requested_step_ = 0;
     View requested_view_ = View::preview;
     int requested_width_ = 0, requested_height_ = 0;
+    Rendering requested_rendering_ = Rendering::standard;
+    double requested_quality_ = 0;
     Page page_ = Page::home;
     std::optional<uint64_t> remote_rtt_us_;
     bool running_ = true, truth_ = false, alternate_ = false;
@@ -96,7 +103,10 @@ private:
     bool details_ = false, driven_ = false;
     Vec touch_; // Last contact, forward and left of the car's center.
     Controls controls_;
-    static constexpr int home_count = 4, options_count = 8;
+    static constexpr int home_count = 4;
+    int options_count() const { return equipment_ ? int(std::size(car_rows)) : 8; }
+    int option_row(int i) const { return equipment_ ? car_rows[i] : i; }
+    bool picar() const { return Rendering(options_.rendering) == Rendering::picar; }
     int selection_ = 0;
     int seed_digits_ = 0;
     View view_ = View::follow;
@@ -142,6 +152,7 @@ private:
     void show_controls();
     void camera(Rect area);
     void menu();
+    const char* front_source() const;
     void hud();
     const Metrics& metrics() const;
     double map_magnification() const;

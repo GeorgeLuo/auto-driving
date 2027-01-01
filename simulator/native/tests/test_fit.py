@@ -27,6 +27,9 @@ class FitTests(unittest.TestCase):
         camera['barrelDistortion'] = 0
         self.assertFalse(reg.projection(reg.obs.seeds)[1][0])
         self.assertEqual(reg.outside_errors(reg.obs.seeds)[0], 0)
+        camera['fisheyeFovDegrees'] = 119
+        with self.assertRaisesRegex(ValueError, 'fisheyeFovDegrees'):
+            reg.projection(reg.obs.seeds)
 
     def test_bumper_rounding_and_heading(self):
         scene = Scene({'anchors': {}})

@@ -85,13 +85,17 @@ PointLight read_point(const Json& json) {
 }
 
 Lighting read_lighting(const Json& json) {
+    const double lux = json.contains("lux") ? number(json,"lux",1,100000) : Lighting{}.lux;
     if (!json.contains("directionals") && !json.contains("ambient") &&
         !json.contains("points") && !json.contains("contactStrength")) {
-        require_keys(json,{"direction","shadowStrength","shadowSoftness"});
-        return {{read_directional(json)},std::nullopt};
+        require_keys(json,{"direction","shadowStrength","shadowSoftness","lux"});
+        Lighting lighting{{read_directional(json)},std::nullopt};
+        lighting.lux = lux;
+        return lighting;
     }
-    require_keys(json,{"ambient","directionals","points","contactStrength"});
+    require_keys(json,{"ambient","directionals","points","contactStrength","lux"});
     Lighting lighting;
+    lighting.lux = lux;
     lighting.ambient = json.contains("ambient") ? number(json,"ambient",0,4) : .4;
     if (json.contains("directionals")) {
         const auto& lights = json.at("directionals");

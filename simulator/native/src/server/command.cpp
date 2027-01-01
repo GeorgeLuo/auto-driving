@@ -24,16 +24,19 @@ int sim::server_command(int argc, char** argv, const std::filesystem::path& defa
             if (flag == "--camera-profile") { profile = true; continue; }
             if (flag == "--benchmark") { benchmark = true; continue; }
             if (flag == "--help") {
-                std::cout << "automa-native-sim [--port N] [--config FILE] [--renderer NAME] [--render FILE.jpg] [--benchmark] [--camera-mode qqvga|qvga|wide|vga] [--device native|pi4|pi4-busy] [--camera-profile]\n"; return 0;
+                std::cout << "automa-native-sim [--port N] [--config FILE] [--renderer NAME] [--render FILE.jpg] [--benchmark] [--camera-mode qqvga|qvga|wide|vga] [--device native|pi4|pi4-busy] [--camera-rendering standard|picar] [--camera-profile]\n"; return 0;
             }
             if (i+1 >= argc) throw std::invalid_argument("Missing value for " + flag);
             if (flag == "--port") port = sim::integer_argument(argv[++i],1,65535);
             else if (flag == "--config") config = argv[++i];
             else if (flag == "--renderer") renderer_name = argv[++i];
             else if (flag == "--camera-mode") image_options["cameraMode"] = argv[++i];
+            else if (flag == "--camera-rendering") image_options["rendering"] = argv[++i];
             else if (flag == "--device") image_options["device"] = argv[++i];
-            else if (flag == "--render") render = argv[++i];
-            else throw std::invalid_argument("Unknown option: " + flag);
+            else if (flag == "--render") {
+                if (!output_argument(argv[i+1])) throw std::invalid_argument("Expected output path after --render");
+                render = argv[++i];
+            } else throw std::invalid_argument("Unknown option: " + flag);
         }
         auto image = sim::image_request(image_options);
         if (profile) {

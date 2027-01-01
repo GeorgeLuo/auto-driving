@@ -15,7 +15,7 @@ lab=simulator/native/build/chase-lab
 "$lab" --inspect recorded-run --count 180
 ```
 
-Use a [player episode or a fork](trial.md), a single branch, an Automa host
+Use a [player or lockstep episode, a fork](trial.md), a single branch, an Automa host
 run recording, or an Automa plugin inspection recorded with `--record`.
 `--from` is the absolute simulation step in the lab and the zero-based
 entry position in Automa. Zero selects the first available common lab step.

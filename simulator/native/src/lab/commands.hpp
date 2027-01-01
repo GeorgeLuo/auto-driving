@@ -7,4 +7,5 @@ namespace sim::lab {
 int replay_command(int argc, char** argv, const std::filesystem::path& assets);
 int trial_command(int argc, char** argv, const std::filesystem::path& assets);
 int ghost_command(int argc, char** argv, const std::filesystem::path& assets);
+int lockstep_command(int argc, char** argv, const std::filesystem::path& assets);
 }

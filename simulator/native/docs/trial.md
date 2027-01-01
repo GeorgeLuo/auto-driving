@@ -22,10 +22,9 @@ should coincide and their controller times can differ.
 ## Files and alignment (schemaVersion 1)
 
 `native-sim-trial export TAPE OUT [--first N] [--steps N] [--stride N] [--width W] [--height H] [--quality Q] [--camera-rendering standard|picar|picar-v1]`
-writes one chronological player episode. These are front JPEGs re-rendered
-from a verified lab tape, independent of the view or cadence the player saw.
-Export defaults to `standard`. For [PiCar rendering](camera.md#picar-rendering)
-set `--camera-rendering picar`. Live episodes and exports record this in the
+writes a chronological episode. It renders front JPEGs from a verified
+tape at the requested cadence. A player tape defaults to `standard`.
+For [PiCar rendering](camera.md#picar-rendering) set `--camera-rendering picar`. Live episodes and exports record this in the
 manifest as `rendering`. An absent field means `standard`. A fork inherits
 this selection for both futures. New `picar` episodes specify
 `surfaceVersion: 2`. For an earlier `picar` manifest without that field,
@@ -34,17 +33,21 @@ cut and continue each branch. Use the matching assets and JPEG codec.
 
 `native-sim-trial fork EPISODE OUT --cut N [--steps N] [--a edge|color] [--b edge|color]` writes a comparison
 with two episode directories `a/` and `b/`. Each starts at the absolute cut
-step. The first JPEG is identical to the player episode's saved JPEG.
+step. The first JPEG is identical to the source episode's saved JPEG.
 Later frames come from each branch's own simulator. The comparison's
 `manifest.json` has `kind: "fork"`, `schemaVersion`, `cut`, `steps`, `common`,
 `a`, `b` and `separation` (final, max and rms position gaps in world units).
 
-Player and branch directories use the same files.
+[Lockstep tapes](lockstep.md) produce `lockstep` episodes. The export
+command starts with the recorded camera settings and accepts explicit
+overrides. Keep these programmatic runs distinct from player examples.
+Check the recorded exposure steps when choosing the sample stride.
+Player, lockstep and branch directories use the same files.
 
-- `manifest.json` contains `schemaVersion`, `kind` ("player" or "branch"),
+- `manifest.json` contains `schemaVersion`, `kind` ("player", "lockstep" or "branch"),
   `first`, `steps`, `stride`, `fps`, `width`, `height`, `quality`, `device`, `renderer`,
   `capture` (optional camera settings, otherwise null),
-  `controller` ("player", "edge", "color" or a custom name), `verified` and
+  `controller` ("player", "lockstep", "edge", "color" or a custom name), `verified` and
   `imageSource` ("rerendered", "recorded" or "feedback").
 - `observations.jsonl` has one row per decision. `step` is the zero-based
   absolute index **before** the command. `timeSeconds`, `dtSeconds`, `image`
@@ -52,10 +55,10 @@ Player and branch directories use the same files.
   `imageHash` (32-bit FNV-1a of the JPEG, null for no image), `sample`
   (optional live metadata, null between sampled frames),
   `previousCommand` and `previousApplied` (null at spawn) are available
-  before acting. `proposal` is null for player rows, the player command at
+  before acting. `proposal` is null for player and lockstep rows, the source command at
   the cut and the branch's previous command thereafter. `command` is the
   selected action, `applied` the controls used during this transition.
-  `reason` and `decisionUs` are null for players. All controls use
+  `reason` and `decisionUs` are null for player and lockstep rows. All controls use
   `{"forward":true,"reverse":false,"steering":0.0,"throttle":1.0}`.
 - `evaluator.jsonl` joins on `step` and contains `classification: "non-sensor"`,
   `pose` and `nextPose` (x, z, directionX, directionZ), `contactLimited`,
@@ -186,15 +189,15 @@ and a nonempty reason up to 256 bytes, without private metadata.
   `--steps` selects a shorter interval. Choose 1–20,000 steps and a stride of
   1–20,000 (default 1). The first step is always sampled. An episode allows
   4,096 images, up to 1 MiB per JPEG and 256 MiB of JPEGs in total.
-- Images default to 320×240 and quality 0.8. Width spans 80–640, height
+- Player exports default to 320×240 and quality 0.8. Width spans 80–640, height
   60–480 and quality 0.4–0.9. Recorded images must be single-scan three-channel
   JPEGs. Preserve the original aspect ratio when comparing runs.
-- Fork requires a sampled player step. Use 1–600 decisions (default 30),
+- Fork requires a sampled source step. Use 1–600 decisions (default 30),
   within the [tape limit](replay.md). Branch tapes include the original prefix,
   while their JSONL rows and metrics cover only the branch interval.
 - Choose a new directory in an existing parent. The tool stages files beside
   it and renames the directory on success. A nonzero exit indicates failure.
-  Manifests and player rows must retain the writer's canonical serialization.
+  Manifests and source rows must retain the writer's canonical serialization.
   Preserve the originals when deriving training formats. Keep additional
   timing records in a separate file.
 - Use the same build, asset catalog, renderer and floating-point environment.

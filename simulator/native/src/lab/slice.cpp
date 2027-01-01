@@ -163,9 +163,9 @@ void append(Slice& slice, SliceFrame frame) {
 }
 
 std::size_t lab_start(const Json& header) {
-    check(field(header,"schemaVersion") == 1 &&
-          (field(header,"kind") == "branch" || field(header,"kind") == "player"),
-          "Expected player or branch schema version 1");
+    const auto& kind = field(header,"kind");
+    check(field(header,"schemaVersion") == 1 && (kind == "branch" || kind == "player" || kind == "lockstep"),
+          "Expected a player, lockstep or branch episode with schema version 1");
     return integer(field(header,"first"));
 }
 

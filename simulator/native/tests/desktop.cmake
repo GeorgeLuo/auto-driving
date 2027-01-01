@@ -176,5 +176,33 @@ if(NOT restored STREQUAL frame)
   message(FATAL_ERROR "Explicit and default standard cameras differ")
 endif()
 
+# Drive the packaged simulator in lockstep with a map from outside the app.
+# The stream holds raw pixels, so send it to a file.
+file(READ "${tapes}" document)
+string(JSON scene GET "${document}" configuration)
+file(WRITE "${work}/scene.json" "${scene}")
+file(WRITE "${work}/requests" "{\"type\":\"observe\"}\n"
+  "{\"type\":\"act\",\"frameIndex\":0,\"steps\":16,\"motion\":\"forward\",\"steering\":0.2,\"throttle\":1}\n"
+  "{\"type\":\"observe\"}\n{\"type\":\"close\"}\n")
+execute_process(COMMAND "${app}" native-sim-lockstep scene.json --width 160 --height 120 --tape lockstep.json
+  WORKING_DIRECTORY "${work}" TIMEOUT 10 INPUT_FILE "${work}/requests" OUTPUT_FILE "${work}/replies"
+  RESULT_VARIABLE status ERROR_VARIABLE diagnostics)
+file(SIZE "${work}/replies" bytes)
+# Two RGB images and five short headers.
+if(NOT status STREQUAL "0" OR bytes LESS 115200 OR bytes GREATER 116200)
+  message(FATAL_ERROR "Lockstep drive returned ${status} and ${bytes} bytes with ${diagnostics}")
+endif()
+run(10 native-sim-replay lockstep.json)
+expect(verified ON)
+expect(steps 16)
+expect(controller lockstep)
+expect(exposures 2)
+run(10 native-sim-trial export lockstep.json agent-episode --stride 16)
+expect(kind lockstep)
+expect(controller lockstep)
+expect(width 160)
+expect(height 120)
+jpeg("${work}/agent-episode/images/000000.jpg" start)
+
 file(REMOVE_RECURSE "${work}")
-message(STATUS "Chase Lab smoke passed after shutdown, feedback, replay, export, fork and render")
+message(STATUS "Chase Lab smoke passed after shutdown, feedback, replay, export, fork, render and lockstep")

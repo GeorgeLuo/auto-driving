@@ -40,7 +40,7 @@ completion after the rendering threads and SDL shut down.
 
 ## Research without a source checkout
 
-The same executable runs the server and three offline tools. Each takes
+The same executable runs the server and four offline tools. Each takes
 the same arguments as its standalone counterpart. The app supplies maps
 and assets relative to its own location. User paths, including any
 `--config` override, are relative to the current working directory. The
@@ -73,6 +73,8 @@ For player data, replace the scripted tape with one saved using K or use
 an [episode](trial.md) directly with `fork`. Pick a cut with a recorded
 exposure. A [ghost comparison](ghost.md) uses an explicit map and an
 independent recording. Run `"$app" native-sim-ghost --help` for its syntax.
+A program can [drive from camera images](lockstep.md) with
+`"$app" native-sim-lockstep map.json`.
 For a [remote session](remote.md), `"$app" automa-native-sim --port 5064`
 starts a headless host on loopback. Run `"$app" --connect 5064` in another
 terminal to observe it. Stop the host with Ctrl+C.

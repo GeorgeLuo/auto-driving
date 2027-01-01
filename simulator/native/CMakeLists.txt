@@ -93,14 +93,14 @@ add_test(NAME native_sim_include_graph COMMAND ${CMAKE_COMMAND}
 # Exercise the existing Automa wire reader when Python is available. The
 # native application and offline tools require no Python environment.
 find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
-function(stream_test name)
+function(python_test name script)
   if(Python3_Interpreter_FOUND)
     add_test(NAME ${name} COMMAND Python3::Interpreter -I -S -B
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/stream.py" ${ARGN})
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/${script}" ${ARGN})
     set_tests_properties(${name} PROPERTIES TIMEOUT 40)
   endif()
 endfunction()
-stream_test(native_sim_stream "$<TARGET_FILE:automa-native-sim>")
+python_test(native_sim_stream stream.py "$<TARGET_FILE:automa-native-sim>")
 
 add_executable(native_sim_dataset_tests tests/dataset.cpp tools/dataset/runner.cpp)
 target_include_directories(native_sim_dataset_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -118,7 +118,7 @@ target_compile_definitions(native-fit-motion PRIVATE SIM_ASSETS="${asset_directo
 # unattended targets have no dependency on the desktop or its event loop.
 add_library(sim_lab src/lab/files.cpp src/lab/survey.cpp src/lab/tape.cpp src/lab/drive.cpp src/lab/views.cpp
   src/lab/images.cpp src/lab/trial.cpp src/lab/recording.cpp src/lab/slice.cpp src/lab/ghost.cpp
-  src/lab/feedback_state.cpp)
+  src/lab/feedback_state.cpp src/lab/lockstep.cpp)
 target_link_libraries(sim_lab PUBLIC sim_protocol PRIVATE Threads::Threads JPEG::JPEG)
 target_compile_options(sim_lab PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -144,8 +144,9 @@ lab_test(trial)
 lab_test(ghost)
 lab_test(slice)
 lab_test(feedback_state)
+lab_test(lockstep)
 
-add_library(sim_lab_commands STATIC tools/ghost.cpp tools/replay.cpp tools/trial.cpp)
+add_library(sim_lab_commands STATIC tools/ghost.cpp tools/lockstep.cpp tools/replay.cpp tools/trial.cpp)
 target_link_libraries(sim_lab_commands PUBLIC sim_lab)
 target_compile_options(sim_lab_commands PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -159,6 +160,8 @@ endfunction()
 lab_tool(replay)
 lab_tool(trial)
 lab_tool(ghost)
+lab_tool(lockstep)
+python_test(native_sim_lockstep_client lockstep.py "$<TARGET_FILE:native-sim-lockstep>")
 
 option(NATIVE_SIM_LAB "Build the interactive Chase Lab desktop app" OFF)
 if(NATIVE_SIM_LAB)
@@ -183,5 +186,6 @@ if(NATIVE_SIM_LAB)
   add_test(NAME native_sim_desktop COMMAND ${CMAKE_COMMAND}
     "-Dapp=$<TARGET_FILE:chase-lab>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop.cmake")
   set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 120)
-  stream_test(native_sim_desktop_stream "$<TARGET_FILE:chase-lab>" automa-native-sim)
+  python_test(native_sim_desktop_stream stream.py "$<TARGET_FILE:chase-lab>" automa-native-sim)
+  python_test(native_sim_desktop_lockstep lockstep.py "$<TARGET_FILE:chase-lab>" native-sim-lockstep)
 endif()

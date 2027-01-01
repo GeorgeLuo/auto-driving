@@ -31,10 +31,36 @@ Json read_tape(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file.read(bytes.data(), bytes.size()) || file.peek() != std::char_traits<char>::eof() || file.bad())
         throw std::runtime_error("Cannot read complete tape");
-    return recording_json(bytes,32,6*Tape::max_steps+100000);
+    // At most one run of four values and one camera stamp per step.
+    return recording_json(bytes,32,7*Tape::max_steps+100000);
 }
 
-void write_tape(const std::filesystem::path& path, const std::string& bytes) {
+Json capture_record(const Tape::LockstepCapture& capture) {
+    const auto& image = capture.image;
+    Json record = {{"width",image.width},{"height",image.height},{"quality",image.quality},
+                   {"rendering",rendering_name(image.rendering)},{"format",capture.decoded ? "rgb8" : "jpeg"},
+                   {"frames",capture.frames}};
+    if (image.rendering == Rendering::picar) record["surfaceVersion"] = 2;
+    record["checksum"] = recording_checksum(record.dump());
+    return record;
+}
+
+Tape::LockstepCapture read_capture(const Json& record, std::size_t steps) {
+    const auto& frames = record.at("frames");
+    if (!frames.is_array() || frames.size() > steps+1)
+        throw std::invalid_argument("Invalid lockstep exposure count");
+    Tape::LockstepCapture capture{image_request(record),record.at("format") == "rgb8"};
+    for (const auto& frame : frames) {
+        const auto index = count(frame,steps,"lockstep frame");
+        if (!capture.frames.empty() && index <= capture.frames.back())
+            throw std::invalid_argument("Lockstep exposures must be in step order");
+        capture.frames.push_back(static_cast<std::uint32_t>(index));
+    }
+    if (capture_record(capture) != record) throw std::invalid_argument("Invalid lockstep capture record");
+    return capture;
+}
+
+void write_tape(const std::filesystem::path& path, const std::string& bytes, Tape::Write mode) {
     if (bytes.size() > max_bytes) throw std::length_error("Tape exceeds 16 MiB");
     auto status = std::filesystem::symlink_status(path);
     if (std::filesystem::exists(status) && !std::filesystem::is_regular_file(status))
@@ -49,7 +75,14 @@ void write_tape(const std::filesystem::path& path, const std::string& bytes) {
         output.write(bytes.data(), bytes.size());
         output.close();
         if (!output) throw std::runtime_error("Cannot write complete tape");
-        std::filesystem::rename(file, path);
+        if (mode == Tape::Write::create_new) {
+            // Link the complete file in one operation. A second process
+            // finishing at the same path cannot replace the first result.
+            std::filesystem::create_hard_link(file, path);
+            std::filesystem::remove(file, ignored);
+        } else {
+            std::filesystem::rename(file, path);
+        }
     } catch (...) {
         std::filesystem::remove(file, ignored);
         std::filesystem::remove(stage, ignored);
@@ -112,6 +145,19 @@ Tape::Tape(Json configuration) : configuration_(std::move(configuration)) {
     auto bytes = c.dump();
     if (bytes.size() > 1024 * 1024) throw std::length_error("Tape configuration exceeds 1 MiB");
     for (unsigned char byte : bytes) mix(trace_, byte);
+}
+
+Tape::Tape(Json configuration, ImageRequest image, bool decoded)
+    : Tape(std::move(configuration)) {
+    if (!image.valid() || image.device != Device::native)
+        throw std::invalid_argument("Expected a native lockstep image");
+    lockstep_ = LockstepCapture{image,decoded};
+}
+
+void Tape::record_exposure() {
+    if (!lockstep_ || (!lockstep_->frames.empty() && lockstep_->frames.back() == size()))
+        throw std::logic_error("Unexpected lockstep exposure");
+    lockstep_->frames.push_back(static_cast<std::uint32_t>(size()));
 }
 
 Json Tape::comparison_configuration(const Json& fidelity_overrides) const {
@@ -180,7 +226,7 @@ Json Tape::evaluator() const {
             {"finalPose",vehicle_pose_json(pose_)}};
 }
 
-void Tape::save(const std::filesystem::path& path) const {
+void Tape::save(const std::filesystem::path& path, Write mode) const {
     Json runs = Json::array();
     std::size_t previous = 0;
     for (const auto& run : runs_) {
@@ -191,16 +237,18 @@ void Tape::save(const std::filesystem::path& path) const {
     Json document = {{"schemaVersion",1}, {"configuration",configuration_}, {"steps",size()},
                      {"evaluator",evaluator()}};
     document["runs"] = std::move(runs);
-    write_tape(path, document.dump() + "\n");
+    if (lockstep_) document["lockstep"] = capture_record(*lockstep_);
+    write_tape(path, document.dump() + "\n", mode);
 }
 
 Tape Tape::load(const std::filesystem::path& path) {
     auto document = read_tape(path);
-    require_keys(document, {"schemaVersion","configuration","steps","runs","evaluator"});
+    require_keys(document, {"schemaVersion","configuration","steps","runs","evaluator","lockstep"});
     if (count(document.at("schemaVersion"), max_uint32, "schemaVersion") != 1)
         throw std::invalid_argument("Unsupported tape schemaVersion");
     Tape tape(std::move(document.at("configuration")));
     auto steps = count(document.at("steps"), max_steps, "steps");
+    if (document.contains("lockstep")) tape.lockstep_ = read_capture(document.at("lockstep"),steps);
     const auto& runs = document.at("runs");
     if (!runs.is_array() || runs.size() > steps) throw std::invalid_argument("Invalid tape runs");
     for (const auto& run : runs) {
@@ -299,6 +347,10 @@ Json replay(const Tape& tape, std::shared_ptr<const AssetCatalog> assets, const 
     Json report = {{"classification","non-sensor"}, {"scenarioId",config.at("scenarioId")},
                    {"seed",config.at("materials").at("seed")}, {"fps",config.at("fps")},
                    {"steps",tape.size()}, {"verified",verified}, {"baseline",std::move(summary)}};
+    if (tape.lockstep()) {
+        report["controller"] = "lockstep";
+        report["exposures"] = tape.lockstep()->frames.size();
+    }
     if (!verified) report["expected"] = tape.evaluator();
     else if (trial) {
         report["counterfactual"] = trial->summary();

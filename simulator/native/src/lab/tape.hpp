@@ -1,9 +1,11 @@
 #pragma once
 #include "server/world.hpp"
+#include "sensor/profile.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace sim::lab {
@@ -16,7 +18,17 @@ class Tape {
 public:
     static constexpr std::size_t max_steps = 216000; // one hour at 60 Hz
 
+    // A program may observe at irregular intervals or hold the same
+    // controls across decisions. Command runs alone cannot recover these.
+    struct LockstepCapture {
+        ImageRequest image;
+        bool decoded;
+        std::vector<std::uint32_t> frames{};
+    };
     explicit Tape(Json configuration);
+    Tape(Json configuration, ImageRequest image, bool decoded);
+    const std::optional<LockstepCapture>& lockstep() const { return lockstep_; }
+    void record_exposure();
     const Json& configuration() const { return configuration_; }
     Json comparison_configuration(const Json& fidelity_overrides) const;
     std::size_t size() const { return runs_.empty() ? 0 : runs_.back().end; }
@@ -24,7 +36,9 @@ public:
     void append(const World& world); // immediately after each step(), including idle
 
     Json evaluator() const;
-    void save(const std::filesystem::path& path) const;
+    // create_new refuses even a destination that appeared during a drive.
+    enum class Write { replace, create_new };
+    void save(const std::filesystem::path& path, Write mode = Write::replace) const;
     static Tape load(const std::filesystem::path& path);
 
 private:
@@ -33,6 +47,7 @@ private:
         Input input;
     };
     Json configuration_;
+    std::optional<LockstepCapture> lockstep_;
     std::vector<Run> runs_;
     VehiclePose pose_;
     std::size_t contacts_ = 0;

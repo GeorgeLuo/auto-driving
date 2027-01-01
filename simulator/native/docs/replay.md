@@ -137,12 +137,20 @@ including ones where lag or collision changed the applied motion. Start a
 fresh world and tape when changing configuration or resetting. Tour starts,
 mid-drive edits, pauses in wall time and input changes between steps are
 outside the format. Use an existing parent directory and a distinct filename
-for each run. Saving stages a complete file beside the destination and
-renames it into place, replacing any existing file. Errors throw exceptions.
+for each run. By default, saving stages a complete file beside the destination
+and renames it into place, replacing any existing file. The lockstep command
+uses `Tape::Write::create_new` to avoid replacing another run. Errors throw
+exceptions.
 
 ## Format and reproducibility
 
-Version 1 is compact JSON with five fields.
+Version 1 is compact JSON with five required fields. Drives from
+[the lockstep command](lockstep.md) have an extra `lockstep` record with
+width, height, quality, rendering, format and the strictly increasing
+`frames` array of exposure steps. Detailed PiCar also sets
+`surfaceVersion` to 2. A checksum detects accidental changes to this
+record, independently of motion replay. Earlier readers reject this
+extra field. Existing drives without it keep their previous format.
 
 - `schemaVersion` is the integer 1.
 - `configuration` embeds the original world document, including spawn,
@@ -165,7 +173,7 @@ Version 1 is compact JSON with five fields.
   possible and it provides no authentication.
 
 The reader limits files to 16 MiB, compact configuration to 1 MiB, JSON
-depth to 32 and parser events to 1,396,000. It rejects duplicate keys,
+depth to 32 and parser events to 1,612,000. It rejects duplicate keys,
 unknown tape fields, malformed commands, invalid counts and missing results.
 `Tape::load` checks the envelope. Constructing the replay worlds validates
 the full configuration, spawn and named assets against the local catalog.

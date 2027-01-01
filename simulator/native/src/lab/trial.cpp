@@ -112,7 +112,7 @@ Json manifest(const Tape& tape, const EpisodeOptions& options, const Renderer& r
               const std::string& source, const std::string& controller, std::uint32_t samples_hash, bool original_manifest = false) {
     const auto& image = options.image;
     Json result = {{"schemaVersion",1},{"classification","non-sensor"},
-                   {"cameraId","front_camera"},{"imageFormat","image/jpeg"},{"kind",source == "feedback" ? "branch" : "player"},
+                   {"cameraId","front_camera"},{"imageFormat","image/jpeg"},{"kind",source == "feedback" ? "branch" : controller},
                    {"first",options.first},{"steps",options.steps},{"stride",options.stride},
                    {"fps",tape.configuration().at("fps")},{"width",image.width},{"height",image.height},
                    {"quality",image.quality},{"device",device_name(image.device)},
@@ -200,14 +200,14 @@ Json export_episode(const Tape& tape, const fs::path& output, Catalog assets,
         writer.append(rows, jpeg);
     }
     auto document = manifest(tape, options, renderer, options.recorded_jpeg ? "recorded" : "rerendered",
-                             "player", writer.samples_hash);
+                             tape.lockstep() ? "lockstep" : "player", writer.samples_hash);
     writer.finish(tape, document);
     result.finish();
     return document;
 }
 
 namespace {
-// Player episodes are canonical writer output. Compare expected rows instead
+// Source episodes are canonical writer output. Compare expected rows instead
 // of trusting paths, timestamps or controls read from an arbitrary JSON line.
 void match(std::istream& stream, const Json& expected) {
     auto line = expected.dump() + "\n";
@@ -251,14 +251,15 @@ std::pair<EpisodeOptions,std::uint32_t> read_options(const fs::path& root, const
     options.capture = doc.at("capture");
     validate(options, tape.size());
     std::string source = doc.at("imageSource").get<std::string>();
-    require(source == "recorded" || source == "rerendered", "Expected a player episode");
+    require(source == "recorded" || source == "rerendered", "Expected a source episode");
     require(doc.at("samplesHash").is_number_unsigned(), "Invalid sample checksum");
     auto hash = doc.at("samplesHash").get<std::uint32_t>();
     // Original PiCar episodes predate detailed surfaces. Verify their exact
     // manifest before selecting that renderer. Never infer it by trying
     // different renderings until one happens to match the cut image.
-    const bool original = options.image.rendering == Rendering::picar && !doc.contains("surfaceVersion");
-    auto expected = manifest(tape, options, renderer, source, "player", hash, original).dump(2) + "\n";
+    const bool original = !tape.lockstep() && options.image.rendering == Rendering::picar && !doc.contains("surfaceVersion");
+    auto expected = manifest(tape, options, renderer, source, tape.lockstep() ? "lockstep" : "player", hash, original)
+                    .dump(2) + "\n";
     require(bytes == expected, "Episode manifest mismatch");
     if (original) options.image.rendering = Rendering::picar_v1;
     return {options, hash};
@@ -284,7 +285,7 @@ struct Cut {
 Cut restore(const fs::path& root, const Tape& tape, const EpisodeOptions& options,
             std::size_t cut, const Catalog& assets, std::uint32_t expected_hash) {
     require(cut >= options.first && cut < options.first + options.steps &&
-            (cut-options.first) % options.stride == 0, "Cut requires a sampled player decision");
+            (cut-options.first) % options.stride == 0, "Cut requires a sampled decision");
     require(fs::is_directory(fs::symlink_status(root/"images")), "Missing or linked image directory");
     recording_size(root/"observations.jsonl", 4096 * options.steps);
     recording_size(root/"evaluator.jsonl", 4096 * options.steps);
@@ -391,7 +392,7 @@ Json fork_episode(const fs::path& episode, const fs::path& output, std::size_t c
     require(assets && steps >= 1 && steps <= 600 && cut <= Tape::max_steps-steps, "Invalid trial horizon or catalog");
     validate(a);
     validate(b);
-    require(fs::is_directory(fs::symlink_status(episode)), "Expected a player episode directory");
+    require(fs::is_directory(fs::symlink_status(episode)), "Expected a source episode directory");
     recording_size(episode/"tape.json", 16 * max_jpeg);
     auto tape = Tape::load(episode/"tape.json");
     auto [options, hash] = read_options(episode, tape, renderer);

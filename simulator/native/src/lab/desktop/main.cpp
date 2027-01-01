@@ -30,7 +30,8 @@ constexpr auto usage =
     "Chase Lab --feedback DIR | --verify-feedback DIR\n"
     "Add --camera-rendering standard|picar|picar-v1 to choose the front camera of a drive or host.\n"
     "Chase Lab <command> [arguments]\n"
-    "Available commands include automa-native-sim, native-sim-replay, native-sim-trial, native-sim-ghost.\n"
+    "Available commands include automa-native-sim, native-sim-replay, native-sim-trial, native-sim-ghost,\n"
+    "native-sim-lockstep.\n"
     "Pass --help after a command for its options.\n";
 
 struct Arguments {
@@ -367,6 +368,7 @@ int main(int argc, char** argv) {
             if (command == "native-sim-replay") return replay_command(argc-1, argv+1, resources()/"assets");
             if (command == "native-sim-trial") return trial_command(argc-1, argv+1, resources()/"assets");
             if (command == "native-sim-ghost") return ghost_command(argc-1, argv+1, resources()/"assets");
+            if (command == "native-sim-lockstep") return lockstep_command(argc-1, argv+1, resources()/"assets");
         }
         const auto args = parse(argc,argv);
         run(args);

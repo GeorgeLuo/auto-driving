@@ -65,6 +65,9 @@ disconnect stops the viewer without modifying the server.
 
 ## Control from a program
 
+For an offline policy, prefer [lockstep drives](lockstep.md). They need no
+server or port and keep evaluator data off the connection.
+
 Use the existing Chase WebSocket contract for local and remote agents.
 The following messages are sent one per UTF-8 text frame. Supply a unique
 `request_id` per request and dispatch replies by ID. Stream events can

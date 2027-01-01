@@ -4,6 +4,7 @@
 #include "server/arguments.hpp"
 #include "server/renderers.hpp"
 #include <iostream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -30,6 +31,11 @@ Json run(int argc, char** argv, const std::filesystem::path& asset_dir) {
     bool exporting = mode == "export";
     if (!exporting && mode != "fork") throw std::invalid_argument(trial_usage);
     EpisodeOptions options;
+    std::optional<Tape> tape;
+    if (exporting) {
+        tape = Tape::load(argv[2]);
+        if (tape->lockstep()) options.image = tape->lockstep()->image;
+    }
     std::size_t cut = 0;
     auto a = edge_controller(), b = color_controller();
     std::set<std::string> seen;
@@ -56,7 +62,7 @@ Json run(int argc, char** argv, const std::filesystem::path& asset_dir) {
     if (!exporting && !seen.count("--cut")) throw std::invalid_argument("fork requires --cut");
     auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(asset_dir));
     auto renderer = make_renderer("software");
-    if (exporting) return export_episode(Tape::load(argv[2]), argv[3], assets, *renderer, options);
+    if (exporting) return export_episode(*tape, argv[3], assets, *renderer, options);
     return fork_episode(argv[2], argv[3], cut, options.steps ? options.steps : 30, assets, *renderer, a, b);
 }
 }

@@ -22,6 +22,7 @@ pen or press **F2** to annotate the current view and export a reproducible
 | Measure point lights, occlusion and materials in a furnished room | [Studio](docs/studio.md) |
 | Vary front resolution and estimated Pi 4 capture latency | [Camera profiles](docs/camera.md) |
 | Approximate the indoor PiCar front camera | [PiCar rendering](docs/camera.md#picar-rendering) |
+| Find out which maps work under which conditions, and what the front camera sees first | [Map checks](docs/check.md) |
 | Drive from camera images in a repeatable offline loop, and vary maps by seed | [Lockstep drives](docs/lockstep.md) |
 | Run a separate host, render locally or control the car from a program | [Remote view and Automa](docs/remote.md) |
 | Record player examples or compare two policies at a moving decision | [Episodes and forks](docs/trial.md) |

@@ -1,4 +1,5 @@
 #pragma once
+#include "lab/lettering.hpp"
 #include <SDL.h>
 #include <map>
 #include <memory>
@@ -22,7 +23,7 @@ std::string decimal_text(double value, int digits = 3);
 
 class Canvas {
 public:
-    enum class Icon : char { menu = 1, camera, pause, play, restart };
+    using Icon = lab::Icon;
     static constexpr int width = 1280, height = 800;
     explicit Canvas(SDL_Renderer* renderer);
     Texture texture(int width, int height, Uint32 format = SDL_PIXELFORMAT_RGBA32);

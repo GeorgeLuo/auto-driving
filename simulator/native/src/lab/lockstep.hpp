@@ -18,6 +18,10 @@ struct LockstepOptions {
 // except that null is an error instead of a request to delete a field.
 Json varied_scene(Json scene, const Json& patch);
 
+// A paused car at spawn. Nothing drives the tour here, so the start of a tour
+// cannot veto the spawn.
+World spawned(Json scene, std::shared_ptr<const AssetCatalog> assets);
+
 // One drive from spawn that advances only on request. Replies contain the
 // front camera and simulated time. Everything else about the world stays in
 // the tape, which belongs to the evaluator.

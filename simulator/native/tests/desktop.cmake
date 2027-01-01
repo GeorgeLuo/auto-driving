@@ -204,5 +204,25 @@ expect(width 160)
 expect(height 120)
 jpeg("${work}/agent-episode/images/000000.jpg" start)
 
+# Check that map beside a broken one, in two lights.
+file(WRITE "${work}/broken.json" "{\"scenarioId\": ")
+file(WRITE "${work}/plan.json" "{\"version\": 1, \"factors\": {\"light\": {\"bright\": {}, "
+  "\"dim\": {\"patch\": {\"map\": {\"light\": {\"lux\": 15}}}}}}}")
+execute_process(COMMAND "${app}" native-sim-check scene.json broken.json --plan plan.json --output checks
+  --width 160 --height 120 --camera-rendering picar WORKING_DIRECTORY "${work}" TIMEOUT 20
+  RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE diagnostics)
+if(NOT status STREQUAL "1" OR NOT output MATCHES "scene,light=dim" OR NOT output MATCHES "all cases: broken.json")
+  message(FATAL_ERROR "Mixed check returned ${status} with ${output} ${diagnostics}")
+endif()
+file(READ "${work}/checks/report.json" report)
+expect(kind check)
+string(JSON usable GET "${report}" maps scene ok)
+string(JSON unusable GET "${report}" maps broken error)
+jpeg("${work}/checks/images/scene,light=bright.jpg" bright)
+jpeg("${work}/checks/images/scene,light=dim.jpg" dim)
+if(NOT usable EQUAL 2 OR NOT unusable EQUAL 2 OR bright STREQUAL dim OR NOT EXISTS "${work}/checks/overview-1.jpg")
+  message(FATAL_ERROR "Unexpected results for ${usable} usable and ${unusable} unusable cases")
+endif()
+
 file(REMOVE_RECURSE "${work}")
-message(STATUS "Chase Lab smoke passed after shutdown, feedback, replay, export, fork, render and lockstep")
+message(STATUS "Chase Lab smoke passed after shutdown, feedback, replay, export, fork, render, lockstep and check")

@@ -232,10 +232,10 @@ void validate_vehicle_pose(VehiclePose pose, const VehicleSettings& vehicle, con
         car.half = {};
     }
     if (!inside_room(map,car,pose,pose,0,tolerance))
-        throw std::invalid_argument("Vehicle pose is outside the map");
+        throw PoseConflict();
     for_each_solid(map,[&](const ObjectInstance& object, const Solid& solid) {
         if (!clears(car,vehicle,map,solid,Footprint(solid),pose,pose,0,tolerance))
-            throw std::invalid_argument("Vehicle pose intersects obstacle " + object.id);
+            throw PoseConflict(object.id);
     });
 }
 

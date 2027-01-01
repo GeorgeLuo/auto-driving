@@ -28,6 +28,10 @@ with the reason, before any drive starts. `--delay 2` adds a reaction time
 of two steps. Use positive counts for `--seeds` and `--decisions`. The example
 checks the timing and step budget before it starts a drive.
 
+The seeds change several things at once. To choose the maps and conditions
+yourself, [check them](check.md) first and drive the usable cases with
+`--checked checks/report.json`.
+
 With the [packaged app](lab.md#research-without-a-source-checkout), use
 `"$app" native-sim-lockstep` as the command. For the example, pass both
 words as one argument, such as `"'$app' native-sim-lockstep"`.
@@ -164,16 +168,9 @@ rc='{"fidelity":{"driveModel":"rc","startupLagMs":80}}'
 | Floor, motor delay, drivetrain, loose objects | `fidelity` |
 | Simulation rate | `fps`. Ideal drive moves a fixed distance per step, so adjust `vehicle.speedUnitsPerFrame` too |
 
-To check maps without driving, start each one with no input. It loads the
-map and assets, checks that the car fits at spawn and exits. This preflight
-ignores the tour and does not drive or render. A successful load says
-nothing about whether there is a path from spawn.
-
-```sh
-for map in "$maps"/*.json; do
-  "$lockstep" "$map" </dev/null >/dev/null && echo "usable $map"
-done
-```
+To find out which maps and conditions work before driving, use
+[`native-sim-check`](check.md). It loads many maps, combines factors such as
+these and shows the first image of each case.
 
 ## Evaluate a drive
 

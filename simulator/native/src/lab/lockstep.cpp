@@ -20,14 +20,6 @@ void reject_nulls(const Json& patch) {
     if (patch.is_structured()) for (const auto& value : patch) reject_nulls(value);
 }
 
-World spawned(Json scene, std::shared_ptr<const AssetCatalog> assets) {
-    // Nothing drives the tour here, so its start pose cannot veto a changed car.
-    if (scene.is_object()) scene.erase("tour");
-    World world(scene,std::move(assets));
-    world.playing = false;
-    return world;
-}
-
 Json read_request(std::string_view text) {
     if (text.size() > Lockstep::max_request)
         throw std::invalid_argument("A request can have at most "+std::to_string(Lockstep::max_request)+" bytes");
@@ -50,6 +42,13 @@ Json varied_scene(Json scene, const Json& patch) {
     reject_nulls(patch);
     scene.merge_patch(patch);
     return scene;
+}
+
+World spawned(Json scene, std::shared_ptr<const AssetCatalog> assets) {
+    if (scene.is_object()) scene.erase("tour");
+    World world(scene,std::move(assets));
+    world.playing = false;
+    return world;
 }
 
 Lockstep::Lockstep(Json scene, std::shared_ptr<const AssetCatalog> assets, std::shared_ptr<const Renderer> renderer,

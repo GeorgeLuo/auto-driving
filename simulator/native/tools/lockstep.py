@@ -2,7 +2,8 @@
 
 `launch` starts a simulator process for one drive and `Lockstep` talks to it.
 Run this file to preflight maps, vary them by seed and repeat each
-camera-driven drive. See docs/lockstep.md for the format and its timing.
+camera-driven drive, or to drive the cases of a native-sim-check report.
+See docs/lockstep.md for the format and its timing.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import shlex
 import subprocess
 import tempfile
@@ -46,6 +48,7 @@ class Action:
 
 
 Policy = Callable[[Observation], Action]
+Trial = tuple[str, Path, list[str]]  # name, map file and options of the simulator
 
 
 class Lockstep:
@@ -175,6 +178,55 @@ def variation(scene: dict[str, Any], seed: int) -> dict[str, Any]:
     }
 
 
+def _checked_trial(case: dict[str, Any], directory: Path) -> Trial:
+    """Bind a saved map to its camera, without accepting arbitrary launch options."""
+    name, camera = case["id"], case["image"]
+    relative = f"maps/{name}.json"
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.,+=-]{0,199}", name) or case["mapFile"] != relative:
+        raise ValueError("Invalid case name or map path")
+    scene = directory / relative
+    if scene.parent.is_symlink() or scene.is_symlink() or not scene.is_file():
+        raise ValueError(f"Missing or linked map for {name}")
+    # Preserve the exact decimal spelling of quality from the simulator.
+    quality = case["lockstep"][6]
+    rendering = camera["rendering"]
+    options = ["--width", str(camera["width"]), "--height", str(camera["height"]),
+               "--quality", quality, "--camera-rendering", rendering]
+    if (case["lockstep"] != [relative, *options] or not isinstance(quality, str)
+            or float(quality) != camera["quality"] or not 0.4 <= camera["quality"] <= 0.9
+            or rendering not in ("standard", "picar-v1", "picar")
+            or (rendering == "picar" and camera["surfaceVersion"] != 2)):
+        raise ValueError(f"Unexpected camera options for {name}")
+    # FNV-1a over the map as saved, then the compact JSON array of camera arguments.
+    value = 2166136261
+    for data in (scene.read_bytes(), json.dumps(options, separators=(",", ":")).encode()):
+        for byte in data:
+            value = (value ^ byte) * 16777619 & 0xFFFFFFFF
+    if value != case["settingsFnv32"]:
+        raise ValueError(f"The map or camera settings for {name} changed. Check it again")
+    return name, scene, options
+
+
+def checked_cases(report: Path) -> list[Trial]:
+    """Validate all the usable cases before starting even the first drive."""
+    document = json.loads(report.read_bytes())
+    try:
+        if (document["schemaVersion"] != 1 or document["kind"] != "check"
+                or document["classification"] != "non-sensor" or not isinstance(document["cases"], list)):
+            raise ValueError("Expected a version 1 native-sim-check report")
+        trials = []
+        seen = set()
+        for case in document["cases"]:
+            if case["id"] in seen or case["status"] not in ("ok", "warning", "error"):
+                raise ValueError("Duplicate case or unknown status in check report")
+            seen.add(case["id"])
+            if case["status"] != "error":
+                trials.append(_checked_trial(case, report.parent))
+        return trials
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError("Incomplete native-sim-check report") from error
+
+
 def check_schedule(decisions: int, steps: int, delay: int) -> None:
     """Reject invalid runs before sending even the initial delayed action."""
     if decisions < 1:
@@ -208,32 +260,12 @@ def drive(sim: Lockstep, policy: Policy, decisions: int, steps: int, delay: int 
     return digest.hexdigest()
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Preflight, vary and repeat camera-driven drives.")
-    parser.add_argument("simulator", help="command that starts native-sim-lockstep")
-    parser.add_argument("maps", nargs="+", type=Path)
-    parser.add_argument("--seeds", type=int, default=3, help="variations of each map, starting with the original")
-    parser.add_argument("--decisions", type=int, default=60)
-    parser.add_argument("--steps", type=int, default=4, help="simulation steps per decision")
-    parser.add_argument("--delay", type=int, default=0, help="steps before a new action takes effect")
-    parser.add_argument("--camera-rendering", default="standard", choices=["standard", "picar", "picar-v1"])
-    args = parser.parse_args()
-    if args.seeds < 1:
-        parser.error("--seeds must include at least the original map")
-    try:
-        check_schedule(args.decisions, args.steps, args.delay)
-        command = shlex.split(args.simulator)
-    except ValueError as error:
-        parser.error(str(error))
-    if not command:
-        parser.error("Expected a simulator command")
-    camera = ["--width", "160", "--height", "120", "--camera-rendering", args.camera_rendering]
-
-    # Load every variation and take its first image before spending time on a drive.
-    trials: list[tuple[Path, int, list[str]]] = []
+def preflight(command: Sequence[str], maps: Sequence[Path], seeds: int, camera: Sequence[str]) -> list[Trial]:
+    """Load every variation and take its first image before spending time on a drive."""
+    trials: list[Trial] = []
     unusable = 0
-    for scene in args.maps:
-        for seed in range(args.seeds):
+    for scene in maps:
+        for seed in range(seeds):
             # The original map comes first, so the simulator gets to explain what is wrong with it.
             patch = variation(json.loads(scene.read_text()), seed) if seed else {}
             options = ["--patch", json.dumps(patch), *camera]
@@ -244,27 +276,65 @@ def main() -> int:
                 unusable += 1
                 print(f"{scene.stem} seed {seed}: {error}")
                 break
-            trials.append((scene, seed, options))
-    if unusable:
-        return 1
+            trials.append((f"{scene.stem} seed {seed}", scene, options))
+    return [] if unusable else trials
+
+
+def compare(command: Sequence[str], trials: Sequence[Trial], decisions: int, steps: int, delay: int) -> int:
+    """Drive every trial twice, print the results and count the trials that did not repeat."""
 
     def run(scene: Path, options: list[str]) -> tuple[str, dict[str, Any]]:
         with tempfile.TemporaryDirectory() as work:
             tape = Path(work) / "tape.json"
             with launch(command, scene, *options, "--tape", str(tape)) as sim:
-                digest = drive(sim, seek_floor, args.decisions, args.steps, args.delay)
+                digest = drive(sim, seek_floor, decisions, steps, delay)
             # Read evaluator results only after the policy has finished.
             return digest, json.loads(tape.read_text())["evaluator"]
 
-    print(f"{'map':24} seed  seconds   path  contact steps  repeat     images and actions")
+    wide = max(len(name) for name, _, _ in trials)
+    print(f"{'case':{wide}}  seconds   path  contact steps  repeat     images and actions")
     different = 0
-    for scene, seed, options in trials:
+    for name, scene, options in trials:
         (digest, result), (again, other) = run(scene, options), run(scene, options)
         same = digest == again and result == other
         different += not same
-        print(f"{scene.stem:24} {seed:4} {result['simulationTimeSeconds']:8.2f} {result['pathLength']:6.2f} "
+        print(f"{name:{wide}} {result['simulationTimeSeconds']:8.2f} {result['pathLength']:6.2f} "
               f"{result['contactLimitedSteps']:14}  {'identical' if same else 'DIFFERENT'}  {digest[:16]}")
-    return 1 if different else 0
+    return different
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Preflight, vary and repeat camera-driven drives.")
+    parser.add_argument("simulator", help="command that starts native-sim-lockstep")
+    parser.add_argument("maps", nargs="*", type=Path)
+    parser.add_argument("--checked", type=Path, metavar="REPORT",
+                        help="drive the usable cases of this native-sim-check report instead")
+    parser.add_argument("--seeds", type=int, help="variations of each map, starting with the original (default 3)")
+    parser.add_argument("--decisions", type=int, default=60)
+    parser.add_argument("--steps", type=int, default=4, help="simulation steps per decision")
+    parser.add_argument("--delay", type=int, default=0, help="steps before a new action takes effect")
+    parser.add_argument("--camera-rendering", choices=["standard", "picar", "picar-v1"])
+    args = parser.parse_args()
+    if bool(args.checked) == bool(args.maps):
+        parser.error("Name either maps or a --checked report")
+    if args.checked and (args.seeds is not None or args.camera_rendering):
+        parser.error("A --checked report already has the variations and cameras")
+    seeds = 3 if args.seeds is None else args.seeds
+    if seeds < 1:
+        parser.error("--seeds must include at least the original map")
+    try:
+        check_schedule(args.decisions, args.steps, args.delay)
+        command = shlex.split(args.simulator)
+        checked = checked_cases(args.checked) if args.checked else []
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    if not command:
+        parser.error("Expected a simulator command")
+    if args.checked and not checked:
+        parser.error("The report has no usable case")
+    camera = ["--width", "160", "--height", "120", "--camera-rendering", args.camera_rendering or "standard"]
+    trials = checked or preflight(command, args.maps, seeds, camera)
+    return 0 if trials and not compare(command, trials, args.decisions, args.steps, args.delay) else 1
 
 
 if __name__ == "__main__":

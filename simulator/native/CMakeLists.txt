@@ -118,7 +118,8 @@ target_compile_definitions(native-fit-motion PRIVATE SIM_ASSETS="${asset_directo
 # unattended targets have no dependency on the desktop or its event loop.
 add_library(sim_lab src/lab/files.cpp src/lab/survey.cpp src/lab/tape.cpp src/lab/drive.cpp src/lab/views.cpp
   src/lab/images.cpp src/lab/trial.cpp src/lab/recording.cpp src/lab/slice.cpp src/lab/ghost.cpp
-  src/lab/feedback_state.cpp src/lab/lockstep.cpp)
+  src/lab/feedback_state.cpp src/lab/lockstep.cpp src/lab/plan.cpp src/lab/check.cpp
+  src/lab/check_report.cpp src/lab/overview.cpp src/lab/lettering.cpp)
 target_link_libraries(sim_lab PUBLIC sim_protocol PRIVATE Threads::Threads JPEG::JPEG)
 target_compile_options(sim_lab PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -145,8 +146,10 @@ lab_test(ghost)
 lab_test(slice)
 lab_test(feedback_state)
 lab_test(lockstep)
+lab_test(check)
 
-add_library(sim_lab_commands STATIC tools/ghost.cpp tools/lockstep.cpp tools/replay.cpp tools/trial.cpp)
+add_library(sim_lab_commands STATIC tools/check.cpp tools/ghost.cpp tools/lockstep.cpp tools/replay.cpp
+  tools/trial.cpp)
 target_link_libraries(sim_lab_commands PUBLIC sim_lab)
 target_compile_options(sim_lab_commands PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -161,7 +164,9 @@ lab_tool(replay)
 lab_tool(trial)
 lab_tool(ghost)
 lab_tool(lockstep)
+lab_tool(check)
 python_test(native_sim_lockstep_client lockstep.py "$<TARGET_FILE:native-sim-lockstep>")
+python_test(native_sim_check_command check.py "$<TARGET_FILE:native-sim-check>" "$<TARGET_FILE:native-sim-lockstep>")
 
 option(NATIVE_SIM_LAB "Build the interactive Chase Lab desktop app" OFF)
 if(NATIVE_SIM_LAB)
@@ -188,4 +193,5 @@ if(NATIVE_SIM_LAB)
   set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 120)
   python_test(native_sim_desktop_stream stream.py "$<TARGET_FILE:chase-lab>" automa-native-sim)
   python_test(native_sim_desktop_lockstep lockstep.py "$<TARGET_FILE:chase-lab>" native-sim-lockstep)
+  python_test(native_sim_desktop_check check.py "$<TARGET_FILE:chase-lab>")
 endif()

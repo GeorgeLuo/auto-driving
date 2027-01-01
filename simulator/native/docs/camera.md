@@ -104,7 +104,7 @@ the map's camera position, projection and physics.
 | [Episodes](trial.md) | `native-sim-trial export TAPE OUT --camera-rendering picar` |
 | [Ghost comparison](ghost.md) | `--camera-rendering picar` |
 | Dataset spec | `"rendering": "picar"` under `capture` |
-| [Lockstep drive](lockstep.md) | `--camera-rendering picar` |
+| [Lockstep drive](lockstep.md) or [map check](check.md) | `--camera-rendering picar` |
 
 Use `standard` to override a server default or `picar-v1` for the original
 PiCar surfaces and lighting. Both PiCar modes use the same exposure,

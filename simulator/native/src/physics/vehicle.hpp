@@ -1,5 +1,8 @@
 #pragma once
 #include "scene/map.hpp"
+#include <optional>
+#include <stdexcept>
+#include <string>
 
 namespace sim {
 struct Input {
@@ -56,6 +59,15 @@ StepOutcome step_rc(VehiclePose pose, const Input& input, const VehicleSettings&
 inline constexpr double body_radius = .26, body_half_width = .17, body_half_length = .235;
 // Full width to the rear tire edge (.145 + .056), then round to the bumpers.
 inline constexpr double body_corner = .034, body_shell_height = .180, camera_cap = .012;
+
+// The chassis does not fit at a pose. Names the obstacle in the way, or none
+// if the car would cross the edge of the map.
+struct PoseConflict : std::invalid_argument {
+    std::optional<std::string> obstacle{};
+    PoseConflict() : std::invalid_argument("Vehicle pose is outside the map") {}
+    explicit PoseConflict(const std::string& id)
+        : std::invalid_argument("Vehicle pose intersects obstacle "+id), obstacle(id) {}
+};
 
 VerticalBand body_band(VehiclePose pose, const VehicleSettings& vehicle, const Map& map);
 void validate_vehicle_pose(VehiclePose pose, const VehicleSettings& vehicle, const Map& map);

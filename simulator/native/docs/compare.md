@@ -137,6 +137,11 @@ A car that stands still has no contact either, so look at the distance too.
 | `INVALID EVIDENCE` | A tape is missing, changed, out of schedule or does not replay exactly with this build. It counts for nothing |
 | `PARTIAL`, `NOT RUN` | The comparison stopped early. Cases run one after the other, so finished ones still have all their pairs |
 
+To stop a batch, press Ctrl+C once. The runner waits for the current
+simulator and policy to shut down before it discards the unfinished drive.
+Completed drives remain on disk. Run the verifier below to check the partial
+report. A process killed outright may leave unfinished files.
+
 The exit status is 0 if all drives completed, replay and repeat, 1 if not and 2
 if the comparison was refused or interrupted.
 

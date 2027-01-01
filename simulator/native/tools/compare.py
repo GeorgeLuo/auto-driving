@@ -24,7 +24,7 @@ import sys
 import time
 from collections.abc import Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +57,19 @@ class Candidate:
     sha256: str | None = None
 
 
+class Interrupt:
+    """Request cancellation without throwing out of process creation or cleanup."""
+
+    requested = False
+
+    def request(self, *_: object) -> None:
+        self.requested = True
+
+    def check(self) -> None:
+        if self.requested:
+            raise Stopped("Interrupted")
+
+
 @dataclass(frozen=True)
 class Setup:
     """What every drive has in common."""
@@ -67,6 +80,7 @@ class Setup:
     delay: int
     repeats: int
     timeout: float
+    interrupt: Interrupt = field(default_factory=Interrupt)
 
     @property
     def compare(self) -> list[str]:
@@ -123,11 +137,13 @@ def read_action(line: bytes) -> Action:
 class PolicyProcess:
     """One process per drive. Bound the wait, action size and diagnostic buffer independently."""
 
-    def __init__(self, command: Sequence[str], timeout: float) -> None:
-        self._command, self._timeout = command, timeout
+    def __init__(self, command: Sequence[str], setup: Setup) -> None:
+        self._command, self._timeout = command, setup.timeout
+        self._interrupt = setup.interrupt
         self.log = b""
 
     def __enter__(self) -> PolicyProcess:
+        self._interrupt.check()
         try:
             # Keep Ctrl+C in the runner, which also cleans up the policy's helpers.
             self._process = subprocess.Popen(self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -175,6 +191,15 @@ class PolicyProcess:
                 raise PolicyError("The action is too long")
         return line
 
+    def _wait_slice(self, deadline: float, message: str) -> float:
+        # Python retries interrupted I/O. Bound only the sleep, keeping the
+        # original deadline even if the policy never responds or exits.
+        self._interrupt.check()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise PolicyError(message)
+        return min(remaining, 0.1)
+
     def _exchange(self, image: bytes = b"") -> bytes:
         """Send a frame and read one line, or close the input and require a clean exit.
 
@@ -191,20 +216,19 @@ class PolicyProcess:
         pending, line = memoryview(image), b""
         timeout = f"No action within {self._timeout:g} s" if image else f"Did not stop within {self._timeout:g} s"
         while self._pipes.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not (ready := self._pipes.select(remaining)):
-                raise PolicyError(timeout)
-            for key, _ in ready:
+            for key, _ in self._pipes.select(self._wait_slice(deadline, timeout)):
                 if key.fileobj is process.stdin:
                     pending = self._send(key.fd, pending)
                 else:
                     line = self._receive(key, line, sent=bool(image) and not pending)
                     if line.endswith(b"\n"):
                         return line
-        try:
-            status = process.wait(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            raise PolicyError(timeout) from None
+        while True:
+            try:
+                status = process.wait(timeout=self._wait_slice(deadline, timeout))
+                break
+            except subprocess.TimeoutExpired:
+                continue
         if status or image:
             raise PolicyError((last_line(self.log) if status else "") or
                               (f"Exit status {status}" if status else "Ended before the drive was over"))
@@ -247,7 +271,7 @@ def read_policy(text: str) -> Candidate:
     return Candidate(name, tuple(words))
 
 
-def read_policies(texts: Sequence[str], timeout: float) -> list[Candidate]:
+def read_policies(texts: Sequence[str], setup: Setup) -> list[Candidate]:
     """Read all policies and let each one load, so that a broken one stops us before the first drive."""
     if len(texts) > MAX_POLICIES:
         raise ValueError(f"Compare at most {MAX_POLICIES} policies at once")
@@ -256,7 +280,7 @@ def read_policies(texts: Sequence[str], timeout: float) -> list[Candidate]:
         raise ValueError("Two policies have the same name. Use NAME=FILE.py")
     for candidate in candidates:
         try:
-            with PolicyProcess(candidate.command, timeout):
+            with PolicyProcess(candidate.command, setup):
                 pass  # Validate loading and shutdown without delivering an observation.
         except PolicyError as error:
             raise ValueError(f"{candidate.name} does not load: {error}") from error
@@ -332,7 +356,7 @@ def run_drive(setup: Setup, trial: Trial, candidate: Candidate, tape: Path) -> t
     _, scene, options = trial
     record: dict[str, Any] = {"status": "complete", "decisions": 0, "firstImageSha256": None, "digest": None}
     wall: list[float] = []
-    policy = PolicyProcess(candidate.command, setup.timeout)
+    policy = PolicyProcess(candidate.command, setup)
 
     def decide(view: Observation) -> Action:
         record["firstImageSha256"] = record["firstImageSha256"] or hashlib.sha256(view.rgb).hexdigest()
@@ -386,6 +410,7 @@ class Evidence:
         path.parent.mkdir(parents=True, exist_ok=True)
 
         def verify_inputs() -> None:
+            setup.interrupt.check()
             check_unchanged(trial[1], self._maps[trial[0]])
             if candidate.file and candidate.sha256:
                 check_unchanged(candidate.file, candidate.sha256)
@@ -489,7 +514,7 @@ def prepare(args: argparse.Namespace) -> tuple[Setup, list[Trial], dict[str, Any
         raise ValueError(f"Cannot find {setup.compare[0]}. Build {COMPARE} too")
     trials, check = select_cases(args.report, args.case)
     drives = check_workload(setup, len(trials), len(args.policies), args.max_drives)
-    candidates = read_policies(args.policies, args.timeout)
+    candidates = read_policies(args.policies, setup)
     say(f"{count(len(trials), 'case')} x {count(len(candidates), 'policy', 'policies')} x "
         f"{count(setup.repeats, 'repeat')}: {count(drives, 'drive')} of {count(setup.decisions, 'decision')}, "
         f"{count(setup.steps, 'step')} each")
@@ -510,14 +535,19 @@ def main() -> int:
     except KeyboardInterrupt:
         parser.exit(2, "Interrupted before the first drive\n")
     started, problem = time.perf_counter(), ""
+    # A KeyboardInterrupt during Popen can lose the process before its
+    # context manager takes ownership. That child may save a tape after
+    # settle() has discarded the interrupted drive. Stop at safe points
+    # instead, with both children joined before touching the record.
+    previous = signal.signal(signal.SIGINT, setup.interrupt.request)
     try:
         run_all(evidence, setup, trials, candidates)
-    except KeyboardInterrupt:
-        problem = "Interrupted"
     except Stopped as error:
         problem = str(error)
-    if problem:
         evidence.settle()
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if problem:
         say(f"{problem}. Only the finished drives are kept")
     say(f"{count(len(evidence.drives), 'drive')} in {time.perf_counter() - started:.1f} s. "
         f"Median of per-drive decision medians: {evidence.wall_times()}\n")

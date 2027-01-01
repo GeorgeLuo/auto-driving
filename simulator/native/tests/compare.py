@@ -10,9 +10,11 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 NATIVE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(NATIVE / "tools"))
+import compare as runner
 from lockstep import Action, drive, launch
 
 # Look at the lower half of the picture. The crate is much darker than the floor.
@@ -306,6 +308,40 @@ def check_refusals(run, work):
     assert sorted(work.rglob("*")) == before, "A refused comparison left files behind"
 
 
+def check_launch_interrupt(tool, work):
+    """Interrupt after the second simulator starts, before the caller has its handle."""
+    directory = work / "launch-interrupt"
+    command = ["compare.py", shlex.join(tool("lockstep")), str(work / "checks/report.json"),
+               str(work / "straight.py"), str(work / "away.py"), "--output", str(directory),
+               "--case", "room,crate=left,light=day", "--decisions", "2"]
+    start = subprocess.Popen
+    children = []
+
+    def interrupt(args, **kwargs):
+        child = start(args, **kwargs)
+        if "--tape" in args:
+            children.append(child)
+            if len(children) == 2:
+                signal.raise_signal(signal.SIGINT)
+        return child
+
+    previous = signal.getsignal(signal.SIGINT)
+    try:
+        with patch.object(subprocess, "Popen", interrupt), patch.object(sys, "argv", command):
+            status = runner.main()
+        joined = all(child.returncode is not None for child in children)
+    finally:
+        # On a regression, keep the lost child's input open until after
+        # settlement. Closing it then makes a late tape write deterministic.
+        for child in children:
+            if child.returncode is None:
+                child.communicate(timeout=5)
+    record = json.loads((directory / "runs.json").read_bytes())
+    assert not record["complete"] and len(record["runs"]) == 1
+    assert {p.relative_to(directory).as_posix() for p in directory.glob("tapes/*/*.json")} == {record["runs"][0]["tape"]}
+    assert status == 2 and len(children) == 2 and joined and signal.getsignal(signal.SIGINT) == previous
+
+
 def check_partial(tool, run, work):
     """What is finished stays valid after Ctrl+C or a change of the policy, and is never taken for the whole."""
     with subprocess.Popen(run.command("straight.py", "away.py", output="partial", options=("--decisions", "150")),
@@ -369,6 +405,7 @@ def main(tool):
         check_failures(run, work, saved)
         check_protocol(run, work)
         check_refusals(run, work)
+        check_launch_interrupt(tool, work)
         check_partial(tool, run, work)
         check_spoiled(tool, work)
     print("Paired policies, repeats, replays, failures, refusals and partial comparisons agree")

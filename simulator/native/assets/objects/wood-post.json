@@ -2,5 +2,14 @@
   "visuals": [
     {"type": "cylinder", "x": 0, "y": 0, "z": 0, "width": 0.135, "depth": 0.135, "height": 0.92, "rotationRadians": 0, "material": "walnut"}
   ],
-  "collision": {"type": "box", "width": 0.135, "depth": 0.135}
+  "details": [
+    {"type": "cylinder", "x": 0, "y": 0.055, "z": 0, "width": 0.1384, "height": 0.032, "depth": 0.1384, "rotationRadians": 0, "material": "black-metal"},
+    {"type": "cylinder", "x": 0, "y": 0.92, "z": 0, "width": 0.147, "height": 0.014, "depth": 0.147, "rotationRadians": 0, "material": "walnut"},
+    {"type": "cylinder", "x": 0, "y": 0.934, "z": 0, "width": 0.11, "height": 0.01, "depth": 0.11, "rotationRadians": 0, "material": "walnut"},
+    {"type": "cylinder", "x": 0.0606, "y": 0.071, "z": 0.0331, "width": 0.0116, "height": 0.0035, "depth": 0.0116, "rotationRadians": 1.0708, "pitchRadians": 1.5708, "material": "buckle"},
+    {"type": "cylinder", "x": -0.0331, "y": 0.071, "z": 0.0606, "width": 0.0116, "height": 0.0035, "depth": 0.0116, "rotationRadians": -0.5, "pitchRadians": 1.5708, "material": "buckle"},
+    {"type": "cylinder", "x": -0.0606, "y": 0.071, "z": -0.0331, "width": 0.0116, "height": 0.0035, "depth": 0.0116, "rotationRadians": -2.0708, "pitchRadians": 1.5708, "material": "buckle"},
+    {"type": "cylinder", "x": 0.0331, "y": 0.071, "z": -0.0606, "width": 0.0116, "height": 0.0035, "depth": 0.0116, "rotationRadians": 2.6416, "pitchRadians": 1.5708, "material": "buckle"}
+  ],
+  "collision": {"type":"parts","indices":[0]}
 }

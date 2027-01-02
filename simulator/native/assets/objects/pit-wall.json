@@ -1,0 +1,27 @@
+{
+  "visuals": [
+    {"type":"box", "x":0, "y":0, "z":0, "width":9.18, "height":2.4, "depth":0.14, "rotationRadians":0, "material":"wall"},
+    {"type":"box", "x":0, "y":0, "z":0.07, "width":9.18, "height":0.13, "depth":0.06, "rotationRadians":0, "material":"chair-black"},
+    {"type":"box", "x":0, "y":0.46, "z":0.07, "width":9.18, "height":0.11, "depth":0.03, "rotationRadians":0, "material":"course-blue"},
+    {"type":"box", "x":0, "y":0.44, "z":0.07, "width":9.18, "height":0.02, "depth":0.03, "rotationRadians":0, "material":"course-yellow"},
+    {"type":"box", "x":-3, "y":1, "z":0.07, "width":2.84, "height":1.12, "depth":0.04, "rotationRadians":0, "material":"window-light"},
+    {"type":"box", "x":0, "y":1, "z":0.07, "width":2.84, "height":1.12, "depth":0.04, "rotationRadians":0, "material":"window-light"},
+    {"type":"box", "x":3, "y":1, "z":0.07, "width":2.84, "height":1.12, "depth":0.04, "rotationRadians":0, "material":"window-light"}
+  ],
+  "details": [
+    {"type": "box", "x": 0, "y": 0.129, "z": 0.0705, "width": 9.18, "height": 0.01, "depth": 0.066, "rotationRadians": 0, "edgeRadius": 0.003, "material": "buckle"},
+    {"type": "box", "x": -3, "y": 0.989, "z": 0.091, "width": 2.86, "height": 0.022, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": -3, "y": 2.109, "z": 0.091, "width": 2.86, "height": 0.022, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": -4.42, "y": 0.99, "z": 0.091, "width": 0.022, "height": 1.14, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": -1.58, "y": 0.99, "z": 0.091, "width": 0.022, "height": 1.14, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": 0, "y": 0.989, "z": 0.091, "width": 2.86, "height": 0.022, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": 0, "y": 2.109, "z": 0.091, "width": 2.86, "height": 0.022, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": -1.42, "y": 0.99, "z": 0.091, "width": 0.022, "height": 1.14, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": 1.42, "y": 0.99, "z": 0.091, "width": 0.022, "height": 1.14, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": 3, "y": 0.989, "z": 0.091, "width": 2.86, "height": 0.022, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": 3, "y": 2.109, "z": 0.091, "width": 2.86, "height": 0.022, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": 1.58, "y": 0.99, "z": 0.091, "width": 0.022, "height": 1.14, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"},
+    {"type": "box", "x": 4.42, "y": 0.99, "z": 0.091, "width": 0.022, "height": 1.14, "depth": 0.008, "rotationRadians": 0, "edgeRadius": 0.002, "material": "buckle"}
+  ],
+  "collision": {"type":"parts","indices":[0,1,2,3]}
+}

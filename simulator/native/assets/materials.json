@@ -1,19 +1,27 @@
 {
   "floor": {
     "baseColor": [214, 206, 194],
-    "texture": {"kind": "grain", "seed": 0, "scale": 1.25}
+    "texture": {"kind": "grain", "seed": 0, "scale": 1.25}, "finish": "concrete", "gloss": 0.16
   },
   "obstacle": {
     "baseColor": [184, 135, 82],
-    "texture": {"kind": "grain", "seed": 0, "scale": 1.25}
+    "texture": {"kind": "grain", "seed": 0, "scale": 1.25}, "finish": "cardboard", "gloss": 0.03
   },
   "wall": {
     "baseColor": [243, 240, 232],
-    "texture": {"kind": "none"}
+    "texture": {"kind": "none"}, "finish": "paint", "gloss": 0.03
   },
   "sky": {
     "baseColor": [216, 214, 207],
     "texture": {"kind": "none"}
+  },
+  "course-blue": {
+    "baseColor": [26, 64, 89],
+    "texture": {"kind": "none"}, "finish": "plastic", "gloss": 0.3
+  },
+  "course-yellow": {
+    "baseColor": [249, 186, 48],
+    "texture": {"kind": "none"}, "finish": "plastic", "gloss": 0.22
   },
   "room-carpet": {
     "baseColor": [155, 145, 133],
@@ -65,11 +73,11 @@
   },
   "quilt-blue": {
     "baseColor": [138, 152, 164],
-    "texture": {"kind": "fabric", "seed": 41, "scale": 0.72, "strength": 0.8}
+    "texture": {"kind": "fabric", "seed": 41, "scale": 0.72, "strength": 0.8}, "finish": "quilt", "gloss": 0
   },
   "black-metal": {
     "baseColor": [24, 26, 28],
-    "texture": {"kind": "none"}
+    "texture": {"kind": "none"}, "finish": "metal", "gloss": 0.34
   },
   "black-wood": {
     "baseColor": [34, 28, 24],
@@ -85,11 +93,11 @@
   },
   "desk-white": {
     "baseColor": [236, 234, 228],
-    "texture": {"kind": "none"}
+    "texture": {"kind": "none"}, "finish": "laminate", "gloss": 0.24
   },
   "monitor-black": {
     "baseColor": [22, 24, 28],
-    "texture": {"kind": "none"}
+    "texture": {"kind": "none"}, "finish": "plastic", "gloss": 0.35
   },
   "door-wood": {
     "baseColor": [150, 98, 54],
@@ -113,7 +121,7 @@
   },
   "cable-black": {
     "baseColor": [16, 16, 18],
-    "texture": {"kind": "none"}
+    "texture": {"kind": "none"}, "finish": "plastic", "gloss": 0.18
   },
   "pack-webbing": {
     "baseColor": [78, 80, 82],
@@ -121,7 +129,7 @@
   },
   "buckle": {
     "baseColor": [92, 94, 98],
-    "texture": {"kind": "none"}
+    "texture": {"kind": "none"}, "finish": "plastic", "gloss": 0.35
   },
   "window-light": {
     "baseColor": [255, 252, 246],
@@ -130,5 +138,32 @@
   "hallway-dark": {
     "baseColor": [18, 20, 24],
     "texture": {"kind": "none"}
-  }
+  },
+  "oiled-oak": {"baseColor":[174, 123, 84], "texture":{"kind":"oak", "seed":25, "scale":1, "strength":1}, "specular":0.42},
+  "studio-plaster": {"baseColor":[226, 218, 198], "texture":{"kind":"plaster", "seed":32, "scale":0.8, "strength":1}},
+  "loft-brick": {"baseColor":[157, 87, 56], "texture":{"kind":"brick", "seed":67, "scale":1, "strength":1}},
+  "jade-paint": {"baseColor":[48, 108, 102], "texture":{"kind":"plaster", "seed":43, "scale":0.5, "strength":0.7}, "finish": "paint", "gloss": 0.04},
+  "oak-veneer": {"baseColor":[186, 124, 74], "texture":{"kind":"wood", "seed":16, "scale":0.9, "strength":0.55}, "specular":0.14},
+  "maple": {"baseColor":[222, 174, 113], "texture":{"kind":"wood", "seed":19, "scale":1.1, "strength":0.52}, "specular":0.1},
+  "peacock": {"baseColor":[35, 119, 122], "texture":{"kind":"fabric", "seed":21, "scale":0.61, "strength":1}, "gloss": 0},
+  "rust": {"baseColor":[210, 89, 42], "texture":{"kind":"fabric", "seed":15, "scale":0.45, "strength":1}},
+  "linen": {"baseColor":[218, 196, 159], "texture":{"kind":"fabric", "seed":53, "scale":0.65, "strength":1}},
+  "tile-kilim": {"baseColor":[131, 47, 32], "texture":{"kind":"kilim", "seed":5, "scale":1, "strength":1}},
+  "glass-day": {"baseColor":[198, 228, 255], "texture":{"kind":"none"}, "emission":1.12},
+  "haze": {"baseColor":[182, 203, 221], "texture":{"kind":"plaster", "seed":16, "scale":2, "strength":0.32}, "emission":1.08},
+  "slate": {"baseColor":[155, 178, 197], "texture":{"kind":"plaster", "seed":42, "scale":1, "strength":0.25}, "emission":1.08},
+  "blue-canvas": {"baseColor":[61, 111, 149], "texture":{"kind":"fabric", "seed":91, "scale":0.52, "strength":1}},
+  "opal-light": {"baseColor":[255, 179, 91], "texture":{"kind":"fabric", "seed":85, "scale":0.52, "strength":0.44}, "emission":1.25},
+  "screen": {"baseColor":[84, 186, 219], "texture":{"kind":"none"}, "emission":1.1},
+  "ink": {"baseColor":[31, 40, 48], "texture":{"kind":"none"}, "specular":0.36, "finish": "metal", "gloss": 0.36},
+  "brass": {"baseColor":[200, 139, 66], "texture":{"kind":"none"}, "specular":0.68, "finish": "metal", "gloss": 0.68},
+  "enamel": {"baseColor":[243, 234, 208], "texture":{"kind":"none"}, "specular":0.34, "finish": "laminate", "gloss": 0.34},
+  "porcelain": {"baseColor":[73, 145, 151], "texture":{"kind":"none"}, "specular":0.52, "finish": "laminate", "gloss": 0.5},
+  "terra": {"baseColor":[178, 78, 49], "texture":{"kind":"plaster", "seed":18, "scale":0.35, "strength":1}},
+  "leaf": {"baseColor":[60, 108, 53], "texture":{"kind":"plaster", "seed":44, "scale":0.25, "strength":0.8}, "specular":0.18, "finish": "leaf", "gloss": 0.18},
+  "leaf-lit": {"baseColor":[106, 148, 66], "texture":{"kind":"plaster", "seed":84, "scale":0.27, "strength":0.8}, "specular":0.15, "finish": "leaf", "gloss": 0.18},
+  "book-teal": {"baseColor":[34, 113, 111], "texture":{"kind":"none"}},
+  "book-red": {"baseColor":[189, 64, 38], "texture":{"kind":"none"}},
+  "book-yellow": {"baseColor":[225, 158, 43], "texture":{"kind":"none"}},
+  "paper": {"baseColor":[239, 220, 188], "texture":{"kind":"none"}, "finish": "pages", "gloss": 0.02}
 }

@@ -4,6 +4,68 @@ A C++17 simulator for Automa's existing `chase-sim` vehicle adapter. It runs
 without Chrome, Node, or a Metrics UI checkout. Select it with
 `--backend native`. The default backend is Metrics UI.
 
+## Chase Lab desktop
+
+[Chase Lab](docs/lab.md) is an optional desktop app built on this simulator.
+Drive with WASD, try a 45-second survey sprint or replay the same inputs
+with different [motor lag and floor settings](docs/fidelity.md).
+Use F1 or / to open **Controls**. Press I for details or T for a motion
+trace. Tab switches between track and car settings in Options. Click the
+pen or press **F2** to annotate the current view and export a reproducible
+[feedback report](docs/feedback.md). The default server build runs without SDL.
+
+| Experiment | Starting point |
+| --- | --- |
+| Check a close pass beside a post or under a desk | [Ground truth close-up](docs/lab.md#reading-the-drive) and [clearance](docs/rc.md#round-posts-and-clearance) |
+| Compare acceleration, coasting, braking and steering response | [RC dynamics](docs/rc.md) and [repeatable drives](docs/replay.md) |
+| Compare a collision with a loose prop and the same prop held fixed | [Object motion](docs/object-motion.md) and [replay](docs/replay.md) |
+| Measure point lights, occlusion and materials in a furnished room | [Studio](docs/studio.md) |
+| Vary front resolution and estimated Pi 4 capture latency | [Camera profiles](docs/camera.md) |
+| Approximate the indoor PiCar front camera | [PiCar rendering](docs/camera.md#picar-rendering) |
+| Make a map of your own with a program or on a plan, and vary one thing in it | [Maps](docs/maps.md) |
+| Find out which maps work under which conditions, and what the front camera sees first | [Map checks](docs/check.md) |
+| Drive from camera images in a repeatable offline loop, and vary maps by seed | [Lockstep drives](docs/lockstep.md) |
+| Run two camera-only policies from the same starts and see where they differ | [Policy comparison](docs/compare.md) |
+| Inspect both reconstructed camera views at the first different command | [Comparison testbench](docs/testbench.md) |
+| Run a separate host, render locally or control the car from a program | [Remote view and Automa](docs/remote.md) |
+| Record player examples or compare two policies at a moving decision | [Episodes and forks](docs/trial.md) |
+| Play a bounded interval of a recorded drive or Automa run | [Decision inspector](docs/inspect.md) |
+| Replay timestamped PiRacer commands and compare held-out observations | [Ghost replay](docs/ghost.md) |
+
+On macOS, open the **Native simulator** workflow run for the PR and
+download the **Chase-Lab-macOS** artifact. The suffix identifies the
+build architecture (`ARM64` for Apple silicon or `X64` for Intel). Each
+run builds for one architecture. Extract the download and `Chase-Lab.zip`,
+then open **Chase Lab.app**. The outer download also includes two synthetic
+feedback screenshots. Keep the app intact when moving it. The
+[packaged commands](docs/lab.md#research-without-a-source-checkout)
+also run a headless host, verify recordings, compare decisions and replay
+ghosts without a source checkout. The build uses an ad-hoc signature for
+local use and has no Apple notarization.
+If the architecture differs or macOS blocks a downloaded app, build it
+locally from the repository root.
+
+```sh
+brew install cmake jpeg-turbo
+cmake -S simulator/native -B simulator/native/build -DCMAKE_BUILD_TYPE=Release \
+  -DNATIVE_SIM_LAB=ON -DCMAKE_PREFIX_PATH="$(brew --prefix jpeg-turbo)"
+cmake --build simulator/native/build --target chase-lab --parallel 2
+open "simulator/native/build/Chase Lab.app"
+```
+
+For the macOS app, CMake downloads the SDL 2.32.4 release source and
+links it statically. Feedback PNGs use system zlib. No SDL installation is needed at launch. To supply
+an unpacked copy when building offline, set
+`-DFETCHCONTENT_SOURCE_DIR_LAB_SDL=/path/to/SDL2-2.32.4` along with the
+[other source directories](#build-and-run).
+
+On Linux, install `libsdl2-dev` (SDL 2.0.18+) and `zlib1g-dev` (zlib 1.2.9+)
+alongside the build dependencies below. Enable `-DNATIVE_SIM_LAB=ON`, build `chase-lab` and launch
+`simulator/native/build/chase-lab`. The [desktop guide](docs/lab.md)
+covers controls, portability, [replay](docs/replay.md) and [survey
+measurements](docs/survey.md). You can build and run the app without
+Python.
+
 ## Build and run
 
 Complete the [Python setup](../../README.md#setup) for the CLI. Building
@@ -57,7 +119,8 @@ the releases used for replay.
 
 ## Maps, materials, and runtime changes
 
-Copy [the default map](maps/chaser-depth-obstacles.json) to author a map.
+[Make your own map](docs/maps.md) from an empty room, with a program or in
+Chase Lab, or copy [the default map](maps/chaser-depth-obstacles.json).
 Pass the file to `--config` at startup. The [showcase](maps/showcase.json)
 demonstrates named instances, color and material overrides, and two lights.
 
@@ -67,18 +130,25 @@ demonstrates named instances, color and material overrides, and two lights.
 
 Give each map its own `scenarioId`. One chaser starts at `spawn` in Chase
 world units (roughly metres). `headingRadians` is `atan2(z, x)`, with
-`-pi/2` facing north. Map dimensions and vehicle radius determine perimeter
-contact. Boxes marked `boundary` supply the visuals.
+`-pi/2` facing north. The [rounded body](docs/rc.md#round-posts-and-clearance)
+rotates with the chaser. The map perimeter is solid. A `boundary` box
+also stops the car at its visible inner face. Changing camera height
+can change whether the rig fits through an opening.
 
 | Setting | What to change |
 | --- | --- |
 | `map.instances` | Place an [object](assets/objects/) by `id`, `asset` (filename stem), `x`, `z` and `rotationRadians`. Use up to 1,000 instances and obstacles combined. |
 | `material` or `color` on an instance | Apply one named material to every part, or replace the base RGB color and retain the texture. |
+| `motion` on an instance | Set `massKg` and `friction` for a [movable object](docs/object-motion.md). Unprofiled items stay fixed. |
+| `fidelity` | Set [floor, delay, object motion and drive model](docs/fidelity.md) for a map or a `configure` patch. |
+| `camera.fisheyeFovDegrees` | Optional horizontal equidistant lens angle. See [camera calibration](docs/camera.md#picar-rendering). |
 | `map.floorMaterial` | Select a named floor material. |
 | `materials` | Override `floor`, `obstacle` and `wall` RGB triples. Use `seed` and `textureScale` for floor and obstacle grain. |
-| `map.light` | Set `ambient` (0–4) and 1–8 `directionals`. Each takes a direction with positive Y, intensity (0–4), shadow strength and softness (both 0–1). |
+| `map.light` | Set `ambient` (0–4) and 1–8 `directionals`. Each takes a direction with positive Y, intensity (0–4), shadow strength and softness (both 0–1). Optional `lux` sets the exposure of [PiCar rendering](docs/camera.md#picar-rendering). |
 
-See the [map loader](src/scene/map_loader.cpp) for validation and defaults.
+[All fields](docs/maps.md#fields) have their limits, units and defaults in
+one table. The loader checks exactly these. It reports unknown, missing and
+impossible values by their place, and never fills in or corrects one.
 
 The Python client can configure a running simulator. Use the port in the
 simulator URL. The following Python examples share a session.
@@ -126,11 +196,15 @@ Reserve `native-state` for debugging and evaluation.
 
 ## Translation and fidelity
 
-Motion and collision handling follow Metrics UI commit
-`0854fd07030ac42fb82dd04f20e66384ed71df58`. See the
-[MIT license](METRICS-UI-LICENSE) and [motion reference](tests/reference.json).
+The starting point for Ideal steering, the default layout and the camera
+mount was Metrics UI commit `0854fd07030ac42fb82dd04f20e66384ed71df58`.
+See the [MIT license](METRICS-UI-LICENSE) and original
+[motion reference](tests/reference.json). The [native test](tests/core.cpp)
+retains that fixture for free motion, checks stops against the rounded
+chassis, and compares the reverse path relative to the revised stop.
+Ideal steering also responds to travel shorter than 0.001 U.
+Use the same build and assets to reproduce past contacts and camera frames.
 
-The default geometry and RC-indoor camera mount match that source.
 The software renderer and the original GPU pipeline differ in shading,
 sampling and color conversion. Camera and perception equivalence remain
 unverified. Check [known visual differences](docs/room-run6-gaps.md)
@@ -147,30 +221,58 @@ because `speedUnitsPerFrame` is measured per step.
 CTest checks the [include rules](tests/include-graph.cmake).
 Shared math and JSON types live in `src/core/`. Asset loaders belong in
 `src/scene/`, vehicle dynamics in `src/physics/`, camera effects and JPEG
-encoding in `src/sensor/`, and protocol changes in `src/server/`.
+encoding in `src/sensor/`, and protocol changes in `src/server/`. Display,
+survey and input replay live above those layers in `src/lab/`.
 
+- **Map fields.** Describe each field of a scenario once, with its limits,
+  unit, default and meaning, in [scenario.hpp](src/scene/scenario.hpp). The
+  loader checks it, `native-sim-map fields` prints it and the
+  [editor](docs/maps.md#edit-on-the-desktop) refuses values outside it. A test
+  compares the default with a map that leaves the field out, and the table in
+  the guide with the printed one.
 - **Materials.** Give each [material](assets/materials.json) a unique name,
   RGB `baseColor` and `texture`. Choose `none`, `grain`, `carpet`, `cardboard`,
-  `leather`, `wood`, `fabric` or `patterned_rug`. Procedural textures accept
+  `leather`, `wood`, `fabric` or `patterned_rug`. See [Studio](docs/studio.md)
+  for the additional surface textures, lights and optical properties.
+  Procedural textures accept
   a 32-bit unsigned `seed` and `scale` (0.01–100). For an image, use
   `{"kind":"image","file":"textures/label.png"}` relative to `assets/`.
+  [PiCar rendering](docs/camera.md#surfaces-and-light) also reads an optional
+  `finish` (`cardboard`, `concrete`, `paint`, `metal`, `plastic`, `laminate`,
+  `quilt`, `leaf` or `pages`) and `gloss` (0–1). Without a `finish` it
+  follows the texture kind. Standard rendering ignores both.
 - **Objects.** Create `assets/objects/NAME.json` with a `visuals` array of
   boxes, cylinders, ellipsoids or strips. Give each part a material, XYZ
   dimensions (`width`, `height`, `depth`), base center and rotation.
-  Set `collision` to a footprint such as
-  `{"type":"box","width":0.5,"depth":0.4}` or `null` for visual-only
-  objects. See the [office chair](assets/objects/office-chair.json).
+  For furniture, set `collision` to `{"type":"parts","indices":[0,1,2]}`.
+  List the structural visuals by increasing, zero-based index. The list
+  must be nonempty. The loader uses the part offsets, rotations and
+  heights to prepare [collision solids](docs/rc.md#round-posts-and-clearance).
+  See the [office chair](assets/objects/office-chair.json). Simpler
+  assets can use a centered full-height footprint in map units, such as
+  `{"type":"box","width":0.5,"depth":0.4}` or the [slalom post's](assets/objects/slalom.json)
+  `{"type":"circle","diameter":0.38}`. Use `null` for visual-only objects.
+  An optional `details` array holds more parts of the same kind for
+  PiCar rendering alone. List the visuals that they redraw by increasing
+  index in `replaces`. Details add no collision. Keep them on the surface
+  of the object, as the [photograph test](tests/photograph.cpp) requires.
 - **Meshes.** Add a static `.gltf` or `.glb` to `assets/objects/`. Use
   uncompressed triangles, Y up, opaque base-color materials and
   `TEXCOORD_0` for textures. Override a glTF material with
-  `"extras":{"nativeMaterial":"NAME"}`. Define the optional collision box
-  under `asset.extras.collision`, as in the [tool case](assets/objects/tool-case.gltf).
+  `"extras":{"nativeMaterial":"NAME"}`. Define the optional footprint
+  as a box or circle under `asset.extras.collision`, as in the [tool case](assets/objects/tool-case.gltf).
 - **Renderers.** Implement [Renderer](src/render/renderer.hpp) under
-  `src/render/NAME/`. Return row-major linear RGB with 255 as reference
-  white and a stable `id()`. Use the [projection grid](src/core/overscan.hpp).
+  `src/render/NAME/`. Provide a stable `id()`. Standard rendering returns
+  row-major RGB with 255 as reference white on the
+  [projection grid](src/core/overscan.hpp). For `projection.photographic`,
+  trace the [lens rays](src/core/lens.hpp) at the requested size and return
+  linear light with 1 as reference white, retaining highlight values above
+  1. The optional equidistant lens uses the direct rays in both modes.
   Register the factory in [renderers.cpp](src/server/renderers.cpp) and
   launch the executable with `--renderer NAME`. CMake discovers the
-  backend's `.cpp` files. The default is `software`.
+  backend's `.cpp` files. The default is `software`. A backend may override
+  `render_preview` to cancel obsolete display work. Agent captures, streams
+  and recorded episodes always require complete renders.
 
 ## Verification and measurement
 
@@ -227,6 +329,33 @@ simulator/native/build/native-sim-dataset \
   `any_excessive_step_yaw` (inter-capture yaw exceeds
   `validation.maxStepYawRadians`), `zero_displacement`, `low_yaw_excitation`
   and `valid_for_turn_id`.
+
+For [PiCar rendering](docs/camera.md#picar-rendering), set
+`"rendering": "picar"` in `capture`. This sets `capture.surface_version` to 2.
+Select `picar-v1` for the original surfaces. The export records the effective
+light level and material seed under `evaluator_metadata.picar`. Set
+`overrides.materials.seed` to vary texture and camera noise. The episode
+`seed` is a label. With the optional wide lens, `camera_intrinsics`
+reports `projection: "equidistant"`, the effective fields of view and
+zero barrel distortion.
+
+The map or `overrides.fidelity` can enable a [delay or raised
+floor](docs/fidelity.md). With `fidelity` present, the effective settings and
+materials appear in `evaluator_metadata.fidelity`. Each `evaluator.fidelity`
+gives lift, pitch, remaining delay and actual speed for that frame. Add
+`lift` to nominal camera height and subtract `pitch_up_radians` from nominal
+pitch down. The sensor control is the sampled **command**, including during
+a delay. After each step the evaluator also reports `actuator`. In the
+[RC model](docs/rc.md), it contains the simulated servo position and
+mean signed motor duty expressed as direction and throttle magnitude.
+With `overrides.fidelity.objectMotion` enabled, `evaluator.object_motion`
+records the current positions of profiled objects at each capture. Keep
+these fields separate from the sensor inputs.
+The evaluator also includes `motor_speed_units_per_second` and records
+the RC overrides in its configuration metadata. RC drive, a raised pad
+or positive lag sets `summary.variable_speed_model` and excludes the
+episode from constant-speed turn identification. Changing appearance
+alone leaves the validity criteria unchanged.
 
 ### Renderer benchmark
 

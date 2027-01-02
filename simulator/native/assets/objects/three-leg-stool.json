@@ -5,5 +5,11 @@
     {"type": "cylinder", "x": 0.12, "y": 0, "z": -0.075, "width": 0.038, "depth": 0.038, "height": 0.38, "rotationRadians": 0, "material": "walnut", "rollRadians": 0.075},
     {"type": "cylinder", "x": 0, "y": 0, "z": 0.13, "width": 0.038, "depth": 0.038, "height": 0.38, "rotationRadians": 0, "material": "walnut", "pitchRadians": 0.075}
   ],
-  "collision": {"type": "box", "width": 0.38, "depth": 0.38}
+  "details": [
+    {"type": "cylinder", "x": 0, "y": 0.357, "z": 0, "width": 0.316, "height": 0.014, "depth": 0.316, "rotationRadians": 0, "material": "walnut"},
+    {"type": "cylinder", "x": -0.1199, "y": 0.001, "z": -0.075, "width": 0.0405, "height": 0.014, "depth": 0.0405, "rotationRadians": 0, "rollRadians": -0.075, "material": "cable-black"},
+    {"type": "cylinder", "x": 0.1199, "y": 0.001, "z": -0.075, "width": 0.0405, "height": 0.014, "depth": 0.0405, "rotationRadians": 0, "rollRadians": 0.075, "material": "cable-black"},
+    {"type": "cylinder", "x": 0, "y": 0.001, "z": 0.1301, "width": 0.0405, "height": 0.014, "depth": 0.0405, "rotationRadians": 0, "pitchRadians": 0.075, "material": "cable-black"}
+  ],
+  "collision": {"type":"parts","indices":[0,1,2,3]}
 }

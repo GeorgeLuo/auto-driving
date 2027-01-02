@@ -35,9 +35,20 @@ struct CameraSampler::SamplingMap {
 
 std::shared_ptr<const CameraSampler::SamplingMap> CameraSampler::sampling_map(ImageSize size) const {
     const std::lock_guard<std::mutex> guard(mutex_);
-    if (!samples_ || samples_->size.width != size.width || samples_->size.height != size.height)
-        samples_ = std::make_shared<const SamplingMap>(size,effects_);
+    auto matches = [&](const auto& grid) {
+        return grid && grid->size.width == size.width && grid->size.height == size.height;
+    };
+    if (!matches(samples_)) {
+        if (!matches(previous_)) previous_ = std::make_shared<const SamplingMap>(size,effects_);
+        samples_.swap(previous_);
+    }
     return samples_;
+}
+
+std::vector<unsigned char> CameraSampler::apply(const LinearRgbImage& image, ImageSize requested) const {
+    if (image.size.width != requested.width || image.size.height != requested.height)
+        throw std::runtime_error("Renderer returned unexpected image dimensions");
+    return apply(image);
 }
 
 std::vector<unsigned char> CameraSampler::apply(const LinearRgbImage& image) const {

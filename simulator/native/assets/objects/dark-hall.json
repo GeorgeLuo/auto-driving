@@ -6,5 +6,5 @@
     {"type": "ellipsoid", "x": 0.45, "y": 0.35, "z": -0.29, "width": 0.38, "depth": 0.26, "height": 1.15, "rotationRadians": 0.2, "material": "bag-fabric"},
     {"type": "strip", "x": 0.37, "y": 0, "z": 0, "width": 0.78, "depth": 1.3, "height": 0.001, "rotationRadians": 0, "material": "shag-carpet"}
   ],
-  "collision": null
+  "collision": {"type":"parts","indices":[0,1,2]}
 }

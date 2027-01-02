@@ -1,0 +1,19 @@
+{
+  "visuals": [
+    {"type":"box", "x":0, "y":0, "z":-0.045, "width":7.6, "height":3.84, "depth":0.09, "rotationRadians":0, "material":"studio-plaster"},
+    {"type":"box", "x":0, "y":0, "z":0.014, "width":7.6, "height":0.106, "depth":0.028, "rotationRadians":0, "material":"baseboard"},
+    {"type":"box", "x":0, "y":0.106, "z":0.014, "width":7.6, "height":0.018, "depth":0.032, "rotationRadians":0, "material":"enamel", "edgeRadius":0.005},
+    {"type":"box", "x":0, "y":3.06, "z":0.018, "width":7.6, "height":0.11, "depth":0.04, "rotationRadians":0, "material":"trim-wood"},
+    {"type":"box", "x":-1.75, "y":0.18, "z":0.01, "width":0.13, "height":0.085, "depth":0.02, "rotationRadians":0, "material":"enamel", "edgeRadius":0.008},
+    {"type":"box", "x":-1.789, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"},
+    {"type":"box", "x":-1.771, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"},
+    {"type":"box", "x":-1.729, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"},
+    {"type":"box", "x":-1.711, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"},
+    {"type":"box", "x":1.1, "y":0.18, "z":0.01, "width":0.13, "height":0.085, "depth":0.02, "rotationRadians":0, "material":"enamel", "edgeRadius":0.008},
+    {"type":"box", "x":1.061, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"},
+    {"type":"box", "x":1.079, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"},
+    {"type":"box", "x":1.121, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"},
+    {"type":"box", "x":1.139, "y":0.22, "z":0.021, "width":0.005, "height":0.016, "depth":0.002, "rotationRadians":0, "material":"ink"}
+  ],
+  "collision": {"type":"parts","indices":[0,1,2,3]}
+}

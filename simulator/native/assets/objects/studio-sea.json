@@ -1,0 +1,12 @@
+{
+  "visuals": [
+    {"type":"box", "x":0, "y":1.12, "z":0, "width":0.871, "height":1.198, "depth":0.054, "rotationRadians":0, "material":"black-wood"},
+    {"type":"box", "x":0, "y":1.145, "z":0.028, "width":0.818, "height":1.146, "depth":0.007, "rotationRadians":0, "material":"paper"},
+    {"type":"box", "x":0, "y":1.224, "z":0.032, "width":0.676, "height":0.982, "depth":0.005, "rotationRadians":0, "material":"linen"},
+    {"type":"cylinder", "x":0.053, "y":1.912, "z":0.036, "width":0.386, "height":0.005, "depth":0.386, "rotationRadians":0, "material":"book-teal", "pitchRadians":1.570796},
+    {"type":"box", "x":0, "y":1.344, "z":0.041, "width":0.676, "height":0.273, "depth":0.005, "rotationRadians":0, "material":"book-yellow"},
+    {"type":"box", "x":-0.099, "y":1.274, "z":0.046, "width":0.377, "height":0.34, "depth":0.004, "rotationRadians":0, "material":"terra"},
+    {"type":"box", "x":0.122, "y":1.25, "z":0.052, "width":0.43, "height":0.158, "depth":0.004, "rotationRadians":0, "material":"ink"}
+  ],
+  "collision": null
+}

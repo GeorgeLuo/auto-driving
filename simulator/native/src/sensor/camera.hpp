@@ -14,6 +14,7 @@ class CameraSampler {
 public:
     explicit CameraSampler(CameraEffects effects) : effects_(effects) {}
     std::vector<unsigned char> apply(const LinearRgbImage& image) const;
+    std::vector<unsigned char> apply(const LinearRgbImage& image, ImageSize requested) const;
 
 private:
     struct SamplingMap;
@@ -21,6 +22,8 @@ private:
 
     const CameraEffects effects_;
     mutable std::mutex mutex_;
-    mutable std::shared_ptr<const SamplingMap> samples_;
+    // Keep the last two sizes for mixed streams. A single-size run
+    // allocates just one grid, as before.
+    mutable std::shared_ptr<const SamplingMap> samples_, previous_;
 };
 }

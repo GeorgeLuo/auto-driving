@@ -1,10 +1,15 @@
-# Room run 6: looks the current renderer cannot match
+# Room run 6 rendering limits
 
-These are the places where the run 6 frames need a feature the software renderer does not have. The map approximates each one with the existing parts, materials, and lights.
+The original map retains its fitted camera and standard rendering by default.
+[PiCar rendering](camera.md#picar-rendering) offers a second image model.
+These notes distinguish what it changes from the remaining scene limitations.
 
 ## Wide-angle lens (frames 0, 9, 52)
 
-The real camera is a low, very wide lens. The simulator's barrel term is a radial resample with strength at most 0.5, then a vignette. It does not reproduce the fisheye stretch at the corners or the way the carpet bows across the bottom of frame 0. A lens model with a larger field and a stronger radial curve would.
+The original radial resample and vignette understate the stretch at the
+corners. Try `camera.fisheyeFovDegrees` with 119 for an approximate wide
+lens in either rendering. This changes the projection used for registration.
+Keep the original lens for the existing landmark fit.
 
 ## See-through chair mesh (frames 0, 12, 29)
 
@@ -12,11 +17,13 @@ The office chair back is a set of opaque slats. The real back is a mesh you can 
 
 ## Window bloom (frame 0)
 
-Daylight is a directional light plus ambient, and the panes are a flat white material. The walls around the windows go bright, but the frame does not bloom into the wall the way frame 0 does. An emissive material, or a bloom pass after lighting, would.
+Daylight comes from a directional light and ambient light. In Standard
+the panes are flat white. PiCar adds highlight clipping and a small amount
+of glare, but the spread around a bright window remains approximate.
 
 ## Leather highlight (frames 31, 42)
 
-`leather` adds a grazing sheen. The ottoman in those frames has a hot, blooming streak along the top edge. A specular lobe, or the same bloom pass, would.
+In Standard, `leather` adds a grazing sheen. The ottoman in those frames has a hot, blooming streak along the top edge. PiCar adds a soft highlight, folds and stitched seams, but the streak stays weaker than in the frames.
 
 ## One image per part (frame 58)
 
@@ -24,7 +31,11 @@ A box has one material, so a printed face is a second thin part rather than a pe
 
 ## Grazing carpet (frames 0, 9, 58)
 
-The carpet shader evaluates procedural mottling and cell noise once per primary ray. Close views expose the cell pattern, and distant oblique views can undersample it. Filtering the procedural pattern over each pixel's footprint would reduce aliasing.
+In Standard the carpet shader samples mottling and cell noise once per
+primary ray. Close views expose the cell pattern and distant oblique views
+can undersample it. PiCar filters several scales of texture over an
+estimated pixel footprint and keeps the contrast of standing pile at
+grazing angles. Individual tufts still have no physical depth.
 
 ## Hinges (frames 52, 58)
 

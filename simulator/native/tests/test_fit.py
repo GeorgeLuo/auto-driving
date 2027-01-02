@@ -7,8 +7,8 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools/fit'))
-from estimate import Registration, command_intervals, wrapped_delta
-from geometry import Observations, Scene
+from estimate import MOTION, Registration, command_intervals, replay, wrapped_delta
+from geometry import NATIVE, Clearance, Observations, Scene, document
 
 
 class FitTests(unittest.TestCase):
@@ -27,6 +27,38 @@ class FitTests(unittest.TestCase):
         camera['barrelDistortion'] = 0
         self.assertFalse(reg.projection(reg.obs.seeds)[1][0])
         self.assertEqual(reg.outside_errors(reg.obs.seeds)[0], 0)
+        camera['fisheyeFovDegrees'] = 119
+        with self.assertRaisesRegex(ValueError, 'fisheyeFovDegrees'):
+            reg.projection(reg.obs.seeds)
+
+    def test_bumper_rounding_and_heading(self):
+        scene = Scene({'anchors': {}})
+        geometry = dict(coreHalfLength=.2, coreHalfWidth=.1, corner=.05, solids=[
+            dict(id='box', x=0, z=0, rotation=0, width=.6, depth=.4, circular=False),
+            dict(id='post', x=1, z=0, rotation=0, width=.1, depth=.1, circular=True)])
+        clearance = Clearance(scene, geometry)
+        poses = np.array([[.54, .34, 0], [.53, .33, 0], [1, .2, 0], [1, .2, np.pi/2]])
+        # The first two poses pass and hit the same corner respectively.
+        depth = clearance.penetrations(poses)
+        np.testing.assert_allclose(depth.max(axis=1), [0, .05 - .03*np.sqrt(2), 0, .1], atol=1e-12)
+        x = clearance.limits[0] - .2
+        edge = clearance.penetrations(np.array([[x, 0, 0], [x, 0, np.pi/2]]))
+        np.testing.assert_allclose(edge[:, -2], [.05, 0], atol=1e-12)
+
+    @unittest.skipUnless(MOTION.is_file(), 'build native-fit-motion to check fitted contacts')
+    def test_native_room_openings_and_annotated_contacts(self):
+        marks = document(NATIVE / 'tools/fit/run6-marks.json')
+        reg = Registration(Scene(marks), Observations(marks))
+        bed = reg.scene.placements[reg.scene.names.index('bed')]
+        self.assertIsNotNone(reg.feasible(0, bed))
+        foot = next(p for p in reg.clearance.solids if p['id'] == 'bed' and p['circular'])
+        self.assertIsNone(reg.feasible(0, np.array([foot['x'], foot['z'], 0.])))
+        poses = np.array([reg.feasible(i, reg.obs.seeds[i]) for i in reg.contacts])
+        self.assertEqual(poses.shape, (3, 3))
+        tick = [[dict(throttle=1, steering=0, steps=1)] for _ in poses]
+        np.testing.assert_allclose(replay(tick, poses, 1), poses, rtol=0, atol=1e-9)
+        retreat = replay(tick, poses, -1)
+        self.assertTrue((np.linalg.norm(retreat[:, :2] - poses[:, :2], axis=1) > .01).all())
 
     def test_short_report_intervals_accumulate_into_physics_ticks(self):
         command = {'authority': {'authorized_output': {'throttle': .2, 'steering': 0}}}

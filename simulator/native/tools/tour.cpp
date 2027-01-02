@@ -39,9 +39,10 @@ private:
 }
 
 int main(int argc, char** argv) {
-    if (argc < 3) {
+    if (argc < 3 || !sim::output_argument(argv[2])) {
         std::cerr << "usage: native-sim-tour <map.json> <out_dir> [frames] [every] [steering] [width] [height]"
-                     " [--x X] [--z Z] [--heading-radians A] [--steering S]\n";
+                     " [--x X] [--z Z] [--heading-radians A] [--steering S]"
+                     " [--camera-rendering standard|picar|picar-v1]\n";
         return 2;
     }
     try {
@@ -57,6 +58,7 @@ int main(int argc, char** argv) {
         request.height = first_option > 7 ? sim::integer_argument(argv[7],1,480) : 480;
         for (int i=first_option;i<argc;++i) {
             std::string flag = argv[i];
+            if (flag == "--camera-rendering" && i+1 < argc) { request.rendering = sim::read_rendering(argv[++i]); continue; }
             if (flag != "--x" && flag != "--z" && flag != "--heading-radians" && flag != "--steering")
                 throw std::invalid_argument("Unknown tour option: " + flag);
             if (++i == argc) throw std::invalid_argument("Missing value for " + flag);

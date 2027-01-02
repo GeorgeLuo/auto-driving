@@ -1,0 +1,32 @@
+{
+  "visuals": [
+    {"type":"cylinder", "x":-1.01, "y":0, "z":-0.33, "width":0.052, "height":0.044, "depth":0.052, "rotationRadians":0, "material":"brass"},
+    {"type":"cylinder", "x":-1.01, "y":0.044, "z":-0.33, "width":0.063, "height":0.134, "depth":0.063, "rotationRadians":0, "material":"walnut"},
+    {"type":"cylinder", "x":-1.01, "y":0, "z":0.33, "width":0.052, "height":0.044, "depth":0.052, "rotationRadians":0, "material":"brass"},
+    {"type":"cylinder", "x":-1.01, "y":0.044, "z":0.33, "width":0.063, "height":0.134, "depth":0.063, "rotationRadians":0, "material":"walnut"},
+    {"type":"cylinder", "x":1.01, "y":0, "z":-0.33, "width":0.052, "height":0.044, "depth":0.052, "rotationRadians":0, "material":"brass"},
+    {"type":"cylinder", "x":1.01, "y":0.044, "z":-0.33, "width":0.063, "height":0.134, "depth":0.063, "rotationRadians":0, "material":"walnut"},
+    {"type":"cylinder", "x":1.01, "y":0, "z":0.33, "width":0.052, "height":0.044, "depth":0.052, "rotationRadians":0, "material":"brass"},
+    {"type":"cylinder", "x":1.01, "y":0.044, "z":0.33, "width":0.063, "height":0.134, "depth":0.063, "rotationRadians":0, "material":"walnut"},
+    {"type":"box", "x":0, "y":0.16, "z":0, "width":2.28, "height":0.148, "depth":0.92, "rotationRadians":0, "material":"peacock", "edgeRadius":0.042},
+    {"type":"box", "x":0, "y":0.28, "z":-0.376, "width":2.25, "height":0.52, "depth":0.18, "rotationRadians":0, "material":"peacock", "pitchRadians":-0.08, "edgeRadius":0.052},
+    {"type":"box", "x":-1.035, "y":0.24, "z":0, "width":0.21, "height":0.41, "depth":0.94, "rotationRadians":0, "material":"peacock", "edgeRadius":0.07},
+    {"type":"box", "x":1.035, "y":0.24, "z":0, "width":0.21, "height":0.41, "depth":0.94, "rotationRadians":0, "material":"peacock", "edgeRadius":0.07},
+    {"type":"box", "x":-0.62, "y":0.302, "z":0.073, "width":0.612, "height":0.168, "depth":0.747, "rotationRadians":0, "material":"peacock", "edgeRadius":0.059},
+    {"type":"box", "x":-0.62, "y":0.444, "z":-0.18, "width":0.612, "height":0.43, "depth":0.216, "rotationRadians":0, "material":"peacock", "pitchRadians":-0.16, "edgeRadius":0.08},
+    {"type":"ellipsoid", "x":-0.76, "y":0.64, "z":-0.101, "width":0.027, "height":0.029, "depth":0.015, "rotationRadians":0, "material":"jade-paint"},
+    {"type":"ellipsoid", "x":-0.48, "y":0.64, "z":-0.101, "width":0.027, "height":0.029, "depth":0.015, "rotationRadians":0, "material":"jade-paint"},
+    {"type":"box", "x":0, "y":0.302, "z":0.073, "width":0.612, "height":0.168, "depth":0.747, "rotationRadians":0, "material":"peacock", "edgeRadius":0.059},
+    {"type":"box", "x":0, "y":0.444, "z":-0.18, "width":0.612, "height":0.43, "depth":0.216, "rotationRadians":0, "material":"peacock", "pitchRadians":-0.16, "edgeRadius":0.08},
+    {"type":"ellipsoid", "x":-0.14, "y":0.64, "z":-0.101, "width":0.027, "height":0.029, "depth":0.015, "rotationRadians":0, "material":"jade-paint"},
+    {"type":"ellipsoid", "x":0.14, "y":0.64, "z":-0.101, "width":0.027, "height":0.029, "depth":0.015, "rotationRadians":0, "material":"jade-paint"},
+    {"type":"box", "x":0.62, "y":0.302, "z":0.073, "width":0.612, "height":0.168, "depth":0.747, "rotationRadians":0, "material":"peacock", "edgeRadius":0.059},
+    {"type":"box", "x":0.62, "y":0.444, "z":-0.18, "width":0.612, "height":0.43, "depth":0.216, "rotationRadians":0, "material":"peacock", "pitchRadians":-0.16, "edgeRadius":0.08},
+    {"type":"ellipsoid", "x":0.48, "y":0.64, "z":-0.101, "width":0.027, "height":0.029, "depth":0.015, "rotationRadians":0, "material":"jade-paint"},
+    {"type":"ellipsoid", "x":0.76, "y":0.64, "z":-0.101, "width":0.027, "height":0.029, "depth":0.015, "rotationRadians":0, "material":"jade-paint"},
+    {"type":"box", "x":-0.76, "y":0.453, "z":0.002, "width":0.43, "height":0.394, "depth":0.169, "rotationRadians":0.23, "material":"linen", "pitchRadians":-0.25, "rollRadians":-0.171, "edgeRadius":0.078},
+    {"type":"box", "x":0.53, "y":0.41, "z":0.004, "width":0.416, "height":0.437, "depth":0.19, "rotationRadians":-0.21, "material":"rust", "pitchRadians":-0.33, "rollRadians":-0.39, "edgeRadius":0.09},
+    {"type":"box", "x":0.515, "y":0.456, "z":0.18, "width":0.38, "height":0.163, "depth":0.268, "rotationRadians":0.17, "material":"linen", "edgeRadius":0.072}
+  ],
+  "collision": {"type":"parts","indices":[0,1,2,3,4,5,6,7,8,10,11]}
+}

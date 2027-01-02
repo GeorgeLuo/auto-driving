@@ -1,12 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
 
-set(layers core scene physics render sensor server)
+set(layers core scene physics render sensor server lab)
 set(deps_core "")
 set(deps_scene core)
 set(deps_physics scene core)
 set(deps_render scene core)
 set(deps_sensor core)
 set(deps_server physics render sensor scene)
+set(deps_lab core scene physics render sensor server)
 
 file(GLOB_RECURSE sources RELATIVE "${source_dir}"
   "${source_dir}/*.cpp" "${source_dir}/*.hpp" "${source_dir}/*.h")

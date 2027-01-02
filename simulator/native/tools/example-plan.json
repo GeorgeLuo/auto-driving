@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "maps": {
+    "studio": "../maps/studio.json",
+    "switchyard": "../maps/switchyard.json"
+  },
+  "common": {"image": {"width": 320, "height": 240}},
+  "factors": {
+    "drive": {
+      "ideal": {"patch": {"fidelity": {"driveModel": "ideal"}}},
+      "rc": {"patch": {"fidelity": {"driveModel": "rc"}}}
+    },
+    "lag": {
+      "none": {"patch": {"fidelity": {"startupLagMs": 0}}},
+      "120ms": {"patch": {"fidelity": {"startupLagMs": 120}}}
+    },
+    "camera": {
+      "standard": {"image": {"rendering": "standard"}},
+      "picar": {"image": {"rendering": "picar"}}
+    },
+    "light": {
+      "300lux": {"patch": {"map": {"light": {"lux": 300}}}},
+      "15lux": {"patch": {"map": {"light": {"lux": 15}}}}
+    },
+    "mount": {
+      "level": {"patch": {"camera": {"pitchDownRadians": 0.02}}},
+      "down": {"patch": {"camera": {"pitchDownRadians": 0.3}}}
+    }
+  }
+}

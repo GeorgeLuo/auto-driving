@@ -82,6 +82,9 @@ void check_no_evaluator_leakage(const sim::Json& config, const std::vector<sim::
         "v_over_wheelbase_per_s", "radius", "pitchDownRadians", "pitch_down_radians",
         "pose", "x", "z", "heading_rad", "headingRadians", "direction_x", "direction_z",
         "yaw_delta_rad", "yaw_rate_rad_s", "signed_displacement", "intended_distance",
+        "fidelity", "applied_speed_units_per_second", "lag_remaining_ms", "lift", "pitch_up_radians",
+        "lux", "material_seed", "rendering", "surface_version", "object_motion", "massKg", "friction", "latched",
+        "raised_floor", "floor_texture", "startup_lag_ms", "materials", "variable_speed_model",
         "travel_fraction", "contact_limited", "native-state", "native_state", "spawn",
     };
 
@@ -148,6 +151,9 @@ void test_determinism_and_label_correctness(const std::filesystem::path& default
     const auto records = read_jsonl(run_a.path / "trajectory.jsonl");
     check(records.size() == 25, "Expected 25 records (frames 0..24)");
     check_no_evaluator_leakage(res_a.config, records);
+    check(!res_a.config.at("evaluator_metadata").contains("fidelity") &&
+          !res_a.config.at("summary").contains("variable_speed_model") &&
+          !records[1].at("evaluator").contains("fidelity"), "Original dataset schema without fidelity");
 
     // Check frame 0 alignment and passive image identity against an independent World.
     sim::World reference(spec.map_document, assets);
@@ -186,9 +192,8 @@ void test_determinism_and_label_correctness(const std::filesystem::path& default
             // Check exact motion equations for each segment type.
             const double sign = reference.input.forward ? 1.0 : reference.input.reverse ? -1.0 : 0.0;
             const double expected_dist = speed * reference.input.throttle * sign;
-            const double expected_yaw = (std::abs(expected_dist) > 0.001 && reference.input.steering != 0.0)
-                ? -(expected_dist / wheelbase * std::tan(reference.input.steering * max_angle))
-                : 0.0;
+            const double expected_yaw = -expected_dist / wheelbase *
+                std::tan(reference.input.steering * max_angle);
             const auto& tr = rec.at("evaluator").at("transition");
             close(tr.at("signed_displacement"), expected_dist, 1e-12, "Signed displacement");
             close(tr.at("yaw_delta_rad"), expected_yaw, 1e-12, "Yaw delta equation");
@@ -225,6 +230,118 @@ void test_determinism_and_label_correctness(const std::filesystem::path& default
     // Segment 0: motion=none produces zero displacement and zero yaw even with steering=0.5.
     close(records[1].at("evaluator").at("transition").at("yaw_delta_rad"), 0.0, 1e-12, "Idle yaw");
     close(records[1].at("evaluator").at("transition").at("signed_displacement"), 0.0, 1e-12, "Idle disp");
+}
+
+void test_picar(const std::filesystem::path& default_map,
+                const std::shared_ptr<const sim::AssetCatalog>& assets,
+                const sim::Renderer& renderer) {
+    auto scene = sim::read_json(default_map);
+    scene["camera"]["fisheyeFovDegrees"] = 119;
+    scene["map"]["light"]["lux"] = 20;
+    sim::Json spec_json = {
+        {"episodeId", "wide_lens"}, {"map", scene},
+        {"capture", {{"width", 160}, {"height", 120}, {"rendering", "picar"}, {"stride", 1}}},
+        {"segments", {{{"frames", 1}, {"motion", "none"}}}},
+    };
+    const auto spec = sim::dataset::load_episode_spec(spec_json, default_map.parent_path());
+    TempDir out("picar");
+    const auto result = sim::dataset::generate_episode(spec, out.path, assets, renderer);
+    const auto& lens = result.config.at("sensor_metadata").at("camera_intrinsics");
+    check(lens.at("projection") == "equidistant" && lens.at("horizontal_fov_degrees") == 119 &&
+          lens.at("vertical_fov_degrees") == 89.25 && lens.at("barrel_distortion") == 0, "Effective lens");
+    const auto& photo = result.config.at("evaluator_metadata").at("picar");
+    check(result.config.at("capture").at("rendering") == "picar" &&
+          result.config.at("capture").at("surface_version") == 2 && photo.at("lux") == 20 &&
+          photo.at("material_seed") == scene.at("materials").at("seed"), "Camera provenance");
+    check_no_evaluator_leakage(result.config, read_jsonl(out.path / "trajectory.jsonl"));
+    sim::World reference(spec.map_document, assets);
+    const auto jpeg = sim::render_jpeg(reference, renderer, {160,120,.8,sim::Device::native,sim::Rendering::picar});
+    const auto first = read_bytes(out.path / "images/000000.jpg");
+    check(first == std::string(jpeg.begin(), jpeg.end()) && first != read_bytes(out.path / "images/000001.jpg"),
+          "PiCar dataset must use the sensor exposure at each step");
+
+    // Straight from Room 06 spawn, the car bumps a loose bag. Object
+    // positions live on the evaluator side even when the image changes.
+    spec_json["map"] = "room-run6.json";
+    spec_json["overrides"] = {{"fidelity",{{"objectMotion",true}}}};
+    spec_json["capture"].update({{"rendering","picar-v1"},{"stride",30}});
+    spec_json["segments"] = {{{"frames",30},{"motion","forward"}}};
+    const auto loose = sim::dataset::load_episode_spec(spec_json,default_map.parent_path());
+    TempDir bumped("bumped");
+    auto shifted = sim::dataset::generate_episode(loose,bumped.path,assets,renderer);
+    const auto rows = read_jsonl(bumped.path/"trajectory.jsonl");
+    check_no_evaluator_leakage(shifted.config,rows);
+    check(shifted.config.at("capture").at("rendering")=="picar-v1" &&
+          !shifted.config.at("capture").contains("surface_version") &&
+          shifted.config.at("evaluator_metadata").at("fidelity").at("object_motion")==true,
+          "Dataset lost original surfaces or motion setting");
+    const auto& initial = rows.front().at("evaluator").at("object_motion");
+    const auto& final = rows.back().at("evaluator").at("object_motion");
+    check(initial.at("revision")==0 && final.at("revision")==1 && initial.at("objects")!=final.at("objects"),
+          "Evaluator did not track displacement");
+    check(!shifted.valid_for_turn_id,"Contact accepted for turn identification");
+}
+
+void test_fidelity(const std::filesystem::path& default_map,
+                   const std::shared_ptr<const sim::AssetCatalog>& assets,
+                   const sim::Renderer& renderer) {
+    sim::Json spec = {
+        {"episodeId", "delay_and_lift"},
+        {"map", default_map.string()},
+        {"overrides", {{"fidelity", {{"startupLagMs", 200}, {"raisedFloor", true}, {"floorTexture", "wood"}}}}},
+        {"capture", {{"width", 80}, {"height", 60}, {"stride", 12}, {"includeFrameZero", true}}},
+        {"segments", {{{"frames", 24}, {"motion", "forward"}},
+                      {{"frames", 10}, {"motion", "forward"}, {"steering", 0.5}}}},
+    };
+    auto generate = [&](const TempDir& out) {
+        auto episode = sim::dataset::load_episode_spec(spec, default_map.parent_path());
+        return sim::dataset::generate_episode(episode, out.path, assets, renderer);
+    };
+    TempDir run("delay"), control("texture_only");
+    const auto result = generate(run);
+    const auto records = read_jsonl(run.path / "trajectory.jsonl");
+    const auto& settings = result.config.at("evaluator_metadata").at("fidelity");
+    check(settings.at("floor_texture") == "wood" && settings.at("raised_floor") &&
+          settings.at("startup_lag_ms") == 200 && settings.at("materials").contains("seed"),
+          "Effective fidelity and material seed in evaluator metadata");
+    check_no_evaluator_leakage(result.config, records);
+    check(!result.valid_for_turn_id && result.config.at("summary").at("variable_speed_model"),
+          "Variable speed invalidates constant-speed identification");
+    check(records[1].at("sensor").at("applied_control").at("motion") == "forward",
+          "Sensor control stays aligned with the command during lag");
+    const auto& waiting = records[1].at("evaluator").at("fidelity");
+    close(waiting.at("lag_remaining_ms"), 200-1000./60, 1e-10, "Remaining delay");
+    close(waiting.at("applied_speed_units_per_second"), 0, 0, "Held speed");
+    const auto& climbing = records[24].at("evaluator").at("fidelity");
+    close(climbing.at("lift"), .02701, 1e-5, "Lift at step 24");
+    close(climbing.at("pitch_up_radians"), .12970, 1e-5, "Pitch at step 24");
+    check(read_bytes(run.path/"images/000012.jpg") == read_bytes(run.path/"images/000000.jpg"),
+          "The stationary camera sees the same floor during lag");
+
+    auto& f = spec["overrides"]["fidelity"];
+    f.erase("raisedFloor");
+    f.erase("startupLagMs");
+    const auto texture = generate(control);
+    check(texture.valid_for_turn_id && !texture.config.at("summary").at("variable_speed_model"),
+          "Floor appearance alone preserves turn validity");
+    check(texture.config.at("sensor_metadata") == result.config.at("sensor_metadata"),
+          "Changing camera pose preserves sensor intrinsics");
+    TempDir rc("rc");
+    f["driveModel"] = "rc";
+    f["rc"] = {{"fullSpeed",3.2}};
+    auto motor = generate(rc);
+    auto frames = read_jsonl(rc.path / "trajectory.jsonl");
+    check(!motor.valid_for_turn_id && motor.config["summary"]["variable_speed_model"], "RC invalid for constant speed");
+    check_no_evaluator_leakage(motor.config,frames);
+    check(motor.config.at("evaluator_metadata").at("vehicle").at("speed_units_per_second") == 3.2,
+          "RC full scale speed");
+    auto& last = frames.back().at("evaluator").at("fidelity");
+    check(last.at("motor_speed_units_per_second") > 0 &&
+          last.at("actuator").at("steering") < .5 &&
+          frames.back().at("sensor").at("applied_control").at("steering") == .5,
+          "RC motor response and commanded servo target");
+    f["raisedFloor"] = nullptr;
+    rejects([&]{ sim::dataset::load_episode_spec(spec, default_map.parent_path()); }, "null fidelity patch");
 }
 
 void test_validity_flags(const std::filesystem::path& default_map,
@@ -345,6 +462,8 @@ int main(int argc, char** argv) {
         const auto assets = std::make_shared<const sim::AssetCatalog>(sim::load_asset_catalog(argv[3]));
         const auto renderer = sim::make_renderer("software");
         test_determinism_and_label_correctness(argv[1], assets, *renderer);
+        test_picar(argv[1], assets, *renderer);
+        test_fidelity(argv[1], assets, *renderer);
         test_validity_flags(argv[1], assets, *renderer);
         test_invalid_specs_and_example(argv[1], argv[2], assets, *renderer);
         std::cout << "PASS: native-sim-dataset determinism, alignment, label equations, validity flags, and boundary checks\n";

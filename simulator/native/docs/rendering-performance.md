@@ -1,5 +1,247 @@
 # Native simulator rendering performance
 
+## Chase Lab and optional fidelity
+
+Compare the simulator with `6b6d1030` using Release builds, GCC 14.2
+on x86-64 Linux, four hardware threads and the same JPEG library. The
+unattended executable links no SDL, desktop, recording or survey code.
+The extra rendering and measurements are opt-in.
+
+### Headless defaults
+
+Six pairs of `automa-native-sim --benchmark`, alternating which version
+ran first, gave the following medians. The default worker count was four.
+The benchmark warms up for 1,000 steps with forward throttle and 0.35
+steering. Most of the timed steps are in sustained contact.
+
+| Workload | Before | With lab changes |
+| --- | ---: | ---: |
+| 100,000 physics steps | 22.79 ms | 18.95 ms |
+| 30 camera frames at 640×480 including JPEG | 1,593.22 ms | 1,621.12 ms |
+| Total JPEG bytes | 831,960 | 831,960 |
+
+The median camera total was 1.8% higher. The six runs took
+1,585–1,601 ms before and 1,615–1,627 ms after. Scheduling and CPU load
+affect wall times. Treat these as local observations.
+
+### Moving vehicle
+
+To measure motion separately, start the default map at spawn. Alternate
+50 full forward and 50 full reverse steps at zero steering. Time
+`World::step()` and the input assignments for 500,000 steps after 1,000
+warmup steps. These shuttles have no contacts. The table gives median
+process CPU time per tick over nine runs in alternating order. The last
+row uses `lab::Drive::advance(1./60, keys)` with the same inputs for
+100,000 timed ticks, including recording, history and a scan every sixth
+tick, without rendering.
+
+| Configuration | ns / step |
+| --- | ---: |
+| Before | 153 |
+| Default | 120 |
+| Empty fidelity object | 120 |
+| 200 ms startup lag | 94 |
+| Raised floor | 169 |
+| Wood, pad and 200 ms lag | 139 |
+| RC with reverse ratio 1 | 523 |
+| RC with reverse ratio 1 and raised floor | 739 |
+| Desktop drive logic at defaults | 7,773 |
+
+Distant boxes can now be rejected before transforming the sweep into
+object space. A delayed reversal skips the sweep during its first 12
+ticks. It also travels less far. For the [RC model](rc.md) use
+`"driveModel":"rc","rc":{"reverseRatio":1}` under `fidelity` to keep the
+shuttle away from the walls. The inputs match but the trajectories differ.
+With optional fidelity off, 800,000 steps on the four existing scenes matched the
+original pose, intended and signed
+distances, yaw, travel fraction and contact flag byte for byte. This
+included long steps, mixed throttle and steering and 116,217
+contact-limited transitions. The 38 files in the example dataset matched
+byte for byte as well.
+
+### Camera cost
+
+Build `native-sim-bench` for both revisions. Run the following from the
+repository root with each build, first before, then twice with the changes,
+then once more before. Each tour samples 35 evenly spaced poses from all
+140 and measures RGB rendering, lens resampling and JPEG. Both RGB and
+JPEG hashes matched between revisions on all five tours.
+
+```sh
+export AUTOMA_NATIVE_RENDER_WORKERS=4
+simulator/native/build/native-sim-bench --full-only --hash --frames 35 --warmup 8 --width 640 --height 480
+```
+
+Each cell gives median / p90 milliseconds per frame.
+
+| Tour | Before 1 | After 1 | After 2 | Before 2 |
+| --- | ---: | ---: | ---: | ---: |
+| chaser-depth-obstacles | 51.03 / 53.20 | 51.69 / 61.16 | 52.00 / 53.74 | 51.64 / 53.07 |
+| showcase-boxes | 55.35 / 60.61 | 58.19 / 67.27 | 56.37 / 60.19 | 54.99 / 57.95 |
+| showcase | 71.02 / 83.94 | 74.91 / 87.48 | 74.47 / 87.25 | 74.11 / 88.85 |
+| stress | 81.66 / 94.84 | 53.82 / 60.05 | 55.80 / 69.25 | 97.01 / 114.26 |
+| room-run6 | 88.80 / 109.10 | 72.55 / 89.76 | 68.43 / 75.95 | 99.25 / 111.70 |
+
+As a separate check, `--frames 140 --warmup 12` visited every tour pose.
+All five RGB and JPEG hashes again matched the original build. The four
+original regression hashes are also listed under [lens overscan](#lens-overscan).
+
+| Tour | Before, median / p90 ms | After, median / p90 ms |
+| --- | ---: | ---: |
+| chaser-depth-obstacles | 51.08 / 52.22 | 62.37 / 63.64 |
+| showcase-boxes | 55.92 / 59.32 | 56.81 / 66.12 |
+| showcase | 73.44 / 86.13 | 84.92 / 104.59 |
+| stress | 82.41 / 93.12 | 66.84 / 76.37 |
+| room-run6 | 99.47 / 115.28 | 83.55 / 94.12 |
+
+The default tour had substantial wall-time variation. Four more pairs
+with just this tour, alternating which version ran first, gave medians
+of 53.63–64.70 ms before and 52.01–92.54 ms after. Across those runs,
+median process CPU time for the whole command including startup and warmup
+was 25.56 s before and 25.35 s after. With one worker, two 35-pose runs
+per build gave medians of 90.78 and 91.07 ms before, 91.87 and 91.54 ms after.
+Treat speed differences on short tours with caution. Complex scenes with
+at least 64 parts can now use an angular index to reduce candidate tests.
+
+For the following runs with 35 frames and eight warmups, append
+`--map FILE` using a copy of
+`chaser-depth-obstacles.json` with the indicated [fidelity](fidelity.md)
+settings. Run in table order and then reverse order. Lag and the pad can
+change the sampled poses. Only the texture-only comparison holds poses
+fixed. The default and empty-object hashes also matched.
+
+| Selection | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Empty fidelity object | 52.00 / 59.54 | 61.63 / 64.69 |
+| Wood | 55.87 / 57.76 | 67.52 / 74.36 |
+| 200 ms startup lag | 51.40 / 52.13 | 51.20 / 52.28 |
+| Raised floor | 72.88 / 75.16 | 71.46 / 73.16 |
+| Wood, pad and 200 ms lag | 74.16 / 77.84 | 74.14 / 75.73 |
+
+### Studio and capture profiles
+
+Use the same 35-pose command with `--map studio`, changing width and
+height as shown. Run the configurations in table order and again in reverse.
+For **Fast** use a copy of the Studio map with `light.points` removed and
+all `light.directionals[].shadowStrength` values set to zero, retaining
+contact shading. Each configuration reproduced its own RGB and JPEG hashes.
+
+| Studio configuration | Median / p90 ms, run 1 | Median / p90 ms, run 2 |
+| --- | ---: | ---: |
+| Fast, 320×240 | 12.94 / 16.70 | 12.11 / 13.72 |
+| Scene, 160×120 | 6.43 / 8.78 | 6.54 / 9.19 |
+| Scene, 320×240 | 21.05 / 29.32 | 20.51 / 29.63 |
+| Scene, 640×360 | 58.60 / 81.16 | 58.41 / 82.25 |
+| Scene, 640×480 | 81.63 / 111.31 | 78.66 / 109.85 |
+
+A separate 320×240 pass without `--full-only` measured the median
+shadow delta at 7.02 ms. This includes point and directional shadows
+and contact shading. The texture delta was 2.52 ms. The full frame took
+20.42 ms including 2.61 ms of lens sampling and 0.43 ms of JPEG encoding.
+These host costs are independent of the [modeled device budget](camera.md).
+Use smaller frames to increase throughput when rendering limits the stream.
+
+### Repeated work
+
+These comparisons isolate changes within the new lab and streaming
+paths. They use the same inputs on either side of each change.
+
+- Alternating QQVGA and VGA images through one camera sampler for 120
+  frames including a byte sum took 8.65 ms per frame with one cached
+  grid and 6.14 ms with the last two sizes cached. The output checksum matched. At fixed VGA
+  the times stayed within 11.6–11.8 ms. Only a second size allocates
+  a second grid.
+- With one paused QQVGA Pi 4 subscription, hold for 1.6 seconds, issue
+  50 profile queries during that pause, step, reset and shut down. Avoiding a world copy
+  on every stream poll reduced median server CPU time over three runs
+  from 0.269 to 0.200 s for Studio and 1.000 to 0.170 s with 1,000
+  obstacles. The figures include startup.
+- Five alternating runs of a sparse 20,000-step fork took a median
+  788 ms before and 524 ms after comparing unsampled rows directly
+  with canonical bytes. Reusing an unchanged camera view for 80
+  stationary ghost captures reduced median time from 921 to 375 ms.
+  For a moving camera the corresponding times were 928 and 926 ms.
+  Ghost artifacts matched byte for byte. Callback timings vary in
+  fork reports. These measurements isolate the individual optimizations.
+
+### Local stream measurements
+
+With separate host and viewer processes, 100 loopback observer polls
+on Studio took 0.173 ms median and 0.299 ms p95 round trip excluding
+rendering. Re-serializing the scene payload as JSON used about 5.2 kB.
+The subsequent compact JSON pose payloads were about 432 bytes. These
+figures do not predict WAN latency.
+
+A separate front stream trial used 16 image-based steering decisions
+on Switchyard at quality 0.8 with three renderer workers. Request 30 Hz
+and step a paused server by four 60 Hz ticks between decisions. The first two timing columns
+measure source to publication on the same monotonic clock. A separate
+eight-frame live segment measured the peak rate from the shortest
+interval between source timestamps.
+
+| Mode and model | Median ms | p95 ms | Scheduled Hz | Peak Hz |
+| --- | ---: | ---: | ---: | ---: |
+| 160×120 native | 2.78 | 3.38 | 30 | 29.68 |
+| 320×240 Pi 4 busy | 47.20 | 47.82 | 15 | 14.93 |
+| 640×360 Pi 4 | 59.20 | 59.57 | 15 | 14.98 |
+| 640×480 Pi 4 busy | 169.17 | 169.62 | 5 | 4.99 |
+
+The service time can exceed the modeled delay. The stream also pays for
+host rendering and scheduling. These short local runs exercise the
+[protocol](remote.md) and timing model. They do not benchmark a Pi.
+
+### PiCar rendering
+
+These timings cover rendering, camera processing and JPEG encoding at the
+same tour poses, alternating builds with one renderer worker on x86-64
+Linux. Standard and PiCar are from the detailed-surface build. The middle
+column is the preceding PiCar build, available as `picar-v1` for replay.
+Cells give median / p95 / worst milliseconds over 80 frames, or 40 at
+640×480. Use `native-sim-bench --camera-rendering picar` for the stages.
+
+| Map and size | Standard | Earlier PiCar | PiCar |
+| --- | ---: | ---: | ---: |
+| switchyard 160×120 | 3.8 / 4.0 / 4.4 | 9.8 / 10.3 / 10.7 | 20.8 / 25.4 / 26.0 |
+| switchyard 320×240 | 14.9 / 15.3 / 22.1 | 34.9 / 35.7 / 35.9 | 70.5 / 78.3 / 83.8 |
+| switchyard 640×480 | 58.9 / 61.2 / 71.3 | 130.0 / 131.7 / 133.3 | 252.6 / 280.2 / 284.3 |
+| room-run6 320×240 | 34.9 / 39.5 / 44.2 | 56.7 / 70.9 / 72.7 | 74.3 / 104.5 / 108.1 |
+| room-run6 640×480 | 134.5 / 152.6 / 153.6 | 228.5 / 264.9 / 268.5 | 269.4 / 340.1 / 346.7 |
+| studio 320×240 | 40.4 / 59.8 / 61.2 | 84.6 / 126.6 / 130.1 | 128.6 / 158.9 / 160.6 |
+| studio 640×480 | 158.3 / 231.2 / 232.3 | 282.5 / 407.1 / 412.8 | 417.3 / 512.2 / 526.5 |
+| showcase 320×240 | 37.8 / 41.8 / 43.8 | 71.9 / 85.9 / 87.7 | 67.1 / 75.5 / 77.2 |
+| showcase 640×480 | 149.8 / 160.8 / 160.8 | 320.6 / 353.5 / 355.6 | 244.2 / 263.3 / 265.2 |
+
+PiCar took 1.6 to 5.5 times as long as Standard. The ratio is highest in Switchyard,
+where Standard has little to shade. Surface patterns, surrounding light and
+refined edges account for most of the difference. Camera processing runs on the
+calling thread. In a separate six-pose check across Switchyard and Studio,
+this stage alone took 31–32 ms at 640×480 and 7–8 ms at 320×240 (medians).
+Ray tracing uses the worker pool. A quarter of the pixels at most receive
+extra rays. This caps sampling work, though the cost per ray still depends
+on the scene. The benchmark's CSV reports median and p90, while this table
+summarizes individual frames.
+
+At 640×480, relative to the preceding PiCar build, median time increased
+by 18% on Room 06, 48% on Studio and 94% on Switchyard. It fell by 24% on
+Showcase. If throughput matters, compare modes on the same trajectory
+and machine. Lower resolution and the original surfaces remain explicit
+choices. The renderer never switches to them to meet a deadline.
+
+### Desktop refresh
+
+In a 1280×800 Linux window on a virtual display with software graphics
+and three renderer workers, drive a continuous full-left circle from
+Switchyard spawn in follow view. After about half a second, sample a
+moving strip of the presented camera image for six seconds. Counting
+distinct changes gave approximately 60, 45 and 19 updates/s at 240×180,
+320×240 and 640×480 respectively. At 320×240 with wood, pad and 200 ms
+lag the result was about 44 updates/s. The runs each accumulated
+410–411 physics steps in about 6.8 seconds including control setup.
+These approximate display rates apply to one course. Measure camera-stream
+delivery and driver decision latency separately. The render thread
+keeps only the newest pending pose. Reduce **View size** for a faster
+preview at the same simulation speed.
+
 ## Lens overscan
 
 The lens now samples scene content across the full distorted frame. Each

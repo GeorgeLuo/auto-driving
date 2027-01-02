@@ -1,0 +1,21 @@
+{
+  "visuals": [
+    {"type":"cylinder", "x":0.0, "y":0.009, "z":0.325, "width":0.043, "height":0.379, "depth":0.043, "rotationRadians":0, "material":"walnut", "pitchRadians":-0.185},
+    {"type":"cylinder", "x":0.281458, "y":0.009, "z":-0.1625, "width":0.043, "height":0.379, "depth":0.043, "rotationRadians":2.094395, "material":"walnut", "pitchRadians":-0.185},
+    {"type":"cylinder", "x":-0.281458, "y":0.009, "z":-0.1625, "width":0.043, "height":0.379, "depth":0.043, "rotationRadians":4.18879, "material":"walnut", "pitchRadians":-0.185},
+    {"type":"cylinder", "x":0, "y":0.36, "z":0, "width":0.856, "height":0.022, "depth":0.856, "rotationRadians":0, "material":"walnut"},
+    {"type":"cylinder", "x":0, "y":0.382, "z":0, "width":0.876, "height":0.036, "depth":0.876, "rotationRadians":0, "material":"maple"},
+    {"type":"box", "x":-0.106, "y":0.418, "z":0.02, "width":0.28, "height":0.032, "depth":0.22, "rotationRadians":0.16, "material":"book-teal", "edgeRadius":0.005},
+    {"type":"box", "x":-0.102051, "y":0.421, "z":0.019363, "width":0.272, "height":0.026, "depth":0.222, "rotationRadians":0.16, "material":"paper"},
+    {"type":"box", "x":-0.106, "y":0.448, "z":0.02, "width":0.28, "height":0.004, "depth":0.22, "rotationRadians":0.16, "material":"book-teal"},
+    {"type":"box", "x":-0.112, "y":0.452, "z":0.018, "width":0.27, "height":0.026, "depth":0.187, "rotationRadians":-0.08, "material":"book-red", "edgeRadius":0.005},
+    {"type":"box", "x":-0.108013, "y":0.455, "z":0.01832, "width":0.262, "height":0.02, "depth":0.189, "rotationRadians":-0.08, "material":"paper"},
+    {"type":"box", "x":-0.112, "y":0.476, "z":0.018, "width":0.27, "height":0.004, "depth":0.187, "rotationRadians":-0.08, "material":"book-red"},
+    {"type":"cylinder", "x":0.2, "y":0.418, "z":0.15, "width":0.095, "height":0.093, "depth":0.095, "rotationRadians":0, "material":"porcelain"},
+    {"type":"cylinder", "x":0.2, "y":0.51, "z":0.15, "width":0.086, "height":0.002, "depth":0.086, "rotationRadians":0, "material":"black-wood"},
+    {"type":"ellipsoid", "x":0.254, "y":0.435, "z":0.15, "width":0.059, "height":0.058, "depth":0.016, "rotationRadians":0, "material":"porcelain"},
+    {"type":"cylinder", "x":0.075, "y":0.418, "z":-0.18, "width":0.063, "height":0.171, "depth":0.063, "rotationRadians":0, "material":"enamel"},
+    {"type":"ellipsoid", "x":0.075, "y":0.418, "z":-0.18, "width":0.131, "height":0.144, "depth":0.131, "rotationRadians":0, "material":"enamel"}
+  ],
+  "collision": {"type":"parts","indices":[0,1,2,3,4]}
+}

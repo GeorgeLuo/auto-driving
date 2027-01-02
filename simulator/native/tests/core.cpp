@@ -6,6 +6,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 
 static void check(bool condition, const std::string& message) {
@@ -64,7 +65,7 @@ static void check_tour(sim::Json config, const std::shared_ptr<const sim::AssetC
         for (bool playing : {false,true}) {
             resized.playing = playing;
             auto before = resized.native_state();
-            rejects([&]{resized.configure({{"vehicle",{{"radius",.4}}}});});
+            rejects([&]{resized.configure({{"vehicle",{{"radius",.5}}}});});
             check(resized.native_state()==before,"Radius update preserves spawn and tour clearance");
         }
     }
@@ -82,6 +83,38 @@ static void check_overscan() {
                 close(axis.sample_position(axis.ray_position(pixel)),pixel,"Overscan inverse");
         }
     }
+}
+
+// Preserve the upstream center-disc trajectory verbatim. Its contact poses
+// differ from the native rounded body. At each stop use the first root of
+// min(vertex-to-edge distance between core and box) = .034 * radius / .26.
+// Once backing away, compare the entire original path in the new stop frame.
+struct Stop { int first, last; double x, z, heading; };
+static const std::map<std::string,Stop> stops{
+    {"straight-contact-reverse",{65,100,0,.646877229232474,-sim::pi/2}},
+    {"steering",{23,80,-.168640274758284,2.246279247583245,-1.984257963385401}},
+    {"boundary-contact",{11,80,4.175522029522914,3,0}},
+    {"rotated-obstacle",{14,80,-.764632168155358,2.290200317236532,-1.628133425460683}},
+};
+
+static sim::VehiclePose reference_pose(const sim::Json& test, int step, const Stop& stop) {
+    const auto& frames = test.at("frames");
+    auto vec = [](const sim::Json& v) -> sim::Vec { return {v.at("x"),v.at("z")}; };
+    auto p = vec(frames[step-1]["position"]), d = vec(frames[step-1]["direction"]);
+    if (step < stop.first) {
+        // Steering gets one more full bicycle step before the bumper hits.
+        if (test["name"]=="steering" && step==22) {
+            double heading = -1.977706429847909;
+            return {{-.163342197278071,2.258266599744351},{std::cos(heading),std::sin(heading)}};
+        }
+        return {p,d};
+    }
+    if (step<=stop.last) return {{stop.x,stop.z},{std::cos(stop.heading),std::sin(stop.heading)}};
+    const auto& origin = frames[stop.last-1];
+    auto start = vec(origin["position"]), forward = vec(origin["direction"]);
+    double turn = std::atan2(forward.z,forward.x)-stop.heading;
+    auto relative = sim::rotate({p.x-start.x,p.z-start.z},std::cos(turn),std::sin(turn));
+    return {{stop.x+relative.x,stop.z+relative.z},sim::rotate(d,std::cos(turn),std::sin(turn))};
 }
 
 int main(int argc, char** argv) {
@@ -106,10 +139,14 @@ int main(int argc, char** argv) {
                 world.input = {input["forward"],input["reverse"],input["steering"],1};
                 world.step(); ++frames;
                 auto name = test["name"].get<std::string>()+" frame "+std::to_string(world.frame);
-                close(world.pose.position.x,expected["position"]["x"],name+" x");
-                close(world.pose.position.z,expected["position"]["z"],name+" z");
-                close(world.pose.direction.x,expected["direction"]["x"],name+" dx");
-                close(world.pose.direction.z,expected["direction"]["z"],name+" dz");
+                const auto& stop = stops.at(test.at("name").get<std::string>());
+                const int step = static_cast<int>(world.frame);
+                auto pose = reference_pose(test,step,stop);
+                check(world.last_step.contact_limited==(step>=stop.first && step<=stop.last),name+" contact");
+                close(world.pose.position.x,pose.position.x,name+" x");
+                close(world.pose.position.z,pose.position.z,name+" z");
+                close(world.pose.direction.x,pose.direction.x,name+" dx");
+                close(world.pose.direction.z,pose.direction.z,name+" dz");
             }
         }
         sim::World world(config,assets);
@@ -141,7 +178,8 @@ int main(int argc, char** argv) {
         boundary_config["spawn"] = {{"x",.3},{"z",0},{"headingRadians",0}};
         boundary_config["vehicle"]["radius"] = .2;
         sim::World boundary(boundary_config,assets);
-        boundary.pose.position.x = std::nextafter(.3,1.);
+        const double limit = .5 - .235 * .2 / .26;
+        boundary.pose.position.x = std::nextafter(limit,1.);
         boundary.configure({{"fps",20}});
         boundary.pose.position.x += 1e-8;
         rejects([&]{boundary.configure({{"fps",20}});});
@@ -196,7 +234,7 @@ int main(int argc, char** argv) {
         auto epoch = world.epoch;
         sim::command(world,"load-map",config);
         check(world.epoch!=epoch && world.frame==0 && !world.playing,"map load changes epoch and stays paused");
-        std::cout << "PASS: " << frames << " JavaScript reference frames; atomic settings, capture, materials, and map reset\n";
+        std::cout << "PASS: " << frames << " reference frames with native contact poses; atomic settings, capture, materials, and map reset\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n'; return 1;
     }

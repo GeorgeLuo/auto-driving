@@ -30,6 +30,7 @@ public:
     void image(SDL_Texture* texture, Rect rect);
     void clear(Color color);
     void fill(Rect rect, Color color);
+    void fill(const std::vector<Rect>& rects, Color color);
     void outline(Rect rect, Color color);
     void center(Rect rect, std::string_view label, int size, Color color);
     void button(Rect rect, std::string_view label, bool hovered = false, bool selected = false);
@@ -41,6 +42,7 @@ public:
     int measure(std::string_view str, int size, int spacing = 0);
     void text(int x, int y, std::string_view str, int size, Color color, int spacing = 0);
     void fit(int x, int y, int width, std::string_view text, int size, Color color);
+    std::vector<std::string> wrap(const std::string& text, int size, int width); // between words if possible
     void right(int x, int y, std::string_view str, int size, Color color, int spacing = 0);
     void icon(Rect rect, Icon icon, int size, Color color);
     int keycap(int x, int y, std::string_view key, Color color); // returns its width

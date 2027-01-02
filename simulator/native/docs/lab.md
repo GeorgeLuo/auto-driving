@@ -78,7 +78,8 @@ A program can [drive from camera images](lockstep.md) with
 front camera sees first, [check them](check.md) with
 `"$app" native-sim-check maps/*.json --output checks`. A [policy
 comparison](compare.md) keeps its drives, and `"$app" native-sim-compare DIR`
-measures and verifies them.
+measures and verifies them. `"$app" --inspect DIR` opens [both camera
+views](testbench.md) at the first different command.
 For a [remote session](remote.md), `"$app" automa-native-sim --port 5064`
 starts a headless host on loopback. Run `"$app" --connect 5064` in another
 terminal to observe it. Stop the host with Ctrl+C.

@@ -112,6 +112,26 @@ void Canvas::fit(int x, int y, int width, std::string_view label, int size, Colo
     }
     text(x,y,label,size,color);
 }
+std::vector<std::string> Canvas::wrap(const std::string& text, int size, int width) {
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    for (std::string line;std::getline(in,line);) {
+        std::size_t start = 0;
+        while (start < line.size()) {
+            std::size_t end = start, word = start;
+            int w = 0;
+            while (end < line.size() && (w += letter(line[end],size).advance) <= width) {
+                if (line[end] == ' ') word = end+1;
+                ++end;
+            }
+            if (end < line.size() && word > start) end = word;
+            else if (end == start) ++end; // wider than the line on its own
+            lines.push_back(line.substr(start,end-start));
+            start = end;
+        }
+    }
+    return lines;
+}
 void Canvas::right(int x, int y, std::string_view str, int size, Color color, int spacing) {
     text(x-measure(str,size,spacing),y,str,size,color,spacing);
 }
@@ -126,6 +146,11 @@ void Canvas::clear(Color color) {
 void Canvas::fill(Rect rect, Color color) {
     SDL_SetRenderDrawColor(renderer_,color.r,color.g,color.b,color.a);
     check(SDL_RenderFillRect(renderer_,&rect));
+}
+void Canvas::fill(const std::vector<Rect>& rects, Color color) {
+    if (rects.empty()) return;
+    SDL_SetRenderDrawColor(renderer_,color.r,color.g,color.b,color.a);
+    check(SDL_RenderFillRects(renderer_,rects.data(),int(rects.size())));
 }
 void Canvas::outline(Rect rect, Color color) {
     SDL_SetRenderDrawColor(renderer_,color.r,color.g,color.b,color.a);

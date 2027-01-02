@@ -12,7 +12,8 @@ namespace fs = std::filesystem;
 constexpr Rect toggle{1208,20,48,40};
 }
 
-Feedback::Feedback(SDL_Renderer* renderer) : renderer_(renderer) {}
+Feedback::Feedback(SDL_Renderer* renderer) : Feedback(renderer,std::cout) {}
+Feedback::Feedback(SDL_Renderer* renderer, std::ostream& messages) : renderer_(renderer), messages_(messages) {}
 
 Feedback::~Feedback() { close(); }
 
@@ -208,7 +209,7 @@ void Feedback::draw(Canvas& c, uint64_t frame, const fs::path& saves, const Writ
             write_feedback_png(out.directory()/"annotated.png",marked);
             write_recording_file(out.directory()/"report.json",bytes);
             out.finish();
-            std::cout << "Saved feedback " << path << std::endl;
+            messages_ << "Saved feedback " << path << std::endl;
             status_ = MarkupStatus::saved;
         } catch (const std::exception& error) {
             if (!painted) markup_->paint(c);

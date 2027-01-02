@@ -120,7 +120,8 @@ add_library(sim_lab src/lab/files.cpp src/lab/survey.cpp src/lab/tape.cpp src/la
   src/lab/images.cpp src/lab/trial.cpp src/lab/recording.cpp src/lab/slice.cpp src/lab/ghost.cpp
   src/lab/feedback_state.cpp src/lab/lockstep.cpp src/lab/plan.cpp src/lab/check.cpp
   src/lab/check_report.cpp src/lab/overview.cpp src/lab/lettering.cpp src/lab/clearance.cpp
-  src/lab/floor_plan.cpp src/lab/comparison.cpp src/lab/comparison_report.cpp)
+  src/lab/floor_plan.cpp src/lab/comparison.cpp src/lab/comparison_report.cpp src/lab/case_checker.cpp
+  src/lab/drive_pair.cpp src/lab/drive_states.cpp src/lab/sha256.cpp)
 target_link_libraries(sim_lab PUBLIC sim_protocol PRIVATE Threads::Threads JPEG::JPEG)
 target_compile_options(sim_lab PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -149,6 +150,7 @@ lab_test(feedback_state)
 lab_test(lockstep)
 lab_test(check)
 lab_test(compare)
+lab_test(drive_pair)
 
 add_library(sim_lab_commands STATIC tools/check.cpp tools/compare.cpp tools/ghost.cpp tools/lockstep.cpp
   tools/replay.cpp tools/trial.cpp)
@@ -177,7 +179,8 @@ if(NATIVE_SIM_LAB)
   find_package(ZLIB 1.2.9 REQUIRED)
   add_library(sim_lab_desktop STATIC src/lab/desktop/application.cpp src/lab/desktop/display.cpp
     src/lab/desktop/canvas.cpp src/lab/desktop/feedback.cpp
-    src/lab/desktop/feedback_image.cpp src/lab/desktop/feedback_review.cpp src/lab/desktop/markup.cpp)
+    src/lab/desktop/feedback_image.cpp src/lab/desktop/feedback_review.cpp src/lab/desktop/markup.cpp
+    src/lab/desktop/comparison_view.cpp src/lab/desktop/comparison_display.cpp)
   target_compile_options(sim_lab_desktop PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(sim_lab_desktop PUBLIC sim_lab ZLIB::ZLIB)
 
@@ -186,12 +189,13 @@ if(NATIVE_SIM_LAB)
   target_compile_options(chase-lab PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(chase-lab PRIVATE sim_lab_desktop sim_lab_commands sim_server)
   include(cmake/desktop.cmake)
-  foreach(name markup feedback_image feedback)
+  foreach(name markup feedback_image feedback comparison_view)
     add_executable(native_sim_${name} tests/${name}.cpp)
     target_link_libraries(native_sim_${name} PRIVATE sim_lab_desktop)
     target_compile_options(native_sim_${name} PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME native_sim_${name} COMMAND native_sim_${name} "${CMAKE_CURRENT_SOURCE_DIR}")
   endforeach()
+  set_tests_properties(native_sim_comparison_view PROPERTIES TIMEOUT 120)
   add_test(NAME native_sim_desktop COMMAND ${CMAKE_COMMAND}
     "-Dapp=$<TARGET_FILE:chase-lab>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop.cmake")
   set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 120)

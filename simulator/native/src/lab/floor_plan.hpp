@@ -24,6 +24,7 @@ struct PlanDrive {
     std::vector<Vec> path{};              // at spawn and after every step
     std::vector<std::size_t> contacts{};  // where in the path contact began
     VehiclePose end{};
+    bool outlined = true;                 // the car at the end
 };
 
 // The part of the map to show, in map units.

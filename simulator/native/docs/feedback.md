@@ -70,6 +70,7 @@ Keep the directory together. All files are **non-sensor** evidence.
 | `annotated.png` | Same back buffer with ink, before the editor controls, cursor and presentation. Both files are lossless RGB8. |
 | `report.json` | Version 1 capture, view, annotation document, state and interaction history. |
 | `tape.json` | Local drive, sprint or replay only. A's commands from spawn through the capture, including an empty prefix at spawn. |
+| `left.json`, `right.json` | [Policy comparison](testbench.md) only. The full tape of each available drive once replay reaches the selected step. |
 
 ### Coordinates, clocks and inputs
 
@@ -150,6 +151,16 @@ In the inspector `state` is null. The report records slice bounds, selected
 index, playback state, tab, displayed control summaries, image indices and
 JPEG checksums when available. Original recordings are needed to inspect
 other frames. A connection in progress has no world state.
+
+With two drives of a [policy comparison](testbench.md), `state` holds the
+schedule, camera, first different step and for each side the image and source
+steps, the commands before and after, and the car at `frame`. The verifier
+replays both tapes and rebuilds all of it. `view` names the case, policies and
+drives, and gives the step and a checksum of each picture on the screen.
+`current` is false for a picture that was about to be replaced. The list of
+cases and a replay still catching up have no state. The verifier checks the
+saved PNGs and the timing of displayed frames. It does not re-render the
+camera to verify the pixels.
 
 Reports support 128 marks and 4,096 points including anchors, with up to 48
 printable ASCII characters per label. Each PNG is limited to 8,192 pixels per

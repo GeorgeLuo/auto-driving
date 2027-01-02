@@ -1,6 +1,8 @@
 #include "lab/feedback_state.hpp"
+#include "lab/drive_pair.hpp"
 #include "lab/files.hpp"
 #include "server/observer.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -9,6 +11,7 @@ namespace sim::lab {
 namespace {
 namespace fs = std::filesystem;
 constexpr auto tape_name = "tape.json";
+constexpr std::array<const char*,2> pair_names{"left","right"};
 
 void require(bool ok, const char* message) {
     if (!ok) throw std::invalid_argument(message);
@@ -132,6 +135,84 @@ Json reconstruct(const fs::path& path, const Json& state, std::shared_ptr<const 
 }
 }
 
+namespace {
+Json pair_state(const std::array<const Tape*,2>& tapes, const std::array<const World*,2>& worlds,
+                std::size_t steps, std::size_t delay, std::size_t position) {
+    const auto* any = tapes[0] ? tapes[0] : tapes[1];
+    const auto length = [](const Tape* tape) { return tape ? tape->size() : 0; };
+    require(any && position <= std::max(length(tapes[0]),length(tapes[1])),"Invalid drives in feedback");
+    const auto& config = any->configuration();
+    Json state = {{"classification","non-sensor"},{"mode","comparison"},{"frame",position},{"reproducible",true},
+                  {"scenarioId",config.at("scenarioId")},{"seed",config.at("materials").at("seed")},
+                  {"schedule",{{"steps",steps},{"delay",delay}}},{"firstDifferentStep",nullptr}};
+    for (int i : {0,1}) {
+        auto& side = state[pair_names[i]];
+        if (!tapes[i]) continue;
+        const auto& tape = *tapes[i];
+        require(follows_schedule(tape,steps,delay),"Feedback tape does not follow its schedule");
+        const auto& image = tape.lockstep()->image;
+        const Json camera = {{"width",image.width},{"height",image.height},{"jpegQuality",image.quality},
+                             {"rendering",rendering_name(image.rendering)}};
+        if (!state.contains("camera")) state["camera"] = camera;
+        else require(state.at("camera") == camera,"Feedback tapes use different cameras");
+        const auto now = moment_at(tape,steps,delay,position);
+        require(worlds[i] && worlds[i]->frame == now.state && worlds[i]->configuration.document == config &&
+                tape.configuration() == config,"Feedback does not match the drives of one start");
+        auto car = local_world(*worlds[i],nullptr);
+        for (const char* key : {"configuration","requested","currentInput"}) car.erase(key);
+        const auto input = [](const std::optional<Input>& command) { return command ? recorded_input(*command) : Json(nullptr); };
+        const auto step = [&](const std::optional<std::size_t>& image) {
+            return image ? Json(tape.lockstep()->frames.at(*image)) : Json(nullptr);
+        };
+        side = {{"tape",std::string(pair_names[i])+".json"},{"steps",tape.size()},{"evaluator",tape.evaluator()},
+                {"exposures",tape.lockstep()->frames.size()},{"imageStep",step(now.image)},{"sourceStep",step(now.source)},
+                {"previous",input(now.previous)},{"command",input(now.command)},{"car",std::move(car)}};
+    }
+    if (tapes[0] && tapes[1])
+        if (const auto differs = first_difference(*tapes[0],*tapes[1])) state["firstDifferentStep"] = *differs;
+    return state;
+}
+
+Json reconstruct_pair(const fs::path& dir, const Json& state, const std::shared_ptr<const AssetCatalog>& assets) {
+    const auto& schedule = state.at("schedule");
+    for (const char* key : {"steps","delay"}) require(schedule.at(key).is_number_unsigned(),"Invalid feedback schedule");
+    const auto position = state.at("frame").get<std::size_t>();
+    std::array<std::optional<Tape>,2> tapes;
+    std::array<std::optional<World>,2> worlds;
+    for (int i : {0,1}) {
+        const auto path = dir/(std::string(pair_names[i])+".json");
+        if (state.at(pair_names[i]).is_null()) {
+            require(!fs::exists(fs::symlink_status(path)),"Unexpected feedback tape");
+            continue;
+        }
+        require(fs::is_regular_file(fs::symlink_status(path)),"Missing or linked feedback tape");
+        const auto& tape = tapes[i].emplace(Tape::load(path));
+        require(tape.lockstep().has_value(),"The feedback tape has no camera record");
+        World world(tape.configuration(),assets);
+        Tape measured(tape.configuration());
+        const auto at = std::min(position,tape.size());
+        if (!at) worlds[i] = world;
+        for (std::size_t step=0;step<tape.size();++step) {
+            world.input = tape.input_at(step);
+            world.step();
+            measured.append(world);
+            if (world.frame == at) worlds[i] = world;
+        }
+        require(measured.evaluator() == tape.evaluator(),"Feedback trajectory mismatch");
+    }
+    return pair_state({tapes[0] ? &*tapes[0] : nullptr,tapes[1] ? &*tapes[1] : nullptr},
+                      {worlds[0] ? &*worlds[0] : nullptr,worlds[1] ? &*worlds[1] : nullptr},
+                      schedule.at("steps").get<std::size_t>(),schedule.at("delay").get<std::size_t>(),position);
+}
+}
+
+Json save_pair_state(const fs::path& dir, const std::array<const Tape*,2>& tapes, const std::array<const World*,2>& worlds,
+                     std::size_t steps, std::size_t delay, std::size_t position) {
+    auto state = pair_state(tapes,worlds,steps,delay,position);
+    for (int i : {0,1}) if (tapes[i]) tapes[i]->save(dir/(std::string(pair_names[i])+".json"),Tape::Write::create_new);
+    return checked_state(std::move(state));
+}
+
 Json save_feedback_state(const fs::path& dir, const World& displayed, const Drive* drive,
                          bool alternate, bool remote) {
     const auto path = dir/tape_name;
@@ -165,7 +246,8 @@ Json verify_feedback_state(const fs::path& dir, const Json& state,
     require(assets && fs::is_directory(fs::symlink_status(dir)),"Expected feedback directory and assets");
     require(state.at("classification") == "non-sensor" && state.at("frame").is_number_unsigned(),
             "Invalid feedback metadata");
-    auto result = checked_state(reconstruct(dir/tape_name,state,assets,check_tick));
+    auto result = checked_state(state.at("mode") == "comparison" ? reconstruct_pair(dir,state,assets)
+                                                                  : reconstruct(dir/tape_name,state,assets,check_tick));
     require(result.dump() == state.dump(),"Feedback state mismatch");
 
     // The full scene documents remain in the saved report. Keep the reader concise.

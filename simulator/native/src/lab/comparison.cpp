@@ -70,10 +70,6 @@ std::string folded(std::string text) {
     return text;
 }
 
-bool same_input(const Input& a, const Input& b) {
-    return a.forward == b.forward && a.reverse == b.reverse && a.steering == b.steering && a.throttle == b.throttle;
-}
-
 bool same_image(const ImageRequest& a, const ImageRequest& b) {
     return a.width == b.width && a.height == b.height && a.quality == b.quality && a.rendering == b.rendering;
 }
@@ -81,24 +77,14 @@ bool same_image(const ImageRequest& a, const ImageRequest& b) {
 // A drive that failed can end between an image and its action.
 void check_schedule(const Tape& tape, const PolicyRun& run, const PolicyRuns& plan) {
     const auto decisions = count(run.record,"decisions",0,plan.decisions);
-    const auto& frames = tape.lockstep()->frames;
-    bool regular = tape.size() == decisions*plan.steps && frames.size() >= decisions &&
-                   frames.size() <= decisions+(run.complete() ? 0 : 1) && (!run.complete() || decisions == plan.decisions);
-    for (std::size_t i=0;i<frames.size();++i) regular &= frames[i] == i*plan.steps;
-    // The delayed prefix holds the previous command, initially neutral.
-    // Exposures alone cannot establish when a decision reached the car.
-    const auto delay = plan.record.at("schedule").at("delay").get<std::size_t>();
-    Input held{false,false,0,0};
-    for (std::size_t i=0;regular && i<tape.size();++i) {
-        const auto command = tape.input_at(i);
-        if (i%plan.steps == delay) held = command;
-        else regular = same_input(held,command);
-    }
+    const bool regular = tape.size() == decisions*plan.steps &&
+                         (!run.complete() || (decisions == plan.decisions && tape.lockstep()->frames.size() == decisions)) &&
+                         follows_schedule(tape,plan.steps,plan.delay);
     expect(regular,"The tape does not follow the recorded schedule");
 }
 
 MeasuredDrive replay_drive(Tape tape, const std::shared_ptr<const AssetCatalog>& assets,
-                           std::shared_ptr<const World>& start) {
+                           std::shared_ptr<const World>& start, const std::atomic_bool* stop) {
     World world(tape.configuration(),assets);
     auto candidate = start ? start : std::make_shared<const World>(world);
     Tape measured(tape.configuration());
@@ -107,6 +93,7 @@ MeasuredDrive replay_drive(Tape tape, const std::shared_ptr<const AssetCatalog>&
     drive.closest_gap = nearest(world).gap;
     bool touching = false;
     for (std::size_t i=0;i<drive.tape.size();++i) {
+        if (stop && *stop) throw Stopped{};
         world.input = drive.tape.input_at(i);
         world.step();
         measured.append(world);
@@ -128,8 +115,8 @@ MeasuredDrive replay_drive(Tape tape, const std::shared_ptr<const AssetCatalog>&
     return drive;
 }
 
-void read_evidence(PolicyRun& run, PolicyCase& entry, const std::string& expected,
-                   const PolicyRuns& plan, const fs::path& directory, const std::shared_ptr<const AssetCatalog>& assets) {
+void read_evidence(PolicyRun& run, PolicyCase& entry, const std::string& expected, const PolicyRuns& plan,
+                   const fs::path& directory, const std::shared_ptr<const AssetCatalog>& assets, const std::atomic_bool* stop) {
     try {
         const auto& file = run.record.at("tape");
         if (file.is_null()) {
@@ -147,7 +134,7 @@ void read_evidence(PolicyRun& run, PolicyCase& entry, const std::string& expecte
         expect(tape.lockstep().has_value() && tape.evaluator().at("trace32") == run.record.at("trace32"),
                "The tape belongs to another drive");
         check_schedule(tape,run,plan);
-        expect(tape.lockstep()->decoded && same_image(tape.lockstep()->image,entry.image) &&
+        expect(same_image(tape.lockstep()->image,entry.image) &&
                (!entry.start || tape.configuration() == entry.start->configuration.document),
                "The drive has another map or camera than the others of its case");
         const auto& first = run.record.at("firstImageSha256");
@@ -159,7 +146,7 @@ void read_evidence(PolicyRun& run, PolicyCase& entry, const std::string& expecte
         if (run.complete()) digest(run.record.at("digest"));
 
         // A corrupt first tape must never define the start for the others.
-        run.measured = replay_drive(std::move(tape),assets,entry.start);
+        run.measured = replay_drive(std::move(tape),assets,entry.start,stop);
         if (entry.first_image.empty()) entry.first_image = std::move(image);
     } catch (const std::exception& error) {
         run.problem = error.what();
@@ -193,7 +180,11 @@ std::vector<PolicyCase> read_cases(const Json& check, std::size_t policies) {
 }
 }
 
-PolicyRuns read_policy_runs(const fs::path& directory, std::shared_ptr<const AssetCatalog> assets) {
+bool holds_policy_runs(const fs::path& directory) {
+    return fs::exists(fs::symlink_status(directory/"runs.json")) && !fs::exists(fs::symlink_status(directory/"manifest.json"));
+}
+
+PolicyRuns read_policy_record(const fs::path& directory) {
     PolicyRuns result{read_record(directory)};
     try {
         result.checksum = recording_checksum(result.record.dump());
@@ -203,8 +194,8 @@ PolicyRuns read_policy_runs(const fs::path& directory, std::shared_ptr<const Ass
         result.decisions = count(schedule,"decisions",1,Tape::max_steps);
         result.steps = count(schedule,"steps",1,1200);
         result.repeats = count(schedule,"repeats",1,10);
-        const auto delay = count(schedule,"delay",0,result.steps-1);
-        expect(std::max(delay,result.steps-delay) <= Lockstep::max_action_steps &&
+        result.delay = count(schedule,"delay",0,result.steps-1);
+        expect(std::max(result.delay,result.steps-result.delay) <= Lockstep::max_action_steps &&
                result.decisions*result.steps <= Tape::max_steps,"Invalid schedule in runs.json");
         const auto& names = result.record.at("policies");
         const auto policies = names.size();
@@ -247,13 +238,9 @@ PolicyRuns read_policy_runs(const fs::path& directory, std::shared_ptr<const Ass
             const auto log = record.value("log",Json());
             expect(log.is_null() || log == "logs/"+entry.id+"/"+policy+"-"+std::to_string(repeat)+".txt",
                    "Unexpected log name in runs.json");
-            auto& run = repeats.emplace_back(PolicyRun{record});
-            const auto tape = "tapes/"+entry.id+"/"+policy+"-"+std::to_string(repeat)+".json";
-            read_evidence(run,entry,tape,result,directory,assets);
+            repeats.emplace_back(PolicyRun{record});
         }
         expect(result.record.at("complete") == (runs.size() == planned),"Incorrect completion flag in runs.json");
-        for (auto& entry : result.cases)
-            for (auto& series : entry.series) series.assess(result.repeats);
     } catch (const std::out_of_range&) {
         throw std::invalid_argument("Incomplete or unknown entry in runs.json");
     } catch (const Json::exception&) {
@@ -262,8 +249,49 @@ PolicyRuns read_policy_runs(const fs::path& directory, std::shared_ptr<const Ass
     return result;
 }
 
+void check_policy_case(const PolicyRuns& plan, PolicyCase& entry, const fs::path& directory,
+                       const std::shared_ptr<const AssetCatalog>& assets, const std::atomic_bool* stop) {
+    // The runner finishes a repeat with every policy before the next one.
+    for (std::size_t repeat=0;repeat<plan.repeats;++repeat)
+        for (std::size_t policy=0;policy<entry.series.size();++policy) {
+            auto& runs = entry.series[policy].runs;
+            if (repeat >= runs.size()) continue;
+            const auto tape = "tapes/"+entry.id+"/"+plan.policies[policy]+"-"+std::to_string(repeat+1)+".json";
+            read_evidence(runs[repeat],entry,tape,plan,directory,assets,stop);
+        }
+    for (auto& series : entry.series) series.assess(plan.repeats);
+}
+
+PolicyRuns read_policy_runs(const fs::path& directory, std::shared_ptr<const AssetCatalog> assets) {
+    auto runs = read_policy_record(directory);
+    for (auto& entry : runs.cases) check_policy_case(runs,entry,directory,assets);
+    return runs;
+}
+
+bool follows_schedule(const Tape& tape, std::size_t steps, std::size_t delay) {
+    if (!tape.lockstep() || !tape.lockstep()->decoded || delay >= steps ||
+        std::max(delay,steps-delay) > Lockstep::max_action_steps) return false;
+    const auto& frames = tape.lockstep()->frames;
+    const auto decisions = tape.size()/steps;
+    bool regular = tape.size()%steps == 0 && frames.size() >= decisions && frames.size() <= decisions+1;
+    for (std::size_t i=0;i<frames.size();++i) regular &= frames[i] == i*steps;
+    // The delayed prefix holds the previous command, initially neutral.
+    // Exposures alone cannot establish when a decision reached the car.
+    Input held{false,false,0,0};
+    for (std::size_t i=0;regular && i<tape.size();++i) {
+        const auto command = tape.input_at(i);
+        if (i%steps == delay) held = command;
+        else regular = same_command(held,command);
+    }
+    return regular;
+}
+
+bool same_command(const Input& a, const Input& b) {
+    return a.forward == b.forward && a.reverse == b.reverse && a.steering == b.steering && a.throttle == b.throttle;
+}
+
 std::optional<std::size_t> first_difference(const Tape& a, const Tape& b) {
-    for (std::size_t i=0;i<std::min(a.size(),b.size());++i) if (!same_input(a.input_at(i),b.input_at(i))) return i;
+    for (std::size_t i=0;i<std::min(a.size(),b.size());++i) if (!same_command(a.input_at(i),b.input_at(i))) return i;
     return std::nullopt;
 }
 

@@ -4,7 +4,6 @@
 #include "lab/slice.hpp"
 #include <algorithm>
 #include <cmath>
-#include <sstream>
 #include <stdexcept>
 
 namespace sim::lab {
@@ -19,26 +18,6 @@ using std::to_string;
 std::string display_text(std::string s) {
     for (auto& c : s) if ((c < ' ' || c > '~') && c != '\n') c = '?';
     return s;
-}
-
-std::vector<std::string> wrap(Canvas& c, const std::string& s, int width) {
-    std::vector<std::string> lines;
-    std::istringstream in(display_text(s));
-    for (std::string line;std::getline(in,line);) {
-        std::size_t start = 0;
-        while (start < line.size()) {
-            std::size_t end = start, word = start;
-            int w = 0;
-            while (end < line.size() && (w += c.measure(std::string_view(line).substr(end,1),12)) <= width) {
-                if (line[end] == ' ') word = end+1;
-                ++end;
-            }
-            if (end < line.size() && word > start) end = word;
-            lines.push_back(line.substr(start,end-start));
-            start = end;
-        }
-    }
-    return lines;
 }
 
 struct Preview {
@@ -183,9 +162,9 @@ class Player {
             output = "No SLAM output\nSimulator map is stipulated\nEvaluator pose is separate";
         c.text(x,y,tab == 0 ? "Capture" : tab == 8 ? "Mapping" :
                reason.empty() ? "Reason --" : "Reason",12,grey);
-        auto lines = wrap(c,reason,w);
+        auto lines = c.wrap(display_text(reason),12,w);
         int heading = int(lines.size());
-        auto body = wrap(c,output.empty() ? "Output unavailable" : output,w);
+        auto body = c.wrap(output.empty() ? "Output unavailable" : display_text(output),12,w);
         lines.insert(lines.end(),body.begin(),body.end());
         int visible = (box.h-54)/20;
         int extra = std::max(0,int(lines.size())-visible);

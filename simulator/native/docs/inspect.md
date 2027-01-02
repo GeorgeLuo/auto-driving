@@ -6,6 +6,8 @@ is written to the recording.
 
 Open a recording directory in the [desktop lab](lab.md). Inspection reads
 local files only. It never starts the simulator or runs a recorded plugin.
+The directory of a [policy comparison](compare.md) opens in
+[its own view](testbench.md) instead.
 
 ```sh
 lab=simulator/native/build/chase-lab

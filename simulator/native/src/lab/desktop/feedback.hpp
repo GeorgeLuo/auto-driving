@@ -5,6 +5,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 
@@ -20,6 +21,7 @@ public:
     static constexpr std::size_t max_events = 512, max_samples = 600;
     static constexpr std::size_t max_bytes = 8*1024*1024;
     explicit Feedback(SDL_Renderer* renderer);
+    Feedback(SDL_Renderer* renderer, std::ostream& messages);
     ~Feedback();
     void new_run() { ++run_; }
     void event(uint64_t frame, const char* action, Json details = nullptr);
@@ -28,6 +30,7 @@ public:
     bool open(uint64_t frame, const char* source);
     bool active() const { return bool(markup_); }
     bool saving() const { return save_; }
+    bool saved() const { return status_ == MarkupStatus::saved; }
     bool handle(const SDL_Event& event, uint64_t frame);
     void button(Canvas& canvas);
     using WriteContext = std::function<Json(const std::filesystem::path&)>;
@@ -47,6 +50,7 @@ private:
     Json timeline() const;
     void close();
     SDL_Renderer* renderer_;
+    std::ostream& messages_;
     std::unique_ptr<Markup> markup_;
     MarkupStatus status_ = MarkupStatus::none;
     bool save_ = false, hovering_ = false, focused_ = true;

@@ -3,7 +3,7 @@
 #include "lab/comparison_report.hpp"
 #include "lab/files.hpp"
 #include "lab/floor_plan.hpp"
-#include "lab/lockstep.hpp"
+#include "policy_runs.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/renderers.hpp"
 #include <algorithm>
@@ -13,11 +13,7 @@
 #include <stdexcept>
 
 namespace {
-using namespace sim;
-using namespace sim::lab;
-namespace fs = std::filesystem;
-using Assets = std::shared_ptr<const AssetCatalog>;
-using Camera = std::shared_ptr<const Renderer>;
+using namespace policy_runs;
 
 void check(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
@@ -32,90 +28,6 @@ void rejects(const std::string& reason, F&& work) {
     }
     throw std::runtime_error("Accepted evidence with this problem: "+reason);
 }
-
-struct TempDir {
-    fs::path path = fs::temp_directory_path()/("compare-test-"+new_epoch());
-    TempDir() { fs::create_directory(path); }
-    ~TempDir() { std::error_code ignored; fs::remove_all(path,ignored); }
-};
-
-// A crate stands in the way of a car that drives straight on.
-Json room(double lux = 300) {
-    return {{"scenarioId","compare-room"},{"fps",50},{"spawn",{{"x",0},{"z",2.4},{"headingRadians",-pi/2}}},
-            {"map",{{"columns",6},{"rows",7},{"light",{{"lux",lux}}},
-                    {"obstacles",{{{"id","crate"},{"x",.1},{"z",.9},{"width",.8},{"depth",.5},{"height",.6},{"rotationRadians",.2},{"boundary",false}}}}}},
-            {"vehicle",{{"speedUnitsPerFrame",.04},{"wheelbase",.46},{"radius",.26},{"maxSteeringAngleRadians",.6}}},
-            {"camera",{{"height",.18},{"pitchDownRadians",.1},{"verticalFovDegrees",64},{"near",.03},{"far",12},{"barrelDistortion",0},{"vignette",0}}},
-            {"materials",{{"floor",{128,120,104}},{"obstacle",{70,110,150}},{"wall",{220,216,204}},{"seed",4u},{"textureScale",1}}}};
-}
-
-// Stand-ins for the client's camera digests. The pipe tests exercise real hashes.
-std::string marker(const std::string& text) {
-    auto value = std::to_string(recording_checksum(text));
-    return std::string(64-value.size(),'0')+value;
-}
-
-// Makes the files that tools/compare.py makes, with commands chosen here.
-class Comparison {
-public:
-    static constexpr std::size_t decisions = 12, steps = 4;
-    TempDir directory;
-    Json record;
-
-    Comparison(Assets assets, Camera renderer, std::size_t repeats, const std::vector<std::string>& policies)
-        : assets_(std::move(assets)), renderer_(std::move(renderer)) {
-        record = {{"schemaVersion",1},{"kind","policy-runs"},{"classification","non-sensor"},{"complete",true},
-                  {"schedule",{{"decisions",decisions},{"steps",steps},{"delay",0},{"repeats",repeats}}},{"policies",Json::array()},
-                  {"check",{{"reportSha256",marker("check")},{"cases",3},{"unusable",{{{"id","blocked"},{"problems",{"spawn"}}}}},{"selected",Json::array()}}},
-                  {"runs",Json::array()}};
-        for (const auto& name : policies) record["policies"].push_back({{"name",name},{"file",name+".py"},{"sha256",marker(name)}});
-    }
-
-    void start(const std::string& id, const std::string& map, const Levels& levels, const Json& scene) {
-        scenes_[id] = scene;
-        record["check"]["selected"].push_back({{"id",id},{"map",map},{"levels",levels},{"warnings",Json::array()},{"firstJpegFnv32",1},
-                                              {"image",{{"width",80},{"height",60},{"quality",.8},{"rendering","standard"}}}});
-    }
-
-    // Steer by the number of the decision. A failure ends the drive after the next image.
-    void drive(const std::string& id, const std::string& policy, int repeat, const std::function<double(std::size_t)>& steering,
-               std::size_t fail_at = decisions) {
-        LockstepOptions options;
-        options.image = {80,60,.8};
-        Lockstep session(scenes_.at(id),assets_,renderer_,options);
-        std::string first, digest;
-        for (std::size_t i=0;i<decisions;++i) {
-            const auto seen = session.respond(R"({"type":"observe"})");
-            if (!i) first = "f"+std::to_string(recording_checksum(*seen.image));
-            digest += std::to_string(recording_checksum(*seen.image,std::uint32_t(i)))+"-";
-            if (i == fail_at) break;
-            session.respond(Json{{"type","act"},{"frameIndex",i*steps},{"steps",steps},{"motion","forward"},
-                                 {"steering",steering(i)},{"throttle",.8}}.dump());
-        }
-        const auto tape = "tapes/"+id+"/"+policy+"-"+std::to_string(repeat)+".json";
-        fs::create_directories((directory.path/tape).parent_path());
-        session.tape().save(directory.path/tape,Tape::Write::create_new);
-        const bool complete = fail_at == decisions;
-        Json run = {{"case",id},{"policy",policy},{"repeat",repeat},{"status",complete ? "complete" : "failed"},{"decisions",std::min(fail_at,decisions)},
-                    {"firstImageSha256",marker(first)},{"digest",complete ? Json(marker(digest)) : Json()},
-                    {"tape",tape},{"log",nullptr},{"trace32",session.tape().evaluator().at("trace32")}};
-        if (!complete) run.update({{"stage","policy"},{"reason","ValueError: no idea"}});
-        record["runs"].push_back(run);
-    }
-
-    PolicyRuns read(const Json& changed = nullptr) const {
-        write_recording_file(directory.path/"runs.json",(changed.is_null() ? record : changed).dump());
-        return read_policy_runs(directory.path,assets_);
-    }
-
-private:
-    Assets assets_;
-    Camera renderer_;
-    std::map<std::string,Json> scenes_;
-};
-
-double ahead(std::size_t) { return 0; }
-double around(std::size_t i) { return i < 6 ? .9 : -.9; }
 
 // The same commands in a plain loop, without tapes.
 MeasuredDrive expected(const Json& scene, const Assets& assets, const std::function<double(std::size_t)>& steering) {
@@ -391,6 +303,7 @@ void pictures(const Assets& assets) {
           thin_path(std::vector<Vec>{},.05).empty(),"Thinned path of "+std::to_string(thin.size())+" points");
     const auto view = plan_view({&arc},.47,size);
     const PlanDrive parked{{245,150,66},{start.pose.position},{},start.pose}, slow{tone,arc,{700},{arc.back(),{1,0}}};
+    rejects("needs a width",[&] { draw_floor_plan(start,{},PlanView{},size); });
     const auto image = draw_floor_plan(start,{parked,slow},view,size);
     check(image.size.width == 240 && image.rgb.size() == 240*180*3,"Size of a plan");
     auto at = [&](Vec p) {

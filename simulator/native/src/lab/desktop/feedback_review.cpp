@@ -142,6 +142,30 @@ bool check_image(const Json& view, const Json& state) {
     return true;
 }
 
+// Each camera names the step of the picture that it showed. Only one that was
+// still on its way may belong to another step than the position.
+void check_pair(const Json& view, const Json& state) {
+    const auto steps = count(state.at("schedule"),"steps");
+    const auto& cameras = view.at("cameras");
+    require(steps && state.at("mode") == "comparison" && state.at("frame") == view.at("frame") &&
+            (cameras == "received" || cameras == "step"),"Inconsistent comparison position");
+    for (const char* name : {"left","right"}) {
+        const auto& pane = view.at(name);
+        const auto& side = state.at(name);
+        const auto& image = pane.at("image");
+        require(pane.at("drive").is_null() == side.is_null(),"Feedback drive mismatch");
+        if (image.is_null()) continue; // before the first picture is ready
+        require(!side.is_null(),"Feedback image without a drive");
+        const auto step = count(image,"step");
+        const auto& expected = cameras == "received" ? side.at("imageStep") : side.at("car").at("frame");
+        const bool received = step%steps == 0 && step/steps < count(side,"exposures");
+        require(step <= count(side,"steps") && image.at("current") == (image.at("step") == expected) &&
+                image.at("received") == received,"Inconsistent feedback image step");
+        for (const auto* field : {"width","height","jpegQuality","rendering"})
+            require(image.at(field) == state.at("camera").at(field),"Inconsistent feedback camera");
+    }
+}
+
 // Both views use the recorded pixels. Selecting an older input inspects
 // the log only, so a held camera frame never becomes a fabricated exposure.
 void present(SDL_Renderer* renderer, const Json& report, const DecodedImage& clean, const DecodedImage& marked) {
@@ -342,9 +366,18 @@ Json review_feedback(const fs::path& dir, std::shared_ptr<const AssetCatalog> as
     auto frame = count(capture,"frame");
     auto& state = report.at("state");
     const auto& page = view.at("page");
-    if (page == "inspect" || page == "connecting") {
+    if (state.is_null() && (page == "comparison" || page == "comparison-cases"))
+        for (const auto* file : {"left.json","right.json"})
+            require(!fs::exists(fs::symlink_status(dir/file)),"Unexpected comparison tape");
+    if (page == "inspect" || page == "connecting" || page == "comparison-cases") {
         require(state.is_null() && ticks.empty() && !fs::exists(fs::symlink_status(dir/"tape.json")) &&
-                (page == "inspect" ? frame == count(view,"frame") : frame == 0),"Unexpected feedback drive");
+                (page == "connecting" ? frame == 0 : frame == count(view,"frame")),"Unexpected feedback drive");
+    } else if (page == "comparison") {
+        require(ticks.empty() && frame == count(view,"frame"),"Feedback frame mismatch");
+        if (!state.is_null()) {
+            check_pair(view,state);
+            state = verify_feedback_state(dir,state,std::move(assets));
+        }
     } else {
         require(state.at("frame") == frame,"Feedback frame mismatch");
         if (page == "run") {

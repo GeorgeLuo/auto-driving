@@ -10,7 +10,6 @@
 
 namespace sim::lab {
 namespace {
-constexpr Tone policy_tones[] = {{92,170,255},{245,150,66},{62,207,142},{200,150,255}};
 constexpr std::size_t most_conditions = 4;
 constexpr auto caution = "Contact and distance describe a drive. They do not say whether a route was completed.";
 using Picked = std::vector<std::size_t>;
@@ -44,9 +43,10 @@ std::optional<double> ended_at(const PolicyRun& run) {
     if (!run.measured) return std::nullopt;
     return run.measured->tape.evaluator().at("simulationTimeSeconds").get<double>();
 }
+}
 
 // A result stands in for the scheduled repeats only when all of them hold.
-std::string outcome(const Series& series) {
+std::string series_outcome(const Series& series) {
     switch (series.ending) {
     case Ending::missing: return series.runs.empty() ? "did not run" : "missing repeats";
     case Ending::different: return "not repeatable";
@@ -67,6 +67,7 @@ std::string outcome(const Series& series) {
     }
 }
 
+namespace {
 // A similar trajectory in a different layout needs a separate drawing.
 bool same_plan(const World& a, const World& b) {
     const auto& x = a.configuration.document;
@@ -233,9 +234,9 @@ std::vector<std::pair<std::string,Picked>> by_map(const PolicyRuns& runs) {
 }
 
 // Contact with one policy but not with the other, which changes the outcome.
-std::vector<std::string> changes(const PolicyRuns& runs, const MapCases& map, std::size_t other) {
+std::vector<std::string> changes(const PolicyRuns& runs, const MapCases& map, std::size_t first, std::size_t second) {
     std::vector<std::string> lines;
-    for (const auto& [with,without] : {std::pair{std::size_t(0),other},std::pair{other,std::size_t(0)}}) {
+    for (const auto& [with,without] : {std::pair{first,second},std::pair{second,first}}) {
         const auto picked = map.pick([&,with=with,without=without](const PolicyCase& entry) {
             return entry.series[with].ending == Ending::contact && entry.series[without].ending == Ending::clear;
         });
@@ -347,7 +348,7 @@ std::string headline(const PolicyRuns& runs, const Totals& sum) {
 
 std::vector<std::string> pair_text(const PolicyRuns& runs, const MapCases& map, std::size_t other, const std::string& directory) {
     std::vector<std::string> lines;
-    for (const auto& change : changes(runs,map,other)) lines.push_back("contact "+change);
+    for (const auto& change : changes(runs,map,0,other)) lines.push_back("contact "+change);
     std::vector<double> times;
     std::size_t same = 0, widest = 0;
     double gap = -1;
@@ -367,6 +368,14 @@ std::vector<std::string> pair_text(const PolicyRuns& runs, const MapCases& map, 
         lines.push_back("  "+directory+"/"+map[widest].series[policy].result()->record.at("tape").get<std::string>());
     return lines;
 }
+}
+
+std::string comparison_headline(const PolicyRuns& runs) { return headline(runs,totals(runs)); }
+
+std::vector<std::string> contact_changes(const PolicyRuns& runs, const std::string& map, std::size_t first, std::size_t second) {
+    Picked indices;
+    for (std::size_t i=0;i<runs.cases.size();++i) if (runs.cases[i].map == map) indices.push_back(i);
+    return changes(runs,MapCases(runs,indices),first,second);
 }
 
 bool comparison_holds(const PolicyRuns& runs) {
@@ -491,7 +500,7 @@ OverviewTile drive_tile(const PolicyRuns& runs, const PolicyCase& entry, PlanVie
     for (std::size_t policy=0;policy<runs.policies.size();++policy) {
         const auto& series = entry.series[policy];
         const auto tone = policy_tones[policy];
-        tile.notes.push_back({tone,runs.policies[policy],outcome(series)});
+        tile.notes.push_back({tone,runs.policies[policy],series_outcome(series)});
         if (const auto* run = series.result())
             drives.push_back({tone,run->measured->path,run->measured->contacts,run->measured->end});
     }
@@ -545,7 +554,7 @@ Overview comparison_overview(const PolicyRuns& runs) {
             for (const auto& trouble : map.troubles(policy)) note(map.describe(trouble));
         }
         for (std::size_t other=1;other<runs.policies.size();++other)
-            for (const auto& change : changes(runs,map,other)) section.notes.push_back({tones::light,"Contact",change});
+            for (const auto& change : changes(runs,map,0,other)) section.notes.push_back({tones::light,"Contact",change});
         // Thousands of distinct policy exceptions cannot fit on a single page.
         if (section.notes.size() > 10) {
             section.notes.resize(9);

@@ -27,7 +27,9 @@ python3 "$tools/compare.py" "$build/native-sim-lockstep" checks/report.json \
 ```
 
 Open `comparison/overview-1.jpg` to compare the paths from each start.
-The first policy is the baseline for the others. For your own maps and
+The first policy is the baseline for the others. To compare the reconstructed
+camera views at the first different command, [open the
+directory](testbench.md) in the desktop lab. For your own maps and
 conditions, [write a plan](check.md#write-a-plan) for the check.
 With the [packaged app](lab.md#research-without-a-source-checkout), pass
 `"'$app' native-sim-lockstep"` as the simulator. The Python files come from
@@ -169,11 +171,14 @@ tape=comparison/tapes/switchyard,mount=down/seek_floor-1.json
 "$build/native-sim-compare" comparison                      # verify all of them again
 ```
 
-Watch a drive with `"$build/chase-lab" --replay "$tape"`, or export its images
-with [`native-sim-trial`](trial.md). In Chase Lab, **1** selects Front. Look for
-**Exposure step** on a frame from the policy's sampling grid. If a **B** view
-is available, it uses this tape's commands with alternate physics. Open
-another policy's own tape to follow its commands.
+`"$build/chase-lab" --inspect comparison` shows two policies side by side,
+with both cameras on one clock. See [how to investigate a
+comparison](testbench.md).
+
+`"$build/chase-lab" --replay "$tape"` plays a single drive instead. **1** selects
+Front and **Exposure step** marks a frame from the policy's sampling grid. **A**
+and **B** there are never two policies. They are this tape under two physics
+settings. To export the images of a drive, use [`native-sim-trial`](trial.md).
 
 `native-sim-compare` checks each tape's schedule and physics trace. It also
 compares the report and overview pages byte for byte on a rerun. It leaves

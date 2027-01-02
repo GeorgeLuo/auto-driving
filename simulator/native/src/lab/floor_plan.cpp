@@ -2,6 +2,7 @@
 #include "lab/clearance.hpp"
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 
 namespace sim::lab {
@@ -124,6 +125,7 @@ PlanView plan_view(const std::vector<const Path*>& paths, double car_length, Ima
 }
 
 DecodedImage draw_floor_plan(const World& start, const std::vector<PlanDrive>& drives, PlanView view, ImageSize size) {
+    if (!(view.width > 0) || !std::isfinite(view.width)) throw std::invalid_argument("A floor plan needs a width");
     Drawing plan(view,size);
     const auto& map = *start.configuration.map;
     plan.box({},map.columns,map.rows,ground);
@@ -141,7 +143,7 @@ DecodedImage draw_floor_plan(const World& start, const std::vector<PlanDrive>& d
     for (std::size_t i=0;i<drives.size();++i) {
         const auto& drive = drives[i];
         plan.stroke(visible(plan,drive.path),i ? 2 : 6,drive.tone,i ? 1 : .5);
-        for (const auto& line : car(plan,drive.end,scale)) plan.stroke(line,1.4,drive.tone);
+        if (drive.outlined) for (const auto& line : car(plan,drive.end,scale)) plan.stroke(line,1.4,drive.tone);
     }
     // Contacts go last, so that no other path can hide them.
     for (const auto& drive : drives)

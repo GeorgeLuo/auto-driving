@@ -25,6 +25,7 @@ pen or press **F2** to annotate the current view and export a reproducible
 | Find out which maps work under which conditions, and what the front camera sees first | [Map checks](docs/check.md) |
 | Drive from camera images in a repeatable offline loop, and vary maps by seed | [Lockstep drives](docs/lockstep.md) |
 | Run two camera-only policies from the same starts and see where they differ | [Policy comparison](docs/compare.md) |
+| Inspect both reconstructed camera views at the first different command | [Comparison testbench](docs/testbench.md) |
 | Run a separate host, render locally or control the car from a program | [Remote view and Automa](docs/remote.md) |
 | Record player examples or compare two policies at a moving decision | [Episodes and forks](docs/trial.md) |
 | Play a bounded interval of a recorded drive or Automa run | [Decision inspector](docs/inspect.md) |

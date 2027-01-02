@@ -1,5 +1,6 @@
 #include "lab/commands.hpp"
 #include "lab/desktop/application.hpp"
+#include "lab/desktop/comparison_view.hpp"
 #include "lab/desktop/remote.hpp"
 #include "lab/desktop/inspect.hpp"
 #include "scene/asset_loader.hpp"
@@ -28,6 +29,7 @@ constexpr auto default_map = "maps/chaser-depth-obstacles.json";
 constexpr auto usage =
     "Chase Lab [--runs-dir DIR] [--replay FILE | --connect PORT | --listen PORT [--config FILE] | --smoke-test]\n"
     "Chase Lab --inspect DIR [--from N] [--count N] [--compare DIR] [--runs-dir DIR]\n"
+    "Chase Lab --inspect COMPARISON [--smoke-test] [--runs-dir DIR]\n"
     "Chase Lab --feedback DIR | --verify-feedback DIR\n"
     "Add --camera-rendering standard|picar|picar-v1 to choose the front camera of a drive or host.\n"
     "Chase Lab <command> [arguments]\n"
@@ -71,7 +73,7 @@ Arguments parse(int argc, char** argv) {
     }
     if ((!args.config.empty() && !args.port) ||
         ((args.slice || !args.compare.empty()) && args.inspection.empty()) ||
-        int(args.port!=0)+int(args.connect!=0)+int(!args.replay.empty())+int(args.smoke)+
+        int(args.port!=0)+int(args.connect!=0)+int(!args.replay.empty())+int(args.smoke && args.inspection.empty())+
         int(!args.inspection.empty())+int(!args.feedback.empty()) > 1)
         throw std::invalid_argument(usage);
     return args;
@@ -257,7 +259,68 @@ void smoke(Application& app, bool save) {
     std::cerr << "Smoke handled quit, shutting down\n";
 }
 
+// Wait for input unless a replay or a picture is on its way.
+void investigate(ComparisonView& view) {
+    while (view.running()) {
+        view.update();
+        if (view.changed()) view.draw();
+        SDL_Event event;
+        if (!SDL_WaitEventTimeout(&event,view.busy() ? 4 : 250)) continue;
+        do view.handle(event); while (view.running() && SDL_PollEvent(&event));
+    }
+}
+
+// Go through a comparison once without a window: the first different command
+// of up to four cases with both cameras, and a feedback report if asked.
+void smoke(ComparisonView& view, bool save) {
+    auto key = [&](SDL_Scancode code, Uint16 mods = 0) {
+        SDL_Event event{};
+        event.type = SDL_KEYDOWN;
+        event.key.keysym.scancode = code;
+        event.key.keysym.mod = mods;
+        if (SDL_PushEvent(&event) != 1) throw std::runtime_error("Comparison smoke check lost a key");
+        while (SDL_PollEvent(&event)) view.handle(event);
+    };
+    auto show = [&] {
+        const auto deadline = monotonic_us()+30000000;
+        while (!view.settled() || view.busy() || view.changed()) {
+            view.update();
+            if (view.changed()) view.draw();
+            else SDL_Delay(1);
+            if (monotonic_us() > deadline) throw std::runtime_error("Comparison smoke check timed out at "+view.describe().dump());
+        }
+        return view.describe();
+    };
+    Json seen = Json::array();
+    show();
+    while (seen.size() < 4) {
+        key(SDL_SCANCODE_RETURN);
+        seen.push_back(show());
+        std::cerr << "Smoke showed " << seen.back().at("case").get<std::string>() << '\n';
+        if (save && seen.size() == 1) {
+            key(SDL_SCANCODE_F2);
+            key(SDL_SCANCODE_S,KMOD_CTRL);
+            if (!view.feedback_saved()) throw std::runtime_error("Could not save comparison feedback");
+            key(SDL_SCANCODE_F2);
+        }
+        for (auto code : {SDL_SCANCODE_I,SDL_SCANCODE_C,SDL_SCANCODE_V,SDL_SCANCODE_END}) {
+            key(code);
+            show();
+        }
+        for (auto code : {SDL_SCANCODE_V,SDL_SCANCODE_I,SDL_SCANCODE_ESCAPE,SDL_SCANCODE_DOWN}) key(code);
+        if (show().at("case") == seen.back().at("case")) break;
+    }
+    key(SDL_SCANCODE_ESCAPE);
+    if (view.running()) throw std::runtime_error("The comparison stayed open");
+    std::cout << Json{{"kind","comparison-smoke"},{"cases",std::move(seen)}}.dump() << std::endl;
+}
+
 void run(const Arguments& args) {
+    const bool comparison = !args.inspection.empty() && holds_policy_runs(args.inspection);
+    if (comparison && (args.slice || !args.compare.empty() || args.rendering))
+        throw std::invalid_argument("A policy comparison opens as a whole with the cameras of its tapes. "
+                                    "Leave out --from, --count, --compare and --camera-rendering");
+    if (args.smoke && !args.inspection.empty() && !comparison) throw std::invalid_argument(usage);
     if (args.verify) {
         auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(resources()/"assets"));
         std::cout << review_feedback(args.feedback,assets).dump(2) << '\n';
@@ -295,7 +358,7 @@ void run(const Arguments& args) {
         review_feedback(args.feedback,assets,display.get());
         return;
     }
-    if (!args.inspection.empty()) {
+    if (!args.inspection.empty() && !comparison) {
         inspect(display.get(),args.inspection,args.first,args.count,args.compare,args.saves);
         return;
     }
@@ -303,6 +366,13 @@ void run(const Arguments& args) {
     auto root = resources();
     unsigned workers = std::clamp(std::thread::hardware_concurrency(),1u,args.port ? 2u : 4u);
     if (std::getenv("AUTOMA_NATIVE_RENDER_WORKERS")) workers = 0;
+    if (comparison) {
+        auto assets = std::make_shared<const AssetCatalog>(load_asset_catalog(root/"assets"));
+        ComparisonView view(display.get(),args.inspection,args.saves,std::move(assets),make_renderer("software",workers));
+        if (args.smoke) smoke(view,!args.saves.empty());
+        else investigate(view);
+        return;
+    }
     Application app(display.get(),root,args.saves,make_renderer("software",workers));
     if (args.rendering) app.set_rendering(*args.rendering);
     if (args.smoke) {
@@ -376,7 +446,8 @@ int main(int argc, char** argv) {
         const auto args = parse(argc,argv);
         run(args);
         // Count success only after the view workers join and SDL has quit.
-        if (args.smoke) std::cout << "Chase Lab smoke passed" << std::endl;
+        // The comparison command reserves stdout for a single JSON document.
+        if (args.smoke && args.inspection.empty()) std::cout << "Chase Lab smoke passed" << std::endl;
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Chase Lab: " << error.what() << '\n';

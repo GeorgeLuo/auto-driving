@@ -43,6 +43,26 @@ Json recording_json(std::string_view text, int max_depth, std::size_t max_events
     return value;
 }
 
+void write_complete_file(const fs::path& path, std::string_view bytes, bool replace) {
+    const auto status = fs::symlink_status(path);
+    if (fs::exists(status) && !fs::is_regular_file(status)) throw std::invalid_argument("Expected a regular file as destination");
+    const auto stage = path.parent_path()/(".saving-"+new_epoch());
+    const auto file = stage/"file";
+    if (!fs::create_directory(stage)) throw std::runtime_error("Cannot write beside "+path.filename().string());
+    std::error_code ignored;
+    try {
+        write_recording_file(file,bytes);
+        // Link the complete file in one operation. A second process finishing
+        // at the same path cannot replace the first result.
+        if (replace) fs::rename(file,path);
+        else fs::create_hard_link(file,path);
+    } catch (...) {
+        fs::remove_all(stage,ignored);
+        throw;
+    }
+    fs::remove_all(stage,ignored);
+}
+
 RecordingOutput::RecordingOutput(fs::path path) : path_(std::move(path)) {
     if (path_.filename().empty()) path_ = path_.parent_path();
     if (path_.filename().empty() || fs::exists(fs::symlink_status(path_)))

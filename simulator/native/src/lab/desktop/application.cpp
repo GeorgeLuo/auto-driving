@@ -1,6 +1,7 @@
 #include "lab/desktop/application.hpp"
 #include "lab/feedback_state.hpp"
 #include "core/lens.hpp"
+#include "lab/scene.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/renderers.hpp"
 #include <algorithm>
@@ -21,6 +22,13 @@ Json controls(Keys keys) {
 
 const char* camera_name(View view) {
     return view == View::preview ? "PREVIEW" : angles[int(view)];
+}
+
+bool holds_scene(const fs::path& path) {
+    try {
+        const auto document = read_scene(path);
+        return document.contains("scenarioId") && document.contains("map");
+    } catch (const std::exception&) { return false; }
 }
 
 bool driving_key(SDL_Scancode code) {
@@ -129,6 +137,44 @@ World Application::spawn() const {
     return World(config,assets_);
 }
 
+void Application::edit(const fs::path& map) {
+    // The camera of a lockstep drive without other options.
+    const ImageRequest camera{320,240,.8,Device::native,Rendering(options_.rendering)};
+    auto editor = std::make_unique<Editor>(canvas_,controls_,assets_,resources_,runs_path(saves_),camera);
+    if (map.empty()) editor->choose();
+    else editor->open(map);
+    editor_ = std::move(editor);
+    page_ = Page::edit;
+    controls_.open = false;
+    controls_.clear();
+    notice_seconds_ = 0;
+    feedback_.new_run();
+    feedback_.event(0,"edit",navigation());
+}
+
+void Application::edit_event(const SDL_Event& event) {
+    // Keep what changed in the scenario, never the text while it is typed.
+    const bool act = event.type == SDL_KEYDOWN || event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP;
+    const auto before = act ? navigation() : Json();
+    editor_->handle(event);
+    if (act)
+        if (auto after = navigation(); after != before) feedback_.event(0,"edit",std::move(after));
+    switch (editor_->wish()) {
+    case Editor::Wish::drive:
+        options_.rendering = int(editor_->rendering());
+        start(Mode::drive);
+        break;
+    case Editor::Wish::feedback: feedback_.open(0,"menu"); break;
+    case Editor::Wish::leave:
+        editor_.reset();
+        home();
+        selection_ = home_count-1;
+        break;
+    case Editor::Wish::quit: running_ = false; break;
+    case Editor::Wish::none: break;
+    }
+}
+
 void Application::replay_file(const fs::path& path, bool use_recorded) {
     start(Mode::replay,std::make_shared<Tape>(Tape::load(path)),use_recorded);
 }
@@ -175,10 +221,11 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay, bool use_
     resume_after_steps_ = false;
     end_recording();
     // Keep the previous run available if a dropped file fails validation.
-    drive_.emplace(replay ? World(replay->configuration(),assets_) : spawn(),mode,replay);
+    drive_.emplace(replay ? World(replay->configuration(),assets_) : editor_ ? editor_->start().value() : spawn(),mode,replay);
     use_recorded_ = use_recorded;
     alternate_ = false;
-    if (replay) {
+    // The options say nothing about a map from the editor.
+    if (replay && !editor_) {
         const auto& a = drive_->world().configuration.fidelity;
         if (a.floor_texture != textures[options_.texture] || a.raised_floor != bool(options_.raised) ||
             (a.object_motion != options_.object_motion && !drive_->world().object_motion().objects.empty()) ||
@@ -187,8 +234,8 @@ void Application::start(Mode mode, std::shared_ptr<const Tape> replay, bool use_
             settings["driveModel"] = options_.motor ? "rc" : "ideal";
             drive_->compare(settings);
         }
-        last_ = std::move(replay);
     }
+    if (replay) last_ = std::move(replay);
     feedback_.new_run();
     drive_->after_step = [this](const World& a, const World* b) { feedback_.tick(a,b); };
     keys_.fill(false);
@@ -215,7 +262,7 @@ void Application::home() {
     alternate_ = false;
     keys_.fill(false);
     selection_ = 0;
-    page_ = Page::home;
+    page_ = editor_ ? Page::edit : Page::home;
     controls_.open = false;
     controls_.clear();
     feedback_.new_run();
@@ -231,6 +278,7 @@ void Application::activate(int delta) {
         case 1: start(Mode::sprint); break;
         case 2: page_ = Page::options; equipment_ = false; selection_ = 0; notice_seconds_ = 0; break;
         case 3: start(Mode::replay); break;
+        case 4: edit(); break;
         }
     } else if (selection_ == options_count()-1) home();
     else {
@@ -342,8 +390,9 @@ void Application::clear_controls() {
 }
 
 Json Application::navigation() const {
+    if (page_ == Page::edit) return editor_->describe();
     if (page_ != Page::run) {
-        static constexpr const char* menu[] = {"drive","sprint","options","replay"};
+        static constexpr const char* menu[] = {"drive","sprint","options","replay","edit"};
         static constexpr const char* track[] = {"course","floor","seed","raised","lag","width","angle","objectMotion","done"};
         static constexpr const char* car[] = {"motor","lighting","rendering","lens","camera","device","rate","quality",
                                                 "record","done"};
@@ -368,6 +417,12 @@ Json Application::feedback_context(const fs::path& dir) const {
         return {{"view",{{"page","connecting"}}},{"state",nullptr}};
     Json view = navigation();
     view["controlsOpen"] = controls_.open;
+    if (page_ == Page::edit) {
+        if (const auto start = editor_->start()) return {{"view",std::move(view)},{"state",save_feedback_state(dir,*start,nullptr,false,false)}};
+        // Without a start there is no world, but the scenario explains why.
+        view["scene"] = editor_->scene() ? editor_->scene()->document() : Json(nullptr);
+        return {{"view",std::move(view)},{"state",nullptr}};
+    }
     if (page_ != Page::run) {
         view["replayAvailable"] = bool(last_);
         view["seedEntryDigits"] = seed_digits_;
@@ -550,7 +605,14 @@ void Application::handle(const SDL_Event& event) {
         return;
     }
     if (event.type == SDL_QUIT || (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) {
-        running_ = false;
+        // The first request asks about unsaved changes, and a second one ends it.
+        if (editor_ && !editor_->may_quit()) {
+            if (page_ == Page::run) home();
+        } else running_ = false;
+        return;
+    }
+    if (page_ == Page::edit) {
+        edit_event(event);
         return;
     }
     if (remote_rtt_us_ && !drive_ && event.type != SDL_DROPFILE) {
@@ -610,10 +672,13 @@ void Application::handle(const SDL_Event& event) {
     case SDL_DROPFILE: {
         std::unique_ptr<char,decltype(&SDL_free)> file(event.drop.file,SDL_free);
         if (!file || remote_rtt_us_ || page_ != Page::home) return;
-        try { replay_file(file.get()); }
-        catch (const std::exception& error) {
-            std::cerr << "Replay failed: " << error.what() << '\n';
-            notify("Invalid run file");
+        const bool map = holds_scene(file.get());
+        try {
+            if (map) edit(file.get());
+            else replay_file(file.get());
+        } catch (const std::exception& error) {
+            std::cerr << (map ? "Opening the map failed: " : "Replay failed: ") << error.what() << '\n';
+            notify(map ? "This map has mistakes. native-sim-check lists them." : "Invalid run file");
         }
         break;
     }
@@ -690,6 +755,7 @@ bool Application::changed_pose() const {
 }
 
 bool Application::current_image() const {
+    if (page_ == Page::edit) return editor_->settled();
     return frame_ && !switching() && frame_->step == requested_step_ && !changed_pose();
 }
 
@@ -698,6 +764,10 @@ void Application::update(double elapsed) {
     if (remote_rtt_us_ && !drive_) return;
     notice_seconds_ -= elapsed;
     check_export(false);
+    if (page_ == Page::edit) {
+        editor_->update();
+        return;
+    }
     if (drive_) {
         bool was_finished = drive_->finished();
         if (!queued_.empty()) flush_steps();

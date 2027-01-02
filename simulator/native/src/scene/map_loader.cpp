@@ -1,22 +1,28 @@
 #include "scene/map_loader.hpp"
 #include "scene/material.hpp"
+#include "scene/scenario.hpp"
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 #include <utility>
 
 namespace sim {
 namespace {
+// Of a checked document.
+double value(const Json& object, const char* key) { return object.at(key).get<double>(); }
+
+const Json* member(const Json& object, const char* key) {
+    if (!object.is_object()) return nullptr;
+    const auto found = object.find(key);
+    return found == object.end() ? nullptr : &*found;
+}
+
 void add_obstacles(Map& map, const Json& obstacles) {
-    if (!obstacles.is_array() || obstacles.size() > 1000)
-        throw std::invalid_argument("Expected at most 1000 obstacles");
     for (const auto& b : obstacles) {
-        require_keys(b,{"id","x","z","width","depth","height","rotationRadians","boundary"});
         auto id = b.at("id").get<std::string>();
         bool boundary = b.at("boundary").get<bool>();
-        double x = number(b,"x",-1000,1000), z = number(b,"z",-1000,1000);
-        double width = number(b,"width",.001,2000), depth = number(b,"depth",.001,2000);
-        double height = number(b,"height",.001,1000), rotation = number(b,"rotationRadians",-2*pi,2*pi);
+        double x = value(b,"x"), z = value(b,"z");
+        double width = value(b,"width"), depth = value(b,"depth");
+        double height = value(b,"height"), rotation = value(b,"rotationRadians");
         auto asset = std::make_shared<Asset>();
         VisualPart part;
         part.width = width;
@@ -56,124 +62,151 @@ double motion_top(const Asset& asset) {
 }
 
 void add_instances(Map& map, const Json& instances, const AssetCatalog& assets) {
-    if (!instances.is_array() || instances.size() > 1000-map.objects.size())
-        throw std::invalid_argument("Expected at most 1000 map objects");
-    size_t movable = 0;
     for (const auto& instance : instances) {
-        require_keys(instance,{"id","asset","x","z","rotationRadians","material","color","motion"});
-        auto name = instance.at("asset").get<std::string>();
-        auto asset = assets.objects.find(name);
-        if (asset == assets.objects.end()) throw std::invalid_argument("Unknown asset: " + name);
         ObjectInstance object{
             instance.at("id").get<std::string>(),
-            {{number(instance,"x",-1000,1000),number(instance,"z",-1000,1000)},
-             number(instance,"rotationRadians",-2*pi,2*pi)},
-            asset->second,{},{},
+            {{value(instance,"x"),value(instance,"z")},value(instance,"rotationRadians")},
+            assets.objects.at(instance.at("asset").get<std::string>()),{},{},
         };
-        if (instance.contains("material")) {
-            object.material = instance.at("material").get<std::string>();
-            if (!map.materials.count(*object.material))
-                throw std::invalid_argument("Unknown instance material: " + *object.material);
-        }
+        if (instance.contains("material")) object.material = instance.at("material").get<std::string>();
         if (instance.contains("color")) object.color = rgb_color(instance.at("color"));
         if (instance.contains("motion")) {
             const auto& motion = instance.at("motion");
-            require_keys(motion,{"massKg","friction"});
-            const auto& shape = *object.asset;
-            size_t count = shape.solids.size()+shape.collision.has_value();
-            if (++movable > 32) throw std::invalid_argument("Expected at most 32 movable objects");
-            // Count generated slices too. A splayed three-leg stool uses 19.
-            if (count == 0 || count > 32)
-                throw std::invalid_argument("Expected 1 to 32 collision solids for movable object " + object.id);
-            object.motion = MotionProfile{number(motion,"massKg",.02,50),number(motion,"friction",.05,1.5),
-                                          object.pose.position,motion_top(shape)};
+            object.motion = MotionProfile{value(motion,"massKg"),value(motion,"friction"),object.pose.position,motion_top(*object.asset)};
         }
         map.objects.push_back(std::move(object));
     }
 }
 
+// Names that contain the unknown one or are part of it, as a hint.
+template<class Entries>
+std::string similar(const std::string& name, const Entries& entries) {
+    std::vector<std::string> found;
+    for (const auto& entry : entries)
+        if (!name.empty() && (entry.first.find(name) != std::string::npos || name.find(entry.first) != std::string::npos)) found.push_back(entry.first);
+    std::sort(found.begin(),found.end());
+    std::string text;
+    for (std::size_t i=0;i<std::min<std::size_t>(4,found.size());++i) text += (i ? ", " : ". Similar: ")+found[i];
+    return text;
+}
+
+void check_instances(const Json& instances, const AssetCatalog& assets, FieldProblems& problems) {
+    std::size_t movable = 0;
+    for (std::size_t i=0;i<instances.size();++i) {
+        const auto& instance = instances[i];
+        const auto at = "map.instances["+std::to_string(i)+"]";
+        const auto text = [&](const char* key) {
+            const auto* found = member(instance,key);
+            return found && found->is_string() ? std::optional(found->get<std::string>()) : std::nullopt;
+        };
+        const auto add = [&](const char* key, const std::string& message) { problems.push_back({at+"."+key,message}); };
+        const auto name = text("asset");
+        const auto asset = name ? assets.objects.find(*name) : assets.objects.end();
+        if (name && asset == assets.objects.end())
+            add("asset","Unknown asset: "+*name+" in "+at+similar(*name,assets.objects));
+        if (const auto material = text("material"); material && !assets.materials.count(*material))
+            add("material","Unknown instance material: "+*material+" in "+at+similar(*material,assets.materials));
+        if (!member(instance,"motion")) continue;
+        if (++movable == std::size_t(scenario::most_movable)+1) add("motion","A map can have at most 32 objects with motion");
+        if (asset == assets.objects.end()) continue;
+        // Count generated slices too. A splayed three-leg stool uses 19.
+        const auto& shape = *asset->second;
+        const auto solids = shape.solids.size()+shape.collision.has_value();
+        if (solids == 0 || solids > 32)
+            add("motion",at+".motion needs an object with 1 to 32 collision solids. "+*name+" has "+std::to_string(solids));
+    }
+}
+
+// A single light has a short form of its own.
+void check_light(const Json& light, FieldProblems& problems) {
+    const auto has = [&](const char* key) { return member(light,key) != nullptr; };
+    if (!has("directionals") && !has("ambient") && !has("points") && !has("contactStrength")) return;
+    for (const char* key : {"direction","shadowStrength","shadowSoftness"})
+        if (has(key))
+            problems.push_back({std::string("map.light.")+key,std::string("map.light.")+key+
+                " describes a single light. Beside ambient, directionals, points or contactStrength it belongs into an entry of map.light.directionals"});
+}
+
+Vec3 read_point3(const Json& p) { return {value(p,"x"),value(p,"y"),value(p,"z")}; }
+
 DirectionalLight read_directional(const Json& json) {
     DirectionalLight light;
-    if (json.contains("direction")) {
-        const auto& direction = json.at("direction");
-        require_keys(direction,{"x","y","z"});
-        light.direction = {number(direction,"x",-1000,1000),number(direction,"y",.001,1000),
-                           number(direction,"z",-1000,1000)};
-    }
-    if (json.contains("shadowStrength")) light.shadow_strength = number(json,"shadowStrength",0,1);
-    if (json.contains("shadowSoftness")) light.shadow_softness = number(json,"shadowSoftness",0,1);
-    if (json.contains("intensity")) light.intensity = number(json,"intensity",0,4);
+    if (json.contains("direction")) light.direction = read_point3(json.at("direction"));
+    if (json.contains("shadowStrength")) light.shadow_strength = value(json,"shadowStrength");
+    if (json.contains("shadowSoftness")) light.shadow_softness = value(json,"shadowSoftness");
+    if (json.contains("intensity")) light.intensity = value(json,"intensity");
     return light;
 }
 
 PointLight read_point(const Json& json) {
-    require_keys(json,{"position","color","range","intensity","shadowStrength","shadowSoftness"});
-    const auto& p = json.at("position");
-    require_keys(p,{"x","y","z"});
     PointLight light;
-    light.position = {number(p,"x",-1000,1000),number(p,"y",0,1000),number(p,"z",-1000,1000)};
+    light.position = read_point3(json.at("position"));
     if (json.contains("color")) light.color = rgb_color(json.at("color"));
-    if (json.contains("intensity")) light.intensity = number(json,"intensity",0,16);
-    if (json.contains("range")) light.range = number(json,"range",.01,100);
-    if (json.contains("shadowStrength")) light.shadow_strength = number(json,"shadowStrength",0,1);
-    if (json.contains("shadowSoftness")) light.shadow_softness = number(json,"shadowSoftness",0,1);
+    if (json.contains("intensity")) light.intensity = value(json,"intensity");
+    if (json.contains("range")) light.range = value(json,"range");
+    if (json.contains("shadowStrength")) light.shadow_strength = value(json,"shadowStrength");
+    if (json.contains("shadowSoftness")) light.shadow_softness = value(json,"shadowSoftness");
     return light;
 }
 
 Lighting read_lighting(const Json& json) {
-    const double lux = json.contains("lux") ? number(json,"lux",1,100000) : Lighting{}.lux;
+    const double lux = json.contains("lux") ? value(json,"lux") : Lighting{}.lux;
     if (!json.contains("directionals") && !json.contains("ambient") &&
         !json.contains("points") && !json.contains("contactStrength")) {
-        require_keys(json,{"direction","shadowStrength","shadowSoftness","lux"});
         Lighting lighting{{read_directional(json)},std::nullopt};
         lighting.lux = lux;
         return lighting;
     }
-    require_keys(json,{"ambient","directionals","points","contactStrength","lux"});
     Lighting lighting;
     lighting.lux = lux;
-    lighting.ambient = json.contains("ambient") ? number(json,"ambient",0,4) : .4;
+    lighting.ambient = json.contains("ambient") ? value(json,"ambient") : .4;
     if (json.contains("directionals")) {
-        const auto& lights = json.at("directionals");
-        if (!lights.is_array() || lights.empty() || lights.size() > 8)
-            throw std::invalid_argument("Expected 1 to 8 directional lights");
         lighting.directionals.clear();
-        for (const auto& light : lights) {
-            require_keys(light,{"direction","shadowStrength","shadowSoftness","intensity"});
-            lighting.directionals.push_back(read_directional(light));
-        }
+        for (const auto& light : json.at("directionals")) lighting.directionals.push_back(read_directional(light));
     }
-    if (json.contains("contactStrength"))
-        lighting.contact_strength = number(json,"contactStrength",0,1);
-    if (json.contains("points")) {
-        const auto& lights = json.at("points");
-        if (!lights.is_array() || lights.size() > 8)
-            throw std::invalid_argument("Expected up to 8 point lights");
-        for (const auto& light : lights) lighting.points.push_back(read_point(light));
-    }
+    if (json.contains("contactStrength")) lighting.contact_strength = value(json,"contactStrength");
+    if (json.contains("points"))
+        for (const auto& light : json.at("points")) lighting.points.push_back(read_point(light));
     return lighting;
 }
 }
 
-Map load_map(const Json& json, const AssetCatalog& assets) {
-    require_keys(json,{"columns","rows","obstacles","instances","light","floorMaterial"});
-    Map map{number(json,"columns",1,1000),number(json,"rows",1,1000),{},assets.materials,"floor",{}};
-    if (json.contains("obstacles") || !json.contains("instances")) add_obstacles(map,json.at("obstacles"));
+void check_map_rules(const Json& json, const AssetCatalog& assets, FieldProblems& problems) {
+    const auto *obstacles = member(json,"obstacles"), *instances = member(json,"instances");
+    if (json.is_object() && !obstacles && !instances)
+        problems.push_back({"map.obstacles","Missing field: map.obstacles. Use [] for an empty room, or place objects with map.instances"});
+    const auto count = [](const Json* list) { return list && list->is_array() ? list->size() : 0; };
+    if (const auto total = count(obstacles)+count(instances); total > std::size_t(scenario::most_objects))
+        problems.push_back({"map.instances","A map can have at most 1000 obstacles and instances together, not "+std::to_string(total)});
+    if (count(instances)) check_instances(*instances,assets,problems);
+    if (const auto* light = member(json,"light")) check_light(*light,problems);
+    if (const auto* floor = member(json,"floorMaterial"); floor && floor->is_string())
+        if (const auto name = floor->get<std::string>(); !assets.materials.count(name))
+            problems.push_back({"map.floorMaterial","Unknown floor material: "+name+similar(name,assets.materials)});
+}
+
+Map read_map(const Json& json, const AssetCatalog& assets) {
+    Map map{value(json,"columns"),value(json,"rows"),{},assets.materials,"floor",{}};
+    if (json.contains("obstacles")) add_obstacles(map,json.at("obstacles"));
     if (json.contains("instances")) add_instances(map,json.at("instances"),assets);
     if (json.contains("light")) map.light = read_lighting(json.at("light"));
     if (json.contains("floorMaterial")) map.floor_material = json.at("floorMaterial").get<std::string>();
-    if (!map.materials.count(map.floor_material))
-        throw std::invalid_argument("Unknown floor material: " + map.floor_material);
     return map;
 }
 
+Map load_map(const Json& json, const AssetCatalog& assets) {
+    FieldProblems problems;
+    check_fields(json,scenario::map,"map",problems);
+    check_map_rules(json,assets,problems);
+    raise(std::move(problems));
+    return read_map(json,assets);
+}
+
 void apply_legacy_materials(Map& map, const Json& materials) {
-    require_keys(materials,{"floor","obstacle","wall","seed","textureScale"});
     for (const auto* key : {"floor","obstacle","wall"})
         map.materials.at(key).base_color = rgb_color(materials.at(key));
-    if (!materials.at("seed").is_number_unsigned()) throw std::invalid_argument("seed must be unsigned");
-    auto seed = static_cast<uint32_t>(number(materials,"seed",0,4294967295.0));
-    double scale = number(materials,"textureScale",.01,100);
+    auto seed = materials.at("seed").get<uint32_t>();
+    double scale = value(materials,"textureScale");
     for (const auto* key : {"floor","obstacle"}) {
         auto& texture = map.materials.at(key).texture;
         texture.seed = seed;

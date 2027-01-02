@@ -17,14 +17,17 @@ Feedback::Feedback(SDL_Renderer* renderer, std::ostream& messages) : renderer_(r
 
 Feedback::~Feedback() { close(); }
 
-fs::path runs_directory(fs::path root) {
-    if (root.empty()) {
-        std::unique_ptr<char,decltype(&SDL_free)> pref(SDL_GetPrefPath("Automa","Chase Lab"),SDL_free);
-        if (!pref) throw std::runtime_error(SDL_GetError());
-        root = fs::path(pref.get())/"runs";
-    }
-    fs::create_directories(root);
-    return root;
+fs::path runs_path(const fs::path& root) {
+    if (!root.empty()) return root;
+    std::unique_ptr<char,decltype(&SDL_free)> pref(SDL_GetPrefPath("Automa","Chase Lab"),SDL_free);
+    if (!pref) throw std::runtime_error(SDL_GetError());
+    return fs::path(pref.get())/"runs";
+}
+
+fs::path runs_directory(const fs::path& root) {
+    auto path = runs_path(root);
+    fs::create_directories(path);
+    return path;
 }
 
 Feedback::Stamp Feedback::stamp(uint64_t frame) {

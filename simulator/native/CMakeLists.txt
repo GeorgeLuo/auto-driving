@@ -16,7 +16,7 @@ FetchContent_MakeAvailable(ixwebsocket json)
 include(cmake/websocket.cmake)
 find_package(JPEG REQUIRED)
 find_package(Threads REQUIRED)
-add_library(sim_core src/core/json.cpp)
+add_library(sim_core src/core/json.cpp src/core/fields.cpp)
 target_include_directories(sim_core PUBLIC src)
 target_link_libraries(sim_core PUBLIC nlohmann_json::nlohmann_json)
 
@@ -121,7 +121,8 @@ add_library(sim_lab src/lab/files.cpp src/lab/survey.cpp src/lab/tape.cpp src/la
   src/lab/feedback_state.cpp src/lab/lockstep.cpp src/lab/plan.cpp src/lab/check.cpp
   src/lab/check_report.cpp src/lab/overview.cpp src/lab/lettering.cpp src/lab/clearance.cpp
   src/lab/floor_plan.cpp src/lab/comparison.cpp src/lab/comparison_report.cpp src/lab/case_checker.cpp
-  src/lab/drive_pair.cpp src/lab/drive_states.cpp src/lab/sha256.cpp)
+  src/lab/drive_pair.cpp src/lab/drive_states.cpp src/lab/sha256.cpp src/lab/layout.cpp src/lab/scene.cpp
+  src/lab/pictures.cpp src/lab/scene_edit.cpp src/lab/scene_file.cpp)
 target_link_libraries(sim_lab PUBLIC sim_protocol PRIVATE Threads::Threads JPEG::JPEG)
 target_compile_options(sim_lab PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -151,9 +152,11 @@ lab_test(lockstep)
 lab_test(check)
 lab_test(compare)
 lab_test(drive_pair)
+lab_test(map)
+lab_test(scene_edit)
 
 add_library(sim_lab_commands STATIC tools/check.cpp tools/compare.cpp tools/ghost.cpp tools/lockstep.cpp
-  tools/replay.cpp tools/trial.cpp)
+  tools/map.cpp tools/replay.cpp tools/trial.cpp)
 target_link_libraries(sim_lab_commands PUBLIC sim_lab)
 target_compile_options(sim_lab_commands PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -170,9 +173,12 @@ lab_tool(ghost)
 lab_tool(lockstep)
 lab_tool(check)
 lab_tool(compare)
+lab_tool(map)
 python_test(native_sim_lockstep_client lockstep.py "$<TARGET_FILE:native-sim-lockstep>")
 python_test(native_sim_check_command check.py "$<TARGET_FILE:native-sim-check>" "$<TARGET_FILE:native-sim-lockstep>")
 python_test(native_sim_compare_policies compare.py "$<TARGET_FILE:native-sim-compare>")
+python_test(native_sim_map_command map.py "$<TARGET_FILE:native-sim-map>" "$<TARGET_FILE:native-sim-check>"
+  "$<TARGET_FILE:native-sim-lockstep>" "$<TARGET_FILE:native-sim-replay>")
 
 option(NATIVE_SIM_LAB "Build the interactive Chase Lab desktop app" OFF)
 if(NATIVE_SIM_LAB)
@@ -180,7 +186,8 @@ if(NATIVE_SIM_LAB)
   add_library(sim_lab_desktop STATIC src/lab/desktop/application.cpp src/lab/desktop/display.cpp
     src/lab/desktop/canvas.cpp src/lab/desktop/feedback.cpp
     src/lab/desktop/feedback_image.cpp src/lab/desktop/feedback_review.cpp src/lab/desktop/markup.cpp
-    src/lab/desktop/comparison_view.cpp src/lab/desktop/comparison_display.cpp)
+    src/lab/desktop/comparison_view.cpp src/lab/desktop/comparison_display.cpp src/lab/desktop/editor.cpp
+    src/lab/desktop/editor_display.cpp)
   target_compile_options(sim_lab_desktop PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(sim_lab_desktop PUBLIC sim_lab ZLIB::ZLIB)
 
@@ -189,13 +196,13 @@ if(NATIVE_SIM_LAB)
   target_compile_options(chase-lab PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(chase-lab PRIVATE sim_lab_desktop sim_lab_commands sim_server)
   include(cmake/desktop.cmake)
-  foreach(name markup feedback_image feedback comparison_view)
+  foreach(name markup feedback_image feedback comparison_view editor)
     add_executable(native_sim_${name} tests/${name}.cpp)
     target_link_libraries(native_sim_${name} PRIVATE sim_lab_desktop)
     target_compile_options(native_sim_${name} PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME native_sim_${name} COMMAND native_sim_${name} "${CMAKE_CURRENT_SOURCE_DIR}")
   endforeach()
-  set_tests_properties(native_sim_comparison_view PROPERTIES TIMEOUT 120)
+  set_tests_properties(native_sim_comparison_view native_sim_editor PROPERTIES TIMEOUT 120)
   add_test(NAME native_sim_desktop COMMAND ${CMAKE_COMMAND}
     "-Dapp=$<TARGET_FILE:chase-lab>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop.cmake")
   set_tests_properties(native_sim_desktop PROPERTIES TIMEOUT 120)
@@ -203,4 +210,5 @@ if(NATIVE_SIM_LAB)
   python_test(native_sim_desktop_lockstep lockstep.py "$<TARGET_FILE:chase-lab>" native-sim-lockstep)
   python_test(native_sim_desktop_check check.py "$<TARGET_FILE:chase-lab>")
   python_test(native_sim_desktop_compare compare.py "$<TARGET_FILE:chase-lab>")
+  python_test(native_sim_desktop_map map.py "$<TARGET_FILE:chase-lab>")
 endif()

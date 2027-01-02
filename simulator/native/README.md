@@ -22,6 +22,7 @@ pen or press **F2** to annotate the current view and export a reproducible
 | Measure point lights, occlusion and materials in a furnished room | [Studio](docs/studio.md) |
 | Vary front resolution and estimated Pi 4 capture latency | [Camera profiles](docs/camera.md) |
 | Approximate the indoor PiCar front camera | [PiCar rendering](docs/camera.md#picar-rendering) |
+| Make a map of your own with a program or on a plan, and vary one thing in it | [Maps](docs/maps.md) |
 | Find out which maps work under which conditions, and what the front camera sees first | [Map checks](docs/check.md) |
 | Drive from camera images in a repeatable offline loop, and vary maps by seed | [Lockstep drives](docs/lockstep.md) |
 | Run two camera-only policies from the same starts and see where they differ | [Policy comparison](docs/compare.md) |
@@ -118,7 +119,8 @@ the releases used for replay.
 
 ## Maps, materials, and runtime changes
 
-Copy [the default map](maps/chaser-depth-obstacles.json) to author a map.
+[Make your own map](docs/maps.md) from an empty room, with a program or in
+Chase Lab, or copy [the default map](maps/chaser-depth-obstacles.json).
 Pass the file to `--config` at startup. The [showcase](maps/showcase.json)
 demonstrates named instances, color and material overrides, and two lights.
 
@@ -144,7 +146,9 @@ can change whether the rig fits through an opening.
 | `materials` | Override `floor`, `obstacle` and `wall` RGB triples. Use `seed` and `textureScale` for floor and obstacle grain. |
 | `map.light` | Set `ambient` (0–4) and 1–8 `directionals`. Each takes a direction with positive Y, intensity (0–4), shadow strength and softness (both 0–1). Optional `lux` sets the exposure of [PiCar rendering](docs/camera.md#picar-rendering). |
 
-See the [map loader](src/scene/map_loader.cpp) for validation and defaults.
+[All fields](docs/maps.md#fields) have their limits, units and defaults in
+one table. The loader checks exactly these. It reports unknown, missing and
+impossible values by their place, and never fills in or corrects one.
 
 The Python client can configure a running simulator. Use the port in the
 simulator URL. The following Python examples share a session.
@@ -220,6 +224,12 @@ Shared math and JSON types live in `src/core/`. Asset loaders belong in
 encoding in `src/sensor/`, and protocol changes in `src/server/`. Display,
 survey and input replay live above those layers in `src/lab/`.
 
+- **Map fields.** Describe each field of a scenario once, with its limits,
+  unit, default and meaning, in [scenario.hpp](src/scene/scenario.hpp). The
+  loader checks it, `native-sim-map fields` prints it and the
+  [editor](docs/maps.md#edit-on-the-desktop) refuses values outside it. A test
+  compares the default with a map that leaves the field out, and the table in
+  the guide with the printed one.
 - **Materials.** Give each [material](assets/materials.json) a unique name,
   RGB `baseColor` and `texture`. Choose `none`, `grain`, `carpet`, `cardboard`,
   `leather`, `wood`, `fabric` or `patterned_rug`. See [Studio](docs/studio.md)

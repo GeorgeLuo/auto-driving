@@ -1,6 +1,7 @@
 #include "lab/commands.hpp"
 #include "lab/files.hpp"
 #include "lab/lockstep.hpp"
+#include "lab/scene.hpp"
 #include "scene/asset_loader.hpp"
 #include "server/arguments.hpp"
 #include "server/renderers.hpp"
@@ -31,7 +32,7 @@ struct Arguments {
 };
 
 Arguments parse(int argc, char** argv) {
-    Arguments args{read_json(argv[1]),{},{}};
+    Arguments args{read_scene(argv[1]),{},{}};
     auto& image = args.options.image;
     std::set<std::string> seen;
     for (int i=2;i<argc;i+=2) {

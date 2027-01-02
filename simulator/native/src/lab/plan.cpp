@@ -35,6 +35,12 @@ std::string folded(std::string name) {
 // field by field. Any other value replaces whatever was there.
 std::string shared_field(const Json& a, const Json& b, const std::string& path = "") {
     if (!a.is_object() || !b.is_object()) return path;
+    // One of them takes an object out of the map that the other changes.
+    const auto removes = [](const Json& edit) {
+        const auto flag = edit.find("remove");
+        return flag != edit.end() && *flag == true;
+    };
+    if (removes(a) || removes(b)) return path;
     for (const auto& [key,value] : a.items()) {
         if (!b.contains(key)) continue;
         // Scenario fields read as they do in a patch.

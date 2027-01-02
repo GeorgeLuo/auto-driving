@@ -60,37 +60,6 @@ Tape::LockstepCapture read_capture(const Json& record, std::size_t steps) {
     return capture;
 }
 
-void write_tape(const std::filesystem::path& path, const std::string& bytes, Tape::Write mode) {
-    if (bytes.size() > max_bytes) throw std::length_error("Tape exceeds 16 MiB");
-    auto status = std::filesystem::symlink_status(path);
-    if (std::filesystem::exists(status) && !std::filesystem::is_regular_file(status))
-        throw std::invalid_argument("Expected a regular tape destination");
-    // Stage beside the destination so a failed write never truncates a good run.
-    auto stage = path.parent_path() / (".tape-" + new_epoch());
-    auto file = stage / "run.json";
-    if (!std::filesystem::create_directory(stage)) throw std::runtime_error("Cannot stage tape");
-    std::error_code ignored;
-    try {
-        std::ofstream output(file, std::ios::binary);
-        output.write(bytes.data(), bytes.size());
-        output.close();
-        if (!output) throw std::runtime_error("Cannot write complete tape");
-        if (mode == Tape::Write::create_new) {
-            // Link the complete file in one operation. A second process
-            // finishing at the same path cannot replace the first result.
-            std::filesystem::create_hard_link(file, path);
-            std::filesystem::remove(file, ignored);
-        } else {
-            std::filesystem::rename(file, path);
-        }
-    } catch (...) {
-        std::filesystem::remove(file, ignored);
-        std::filesystem::remove(stage, ignored);
-        throw;
-    }
-    std::filesystem::remove(stage, ignored);
-}
-
 int direction(const Input& input) {
     return input.forward ? 1 : input.reverse ? -1 : 0;
 }
@@ -238,7 +207,9 @@ void Tape::save(const std::filesystem::path& path, Write mode) const {
                      {"evaluator",evaluator()}};
     document["runs"] = std::move(runs);
     if (lockstep_) document["lockstep"] = capture_record(*lockstep_);
-    write_tape(path, document.dump() + "\n", mode);
+    const auto bytes = document.dump() + "\n";
+    if (bytes.size() > max_bytes) throw std::length_error("Tape exceeds 16 MiB");
+    write_complete_file(path, bytes, mode == Write::replace);
 }
 
 Tape Tape::load(const std::filesystem::path& path) {

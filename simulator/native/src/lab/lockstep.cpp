@@ -1,7 +1,9 @@
 #include "lab/lockstep.hpp"
+#include "core/fields.hpp"
 #include "lab/files.hpp"
 #include "lab/images.hpp"
 #include "server/protocol.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <istream>
@@ -18,6 +20,51 @@ struct StaleFrame : std::invalid_argument { using std::invalid_argument::invalid
 void reject_nulls(const Json& patch) {
     if (patch.is_null()) throw std::invalid_argument("A patch cannot contain null");
     if (patch.is_structured()) for (const auto& value : patch) reject_nulls(value);
+}
+
+// Objects of a map are lists. Address one entry by its ID, so that it can
+// change while all others stay as they are.
+std::size_t entry(const Json& list, const std::string& id, const std::string& path) {
+    std::size_t found = list.size(), count = 0;
+    std::string known;
+    for (std::size_t i=0;i<list.size();++i) {
+        const auto name = list[i].is_object() ? list[i].find("id") : list[i].end();
+        if (!list[i].is_object() || name == list[i].end() || !name->is_string()) continue;
+        const auto& text = name->get_ref<const std::string&>();
+        if (text == id) {
+            if (found != list.size()) throw std::invalid_argument("Two objects in "+path+" are called "+id+". Give them different IDs first");
+            found = i;
+        }
+        if (++count <= 12) known += (known.empty() ? "" : ", ")+text;
+    }
+    if (found != list.size()) return found;
+    if (count) throw std::invalid_argument(path+" has no object called "+id+". It has "+known+
+        (count > 12 ? " and "+std::to_string(count-12)+" more" : ""));
+    throw std::invalid_argument(path+(list.empty() ? " is empty, so a patch cannot change "+id+" in it"
+                                                   : " is a list without IDs. A patch has to replace all of it"));
+}
+
+void merge(Json& target, const Json& patch, const std::string& path) {
+    if (!patch.is_object()) {
+        target = patch;
+        return;
+    }
+    const bool list = target.is_array();
+    if (!list && !target.is_object()) target = Json::object();
+    for (auto change = patch.begin();change != patch.end();++change) {
+        const auto at = field_path(path,change.key());
+        if (!list) {
+            merge(target[change.key()],change.value(),at);
+            continue;
+        }
+        const auto index = entry(target,change.key(),path);
+        const auto& fields = change.value();
+        if (!fields.is_object()) throw std::invalid_argument(at+R"( must be an object with the fields to change, such as {"x": 1})");
+        if (fields.contains("id")) throw std::invalid_argument("A patch cannot rename "+at);
+        if (!fields.contains("remove")) merge(target[index],fields,at);
+        else if (fields.size() == 1 && fields.at("remove") == true) target.erase(index);
+        else throw std::invalid_argument(at+R"( can only be removed with {"remove": true} and no other field)");
+    }
 }
 
 Json read_request(std::string_view text) {
@@ -40,7 +87,7 @@ std::uint64_t counter(const Json& request, const char* key) {
 Json varied_scene(Json scene, const Json& patch) {
     if (!patch.is_object()) throw std::invalid_argument("Expected a JSON object as a patch");
     reject_nulls(patch);
-    scene.merge_patch(patch);
+    merge(scene,patch,"");
     return scene;
 }
 

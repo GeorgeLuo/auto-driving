@@ -1,4 +1,5 @@
 #include "server/world.hpp"
+#include "scene/scenario.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -16,87 +17,94 @@ std::string new_epoch() {
     return "native-" + std::to_string(monotonic_us()) + "-" + std::to_string(++sequence);
 }
 
+// Of a checked document.
+static double value(const Json& object, const char* key) { return object.at(key).get<double>(); }
+
 static RcSettings read_rc(const Json& tuning) {
-    require_keys(tuning,{"fullSpeed","reverseRatio","acceleration","brakeDeceleration","coastDeceleration",
-                         "drag","deadband","reverseDelaySeconds","servoRate","servoTimeSeconds","lateralAcceleration"});
     RcSettings rc;
-    auto read = [&](const char* key, double& field, double low, double high) {
-        if (tuning.contains(key)) field = number(tuning,key,low,high);
+    auto read = [&](const char* key, double& field) {
+        if (tuning.contains(key)) field = value(tuning,key);
     };
-    read("fullSpeed",rc.full_speed,0,25);
-    if (rc.full_speed > 0 && rc.full_speed < .01)
-        throw std::invalid_argument("fullSpeed must be zero or at least 0.01");
-    read("reverseRatio",rc.reverse_ratio,.05,1);
-    read("acceleration",rc.acceleration,.01,100);
-    read("brakeDeceleration",rc.brake_deceleration,0,100);
-    read("coastDeceleration",rc.coast_deceleration,.01,50);
-    read("drag",rc.drag,0,20);
-    read("deadband",rc.deadband,0,.9);
-    read("reverseDelaySeconds",rc.reverse_delay_seconds,0,5);
-    read("servoRate",rc.servo_rate,.01,100);
-    read("servoTimeSeconds",rc.servo_time_seconds,0,2);
-    read("lateralAcceleration",rc.lateral_acceleration,.01,100);
+    read("fullSpeed",rc.full_speed);
+    read("reverseRatio",rc.reverse_ratio);
+    read("acceleration",rc.acceleration);
+    read("brakeDeceleration",rc.brake_deceleration);
+    read("coastDeceleration",rc.coast_deceleration);
+    read("drag",rc.drag);
+    read("deadband",rc.deadband);
+    read("reverseDelaySeconds",rc.reverse_delay_seconds);
+    read("servoRate",rc.servo_rate);
+    read("servoTimeSeconds",rc.servo_time_seconds);
+    read("lateralAcceleration",rc.lateral_acceleration);
     return rc;
 }
 
-FidelitySettings read_fidelity(const Json& settings) {
-    require_keys(settings,{"floorTexture","raisedFloor","startupLagMs","driveModel","rc","objectMotion"});
+// Look at two numbers only if they are numbers. Anything else has been reported.
+static const Json* number_in(const Json& object, const char* group, const char* key) {
+    if (!object.is_object() || !object.contains(group) || !object.at(group).is_object()) return nullptr;
+    const auto found = object.at(group).find(key);
+    return found != object.at(group).end() && found->is_number() ? &*found : nullptr;
+}
+
+static void check_fidelity(const Json& settings, FieldProblems& problems) {
+    if (const auto* speed = number_in(settings,"rc","fullSpeed"); speed && *speed > 0 && *speed < .01)
+        problems.push_back({"fidelity.rc.fullSpeed","fidelity.rc.fullSpeed must be zero or at least 0.01 U/s, not "+field_number(speed->get<double>())});
+}
+
+static FidelitySettings fidelity_settings(const Json& settings) {
     FidelitySettings result;
-    if (settings.contains("floorTexture")) {
-        const auto& texture = settings.at("floorTexture");
-        if (texture != "map" && texture != "plain" && texture != "wood" && texture != "carpet")
-            throw std::invalid_argument("Invalid floorTexture");
-        result.floor_texture = texture.get<std::string>();
-    }
-    if (settings.contains("raisedFloor")) {
-        if (!settings.at("raisedFloor").is_boolean())
-            throw std::invalid_argument("raisedFloor must be a boolean");
-        result.raised_floor = settings.at("raisedFloor").get<bool>();
-    }
-    if (settings.contains("objectMotion")) {
-        if (!settings.at("objectMotion").is_boolean())
-            throw std::invalid_argument("objectMotion must be a boolean");
-        result.object_motion = settings.at("objectMotion").get<bool>();
-    }
-    if (settings.contains("startupLagMs"))
-        result.startup_lag_ms = number(settings,"startupLagMs",0,5000);
-    if (settings.contains("driveModel")) {
-        const auto& model = settings.at("driveModel");
-        if (model != "ideal" && model != "rc") throw std::invalid_argument("Invalid driveModel");
-        result.drive_model = model.get<std::string>();
-    }
+    if (settings.contains("floorTexture")) result.floor_texture = settings.at("floorTexture").get<std::string>();
+    if (settings.contains("raisedFloor")) result.raised_floor = settings.at("raisedFloor").get<bool>();
+    if (settings.contains("objectMotion")) result.object_motion = settings.at("objectMotion").get<bool>();
+    if (settings.contains("startupLagMs")) result.startup_lag_ms = value(settings,"startupLagMs");
+    if (settings.contains("driveModel")) result.drive_model = settings.at("driveModel").get<std::string>();
     if (settings.contains("rc")) result.rc = read_rc(settings.at("rc"));
     return result;
 }
 
-static Configuration load_configuration(const Json& c, const AssetCatalog& assets) {
-    require_keys(c, {"scenarioId", "map", "spawn", "tour", "vehicle", "camera", "materials", "fps", "fidelity"});
-    if (!c.at("scenarioId").is_string() || c.at("scenarioId").get<std::string>().empty())
-        throw std::invalid_argument("scenarioId must be nonempty");
-    double fps = number(c,"fps",1,1000);
-    auto map = load_map(c.at("map"),assets);
+FidelitySettings read_fidelity(const Json& settings) {
+    FieldProblems problems;
+    check_fields(settings,scenario::fidelity,"fidelity",problems);
+    check_fidelity(settings,problems);
+    raise(std::move(problems));
+    return fidelity_settings(settings);
+}
+
+FieldProblems document_problems(const Json& document, const AssetCatalog& assets) {
+    FieldProblems problems;
+    check_fields(document,scenario::document,"",problems);
+    if (!document.is_object()) return problems;
+    if (document.contains("map")) check_map_rules(document.at("map"),assets,problems);
+    if (document.contains("fidelity")) check_fidelity(document.at("fidelity"),problems);
+    const auto *near = number_in(document,"camera","near"), *far = number_in(document,"camera","far");
+    if (near && far && far->get<double>() < near->get<double>()+.001)
+        problems.push_back({"camera.far","camera.far must lie at least 0.001 U beyond camera.near, which is "+field_number(near->get<double>())});
+    if (const auto* lens = number_in(document,"camera","fisheyeFovDegrees"); lens && *lens > 0 && *lens < 40)
+        problems.push_back({"camera.fisheyeFovDegrees","camera.fisheyeFovDegrees must be 0 or from 40 to 170 deg, not "+field_number(lens->get<double>())});
+    return problems;
+}
+
+Configuration load_configuration(const Json& c, const AssetCatalog& assets) {
+    raise(document_problems(c,assets));
+    double fps = value(c,"fps");
+    auto map = read_map(c.at("map"),assets);
 
     const auto& v = c.at("vehicle");
-    require_keys(v,{"speedUnitsPerFrame","wheelbase","radius","maxSteeringAngleRadians"});
-    VehicleSettings vehicle{number(v,"speedUnitsPerFrame",0,10),number(v,"wheelbase",.001,10),
-                            number(v,"radius",.001,10),number(v,"maxSteeringAngleRadians",0,70*pi/180)};
+    VehicleSettings vehicle{value(v,"speedUnitsPerFrame"),value(v,"wheelbase"),value(v,"radius"),value(v,"maxSteeringAngleRadians")};
 
     const auto& camera = c.at("camera");
-    require_keys(camera,{"height","pitchDownRadians","verticalFovDegrees","near","far","barrelDistortion","vignette","fisheyeFovDegrees"});
-    double height = number(camera,"height",.001,10);
+    double height = value(camera,"height");
     vehicle.camera_height = height;
-    Projection projection{number(camera,"pitchDownRadians",-pi/2+.01,pi/2-.01),
-                          number(camera,"verticalFovDegrees",10,150),number(camera,"near",.001,10),
-                          number(camera,"far",camera.at("near").get<double>()+.001,2000),
-                          number(camera,"barrelDistortion",0,.5)};
+    Projection projection{value(camera,"pitchDownRadians"),value(camera,"verticalFovDegrees"),value(camera,"near"),
+                          value(camera,"far"),value(camera,"barrelDistortion")};
     if (camera.contains("fisheyeFovDegrees") && camera.at("fisheyeFovDegrees") != 0) {
-        projection.fisheye_fov_degrees = number(camera,"fisheyeFovDegrees",40,170);
+        projection.fisheye_fov_degrees = value(camera,"fisheyeFovDegrees");
         projection.barrel_distortion = 0; // replaced, so no later resampling
     }
-    CameraEffects effects{projection.barrel_distortion,number(camera,"vignette",0,1)};
+    CameraEffects effects{projection.barrel_distortion,value(camera,"vignette")};
     apply_legacy_materials(map,c.at("materials"));
     FidelitySettings fidelity;
-    if (c.contains("fidelity")) fidelity = read_fidelity(c.at("fidelity"));
+    if (c.contains("fidelity")) fidelity = fidelity_settings(c.at("fidelity"));
     if (fidelity.floor_texture != "map") {
         auto kind = fidelity.floor_texture == "wood" ? TextureKind::floorboards :
                     fidelity.floor_texture == "carpet" ? TextureKind::carpet : TextureKind::none;
@@ -104,32 +112,23 @@ static Configuration load_configuration(const Json& c, const AssetCatalog& asset
     }
     if (fidelity.raised_floor) {
         const auto& spawn = c.at("spawn");
-        add_raised_floor(map,{number(spawn,"x",-1000,1000),number(spawn,"z",-1000,1000)},
-                         number(spawn,"headingRadians",-2*pi,2*pi));
+        add_raised_floor(map,{value(spawn,"x"),value(spawn,"z")},value(spawn,"headingRadians"));
     }
     return {c,std::make_shared<const Map>(std::move(map)),vehicle,projection,
             std::make_shared<const CameraSampler>(effects),height,fps,std::move(fidelity)};
 }
 
 static VehiclePose read_start_pose(const Json& start, const Configuration& configuration, const Map& map) {
-    Vec position{number(start,"x",-1000,1000),number(start,"z",-1000,1000)};
-    double angle = number(start,"headingRadians",-2*pi,2*pi);
-    VehiclePose pose{position,{std::cos(angle),std::sin(angle)}};
+    double angle = value(start,"headingRadians");
+    VehiclePose pose{{value(start,"x"),value(start,"z")},{std::cos(angle),std::sin(angle)}};
     validate_vehicle_pose(pose,configuration.vehicle,map);
     return pose;
 }
 
-static std::pair<VehiclePose,double> read_tour_start(const Json& start, const Configuration& configuration, const Map& map) {
-    require_keys(start,{"x","z","headingRadians","steering"});
-    return {read_start_pose(start,configuration,map),number(start,"steering",-1,1)};
-}
-
 static VehiclePose validate_start_poses(const Configuration& configuration) {
     const auto& document = configuration.document;
-    const auto& spawn = document.at("spawn");
-    require_keys(spawn,{"x","z","headingRadians"});
-    if (document.contains("tour")) read_tour_start(document.at("tour"),configuration,*configuration.map);
-    return read_start_pose(spawn,configuration,*configuration.map);
+    if (document.contains("tour")) read_start_pose(document.at("tour"),configuration,*configuration.map);
+    return read_start_pose(document.at("spawn"),configuration,*configuration.map);
 }
 
 World::World(const Json& document, std::shared_ptr<const AssetCatalog> catalog)
@@ -142,9 +141,12 @@ void World::start_tour(const Json& overrides) {
     auto start = document.value("tour",document.at("spawn"));
     if (!start.contains("steering")) start["steering"] = .57;
     start.update(overrides);
+    FieldProblems problems;
+    check_fields(start,scenario::tour,"tour",problems);
+    raise(std::move(problems));
     auto initial = initial_objects(*configuration.map);
     auto scene = position_objects(configuration.map,initial);
-    const auto [tour_pose,steering] = read_tour_start(start,configuration,*scene);
+    const auto tour_pose = read_start_pose(start,configuration,*scene);
     if (pending_) {
         auto pending_scene = position_objects(pending_->map,initial);
         validate_vehicle_pose(tour_pose,pending_->vehicle,*pending_scene);
@@ -154,7 +156,7 @@ void World::start_tour(const Json& overrides) {
     objects_ = std::move(initial);
     pose = tour_pose;
     last_step = {pose,0,0,0,1,false};
-    input = {true,false,steering,1};
+    input = {true,false,value(start,"steering"),1};
     reset_drive();
 }
 

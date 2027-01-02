@@ -21,7 +21,7 @@ constexpr Rect pen{1208,20,48,40}; // drawn by Feedback
 constexpr Rect tabs[] = {{880,90,188,48},{1068,90,188,48}};
 
 Rect menu_row(int count, int i) {
-    if (count == 4) return {944,300+i*68,312,60};
+    if (count <= 5) return {944,300+i*68,312,60};
     int stride = 540/count;
     return {880,158+i*stride,376,stride-7};
 }
@@ -168,7 +168,7 @@ void Application::menu() {
         }
         c.text(960,200,"Seed "+option(options_,2)+"  /  "+(options_.motor ? "RC" : "Ideal"),14,grey);
         if (options_.record) dot(c,1172,200,coral,"Rec on");
-        const char* labels[] = {"Free drive","Survey sprint","Options","Replay"};
+        const char* labels[] = {"Free drive","Survey sprint","Options","Replay","Edit a map"};
         for (int i=0;i<home_count;++i) {
             auto row = menu_row(home_count,i);
             bool selected = selection_ == i;
@@ -181,7 +181,8 @@ void Application::menu() {
             if (i == 3 && last_) c.right(1210,row.y+23,"Last run",13,grey);
             c.right(1239,row.y+23,">",13,selected ? light : grey);
         }
-        if (selection_ == 3 && !last_) c.text(960,603,"Drop a saved JSON run here.",13,grey);
+        if (selection_ == 3 && !last_) c.text(960,655,"Drop a saved JSON run here.",13,grey);
+        if (selection_ == 4) c.text(960,655,"Or drop a map file here.",13,grey);
         return;
     }
 
@@ -305,7 +306,7 @@ void Application::show_controls() {
             items.push_back({"Restart","R",SDL_SCANCODE_R});
         }
         items.push_back({"Feedback","F2",SDL_SCANCODE_F2});
-        items.push_back({watch ? "Close" : "Menu","Esc",SDL_SCANCODE_ESCAPE});
+        items.push_back({watch ? "Close" : editor_ ? "Editor" : "Menu","Esc",SDL_SCANCODE_ESCAPE});
     }
     controls_.menu(c,items);
 }
@@ -947,6 +948,8 @@ void Application::draw() {
     c.clear(ink);
     if (remote_rtt_us_ && !drive_) {
         c.center(window,"Connecting",16,grey);
+    } else if (page_ == Page::edit) {
+        editor_->draw();
     } else {
         if (page_ == Page::run) hud();
         else menu();

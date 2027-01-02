@@ -62,6 +62,18 @@ if(NOT count EQUAL 1)
   message(FATAL_ERROR "Expected one saved drive in ${work}, found ${count}")
 endif()
 
+# The map from the editor is an ordinary scenario for the other commands.
+run(20 native-sim-check "${work}/maps/room.json")
+if(NOT report MATCHES "^ok +room\n")
+  message(FATAL_ERROR "The edited map does not pass the check: ${report}")
+endif()
+run(10 native-sim-map show "${work}/maps/room.json")
+string(JSON name GET "${report}" objects 4 id)
+string(JSON fits GET "${report}" start fits)
+if(NOT name STREQUAL "box" OR NOT fits)
+  message(FATAL_ERROR "The edited map lost its box: ${report}")
+endif()
+
 # The composited frame and the exact drive prefix are paired in a report.
 file(GLOB feedback "${work}/feedback-*")
 list(LENGTH feedback count)

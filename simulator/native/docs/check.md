@@ -58,7 +58,9 @@ END
 
 - `patch` changes the map, with the same rules and [fields](lockstep.md#vary-a-map)
   as `--patch` in a lockstep drive. That covers texture seed, light, mounting,
-  lens, spawn, motor lag and drivetrain. `{}` keeps the map as supplied.
+  lens, spawn, motor lag, drivetrain and [single objects by
+  ID](maps.md#change-one-thing-and-keep-the-rest). `{}` keeps the map as
+  supplied.
 - `image` sets `width` (80–640 whole pixels), `height` (60–480 whole pixels),
   `quality` (0.4–0.9) or `rendering` (`standard`, `picar`, `picar-v1`). The
   defaults match lockstep at 320 × 240, quality 0.8 and standard rendering.
@@ -69,8 +71,8 @@ END
   relative to the plan. Use it when two files have the same name.
 
 Two factors can never set the same field, and neither can a factor and
-`common`. The check refuses such a plan before it runs anything, and names
-the field. Names can use letters, digits and `_ . - +`. They must still differ
+`common`. One cannot change an object that the other removes, either. The
+check refuses such a plan before it runs anything, and names the field. Names can use letters, digits and `_ . - +`. They must still differ
 when case is ignored. Map names must start with a letter, digit or underscore.
 A saved case can also have commas and equals signs in its map name.
 
@@ -116,6 +118,8 @@ blocked  48 with errors
 | `tour` | The car fits at spawn but not at the start of the tour. Lockstep and dataset drives work, but the server and `native-sim-tour` refuse the map |
 | `dark`, `bright` | At least half of the first image is nearly black or white |
 | `flat` | Neighbouring parts of the first image hardly differ, as in front of a plain wall |
+| `names` | Two objects have the same `id`, so a patch cannot tell them apart |
+| `outside` | An object lies beyond the edge of the room, where the car cannot go |
 
 The exit status is 0 if every case can be used, 1 if some cannot and 2 if the
 check did not run. `--output` must name a new directory. It appears only when
@@ -144,7 +148,7 @@ contacts, so keep them away from a policy.
 
 | Checked with the real simulator | Not checked |
 | --- | --- |
-| Map, patch and bundled assets load. Only the first problem is reported | Whether any route or task is possible |
+| Map, patch and bundled assets load. Field errors include a `field` path. The [field table](maps.md#fields) check lists up to 100 errors | Whether any route or task is possible |
 | The car fits at spawn and, separately, at the start of a tour | Any other pose, or driving the tour |
 | Full throttle, straight ahead and back, for up to one car length | Steering, and everything after the first car length |
 | The first image, taken twice, and one after the forward probe with its time stamp | Whether a policy can use what it sees |

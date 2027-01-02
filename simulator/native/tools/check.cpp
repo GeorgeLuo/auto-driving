@@ -2,6 +2,7 @@
 #include "lab/check_report.hpp"
 #include "lab/commands.hpp"
 #include "lab/files.hpp"
+#include "lab/scene.hpp"
 #include "scene/asset_loader.hpp"
 #include "sensor/jpeg.hpp"
 #include "server/arguments.hpp"
@@ -115,13 +116,9 @@ public:
         const auto& file = maps_[index].file;
         source.emplace();
         try {
-            source->scene = read_json(file);
+            source->scene = read_scene(file);
         } catch (const std::exception& error) {
-            // Reports may be shared, so keep only the name of the file.
             source->problem = error.what();
-            const auto path = file.string();
-            if (auto at = source->problem.find(path); at != std::string::npos)
-                source->problem.replace(at,path.size(),file.filename().string());
         }
         return *source;
     }
@@ -165,6 +162,23 @@ CheckResult check_one(const PlanCase& entry, const std::string& map, const Maps:
     return {entry,std::move(report),std::move(checked.image)};
 }
 
+// One line for each case. Cases of one map have a summary below, so their
+// codes will do here. Several mistakes in a single map get a line each.
+void print(const Json& report, bool compare) {
+    std::cout << std::left << std::setw(9) << report.at("status").get<std::string>() << report.at("id").get<std::string>();
+    const auto& problems = report.at("problems");
+    const bool list = !compare && problems.size() > 1 && report.at("status") == "error";
+    const char* separator = list ? "\n  error    " : "  ";
+    std::set<std::string> seen;
+    for (const auto& problem : problems) {
+        const auto text = problem.at(compare ? "code" : "message").get<std::string>();
+        if (!seen.insert(text).second) continue;
+        std::cout << separator << text;
+        if (!list) separator = compare ? ", " : ". ";
+    }
+    std::cout << std::endl;
+}
+
 volatile std::sig_atomic_t interrupted = 0;
 void stop_if_interrupted() { if (interrupted) throw std::runtime_error("Interrupted. Nothing was saved"); }
 
@@ -190,14 +204,7 @@ int run(const Arguments& args, const std::vector<PlanCase>& cases, const fs::pat
     std::vector<CheckResult> results;
     for (const auto& entry : cases) {
         results.push_back(check_one(entry,args.plan.maps[entry.map].name,sources.read(entry.map),assets,renderer,directory));
-        const auto& report = results.back().report;
-        std::cout << std::left << std::setw(9) << report.at("status").get<std::string>() << entry.id;
-        const char* separator = "  ";
-        for (const auto& problem : report.at("problems")) {
-            std::cout << separator << problem.at(compare ? "code" : "message").get<std::string>();
-            separator = compare ? ", " : ". ";
-        }
-        std::cout << std::endl;
+        print(results.back().report,compare);
         stop_if_interrupted();
         if (!std::cout && !output) throw std::runtime_error("The output was closed");
     }

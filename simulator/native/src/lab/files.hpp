@@ -41,6 +41,11 @@ void write_recording_file(const std::filesystem::path& path, const Buffer& bytes
     out.close();
 }
 
+// Write a file beside its destination first, so that a failure never leaves half
+// of it or harms an earlier one. Without permission to replace, an existing file
+// is an error, even if another program creates it at the last moment.
+void write_complete_file(const std::filesystem::path& path, std::string_view bytes, bool replace);
+
 // Stage beside a fresh destination, and expose the directory only after
 // all images, streams and manifests have been written successfully.
 class RecordingOutput {

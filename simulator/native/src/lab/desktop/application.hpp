@@ -1,4 +1,5 @@
 #pragma once
+#include "lab/desktop/editor.hpp"
 #include "lab/desktop/feedback.hpp"
 #include "lab/drive.hpp"
 #include "lab/recording.hpp"
@@ -39,7 +40,7 @@ struct Options {
     Json fidelity() const;
 };
 
-enum class Page { home, options, run };
+enum class Page { home, options, run, edit };
 
 class Application {
 public:
@@ -49,6 +50,8 @@ public:
     bool save();
     void replay_file(const std::filesystem::path& path, bool use_recorded = true);
     void watch(World world);
+    void edit(const std::filesystem::path& map = {}); // without one, choose it first
+    const Editor* editor() const { return editor_.get(); }
     void set_rendering(Rendering rendering) { options_.rendering = int(rendering); }
     void set_remote_rtt(uint64_t us) { remote_rtt_us_ = us; }
     void handle(const SDL_Event& event);
@@ -107,7 +110,8 @@ private:
     bool details_ = false, driven_ = false;
     Vec touch_; // Last contact, forward and left of the car's center.
     Controls controls_;
-    static constexpr int home_count = 4;
+    std::unique_ptr<Editor> editor_; // also while it waits for a drive to end
+    static constexpr int home_count = 5;
     int options_count() const { return equipment_ ? int(std::size(car_rows)) : int(std::size(track_rows)); }
     int option_row(int i) const { return equipment_ ? car_rows[i] : track_rows[i]; }
     bool picar() const { return photographic(Rendering(options_.rendering)); }
@@ -121,7 +125,8 @@ private:
     World spawn() const;
     void remember();
     void start(Mode mode, std::shared_ptr<const Tape> replay = {}, bool use_recorded = true);
-    void home();
+    void home(); // or back to the editor
+    void edit_event(const SDL_Event& event);
     void activate(int delta = 1);
     void key(SDL_Scancode code);
     void click(SDL_Point point, bool pressed);

@@ -20,15 +20,15 @@ Nearest nearest(const World& w) {
         const double distance = std::hypot(at.x-core.x,at.z-core.z);
         const Vec n = distance > 0 ? Vec{(at.x-core.x)/distance,(at.z-core.z)/distance} : Vec{};
         found[count++] = {std::max(0.,distance-radius-corner),{at.x-radius*n.x,at.z-radius*n.z},
-                          {core.x+corner*n.x,core.z+corner*n.z}};
+                          {core.x+corner*n.x,core.z+corner*n.z},nullptr};
     };
     // A face meets two corners of the car almost at once. Report its middle.
-    auto finish = [&] {
+    auto finish = [&](const ObjectInstance* object = nullptr) {
         const auto end = found.begin()+count;
         const auto first = std::min_element(found.begin(),end,[](const auto& a, const auto& b) { return a.gap < b.gap; });
         count = 0;
         if (first == end || first->gap >= best.gap) return;
-        Nearest sum{first->gap,{},{}};
+        Nearest sum{first->gap,{},{},nullptr};
         int near = 0;
         for (auto i=found.begin();i!=end;++i) {
             if (i->gap > sum.gap+.02*scale) continue;
@@ -36,7 +36,7 @@ Nearest nearest(const World& w) {
             sum.from = {sum.from.x+i->from.x,sum.from.z+i->from.z};
             ++near;
         }
-        best = {sum.gap,{sum.at.x/near,sum.at.z/near},{sum.from.x/near,sum.from.z/near}};
+        best = {sum.gap,{sum.at.x/near,sum.at.z/near},{sum.from.x/near,sum.from.z/near},object};
     };
     const auto& map = *w.configuration.map;
     std::array<Vec,4> corners;
@@ -50,11 +50,11 @@ Nearest nearest(const World& w) {
         for (auto q : corners) consider(body({q.x,edge*map.rows}));
         finish();
     }
-    footprints(w,[&](const Pose2& pose, const CollisionBox& shape, bool blocks) {
+    object_footprints(w,[&](const ObjectInstance& object, const Pose2& pose, const CollisionBox& shape, bool blocks) {
         if (!blocks) return;
         if (shape.circular) {
             consider(body(pose.position),shape.width/2);
-            finish();
+            finish(&object);
             return;
         }
         const double c = std::cos(pose.rotation), s = std::sin(pose.rotation);
@@ -68,7 +68,7 @@ Nearest nearest(const World& w) {
             const Vec q = rotate({corners[i].x-pose.position.x,corners[i].z-pose.position.z},c,-s);
             place(std::clamp(q.x,-x,x),std::clamp(q.z,-z,z));
         }
-        finish();
+        finish(&object);
     });
     return best;
 }

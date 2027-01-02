@@ -10,4 +10,5 @@ int ghost_command(int argc, char** argv, const std::filesystem::path& assets);
 int lockstep_command(int argc, char** argv, const std::filesystem::path& assets);
 int check_command(int argc, char** argv, const std::filesystem::path& assets);
 int compare_command(int argc, char** argv, const std::filesystem::path& assets);
+int map_command(int argc, char** argv, const std::filesystem::path& assets);
 }

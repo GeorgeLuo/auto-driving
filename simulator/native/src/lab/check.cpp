@@ -1,6 +1,7 @@
 #include "lab/check.hpp"
 #include "lab/files.hpp"
 #include "lab/images.hpp"
+#include "lab/layout.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -123,6 +124,7 @@ public:
             report()["starts"]["spawn"] = "fits";
             report()["stepSeconds"] = start.next_step_interval();
             check_tour();
+            for (const auto& note : map_notes(result_.scene,*start.configuration.map)) problem("warning",note.code,note.message);
             stage = "drive";
             const auto forward = probe(start,true), reverse = probe(start,false);
             check_motion(forward,reverse);
@@ -131,6 +133,12 @@ public:
         } catch (const PoseConflict& conflict) {
             report()["starts"]["spawn"] = "blocked";
             problem("error","spawn","The car does not fit at spawn. In the way: "+in_the_way(conflict));
+        } catch (const DocumentError& error) {
+            // Report the collected problems together with their field paths.
+            for (const auto& mistake : error.problems) {
+                problem("error",stage,mistake.message);
+                report()["problems"].back()["field"] = mistake.path;
+            }
         } catch (const std::exception& error) {
             problem("error",stage,error.what());
         }
@@ -149,7 +157,7 @@ private:
     CheckedCase result_;
 
     Json& report() { return result_.report; }
-    void problem(const std::string& severity, const char* code, const std::string& message) {
+    void problem(const std::string& severity, const std::string& code, const std::string& message) {
         report()["problems"].push_back({{"severity",severity},{"code",code},{"message",message}});
         if (report().at("status") != "error") report()["status"] = severity;
     }

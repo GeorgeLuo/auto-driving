@@ -10,8 +10,9 @@
 #include <optional>
 
 namespace sim::lab {
-// Resolve the shared desktop destination only when writing a run or report.
-std::filesystem::path runs_directory(std::filesystem::path root);
+// The shared desktop destination. Create it only to write a run, map or report.
+std::filesystem::path runs_path(const std::filesystem::path& root);
+std::filesystem::path runs_directory(const std::filesystem::path& root);
 
 // Presentation-only. No raw key log, input injection, recorder or server link.
 // UI events and vehicle samples have independent retention so a long drive

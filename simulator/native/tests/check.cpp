@@ -330,6 +330,12 @@ void starts(const Assets& assets, const Camera& renderer) {
     check(report.at("starts") == Json({{"spawn","fits"},{"tour","blocked"}}),"Blocked tour");
     expect(touring,{{"tour",{{"steering",7}}}},"warning warning:tour","steering");
 
+    // Mistakes that load. The names of objects matter to patches and messages.
+    auto twins = scene;
+    twins["map"]["obstacles"].push_back(twins["map"]["obstacles"][0]);
+    expect(twins,Json::object(),"warning warning:names","Two objects are called crate");
+    expect(scene,{{"map",{{"obstacles",{{"crate",{{"x",9}}}}}}}},"warning warning:outside","crate lies outside the room");
+
     // Pictures that show nothing.
     const Json off = {{"map",{{"light",{{"ambient",0},{"directionals",{{{"direction",{{"x",0},{"y",1},{"z",0}}},{"intensity",0}}}}}}}}};
     expect(scene,varied_scene(off,{{"camera",{{"pitchDownRadians",.5}}}}),"warning warning:dark");

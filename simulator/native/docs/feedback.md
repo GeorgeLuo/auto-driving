@@ -84,6 +84,9 @@ Keep the directory together. All files are **non-sensor** evidence.
 - `view` records the current page and choices. During a run it identifies the
   angle, known floor or ground truth, zoom, comparison side, trace, pause,
   pending steps and recording status. Its options describe the menu presets.
+  In the [map editor](maps.md#edit-on-the-desktop) it names the panel, the
+  selected value and whether the car fits. If it does not, `scene` holds the
+  map, because there is no start to check.
   For a replay or watch, use `state` for the actual world configuration.
   `view.zoom` records the preset (1, 2 or 8). New reports include
   `view.mapMagnification` for the actual scale relative to the overview.

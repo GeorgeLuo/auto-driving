@@ -151,8 +151,11 @@ seed come from the map.
 ## Vary a map
 
 A patch replaces only the fields that it names. Each factor can be its own
-patch. Arrays are replaced as a whole. The command rejects duplicate keys
-in a patch and rejects `null` at any depth.
+patch. In `map.obstacles` and `map.instances` it can name [single objects by
+ID](maps.md#change-one-thing-and-keep-the-rest), as in
+`{"map":{"instances":{"cone":{"x":1}}}}`. Otherwise arrays are replaced as a
+whole. The command rejects duplicate keys in a patch and rejects `null` at any
+depth.
 
 ```sh
 dim='{"map":{"light":{"lux":25}}}'
@@ -166,6 +169,7 @@ rc='{"fidelity":{"driveModel":"rc","startupLagMs":80}}'
 | Light for PiCar exposure | `map.light.lux` |
 | Camera mounting and lens | `camera.height`, `camera.pitchDownRadians`, `camera.fisheyeFovDegrees` |
 | Starting place | `spawn.x`, `spawn.z`, `spawn.headingRadians` |
+| One object | Any field under its `id`, or `{"remove": true}` |
 | Floor, motor delay, drivetrain, loose objects | `fidelity` |
 | Simulation rate | `fps`. Ideal drive moves a fixed distance per step, so adjust `vehicle.speedUnitsPerFrame` too |
 

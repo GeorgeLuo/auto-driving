@@ -369,7 +369,11 @@ Json review_feedback(const fs::path& dir, std::shared_ptr<const AssetCatalog> as
     if (state.is_null() && (page == "comparison" || page == "comparison-cases"))
         for (const auto* file : {"left.json","right.json"})
             require(!fs::exists(fs::symlink_status(dir/file)),"Unexpected comparison tape");
-    if (page == "inspect" || page == "connecting" || page == "comparison-cases") {
+    if (page == "edit" && state.is_null()) {
+        // A map without a place for the car has no world. It is in the view.
+        require(ticks.empty() && frame == 0 && view.at("fits") == false && view.contains("scene") &&
+                !fs::exists(fs::symlink_status(dir/"tape.json")),"Unexpected feedback drive");
+    } else if (page == "inspect" || page == "connecting" || page == "comparison-cases") {
         require(state.is_null() && ticks.empty() && !fs::exists(fs::symlink_status(dir/"tape.json")) &&
                 (page == "connecting" ? frame == 0 : frame == count(view,"frame")),"Unexpected feedback drive");
     } else if (page == "comparison") {
@@ -386,7 +390,7 @@ Json review_feedback(const fs::path& dir, std::shared_ptr<const AssetCatalog> as
                     view.at("mode") == state.at("mode") && view.at("alternate") == (state.at("displayed") == "B") &&
                     view.at("comparison") == (state.contains("b") && !state.at("b").is_null()),
                     "Inconsistent feedback view");
-        } else require((page == "home" || page == "options") && state.at("mode") == "preview",
+        } else require((page == "home" || page == "options" || page == "edit") && state.at("mode") == "preview",
                        "Invalid feedback page");
         const bool same_world = check_image(view,state);
         const bool local = page == "run" && state.at("mode") != "watch";

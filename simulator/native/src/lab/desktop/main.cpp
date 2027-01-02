@@ -28,17 +28,18 @@ namespace fs = std::filesystem;
 constexpr auto default_map = "maps/chaser-depth-obstacles.json";
 constexpr auto usage =
     "Chase Lab [--runs-dir DIR] [--replay FILE | --connect PORT | --listen PORT [--config FILE] | --smoke-test]\n"
+    "Chase Lab --edit MAP.json [--runs-dir DIR]\n"
     "Chase Lab --inspect DIR [--from N] [--count N] [--compare DIR] [--runs-dir DIR]\n"
     "Chase Lab --inspect COMPARISON [--smoke-test] [--runs-dir DIR]\n"
     "Chase Lab --feedback DIR | --verify-feedback DIR\n"
     "Add --camera-rendering standard|picar|picar-v1 to choose the front camera of a drive or host.\n"
     "Chase Lab <command> [arguments]\n"
     "Available commands include automa-native-sim, native-sim-replay, native-sim-trial, native-sim-ghost,\n"
-    "native-sim-lockstep, native-sim-check, native-sim-compare.\n"
+    "native-sim-lockstep, native-sim-check, native-sim-compare, native-sim-map.\n"
     "Pass --help after a command for its options.\n";
 
 struct Arguments {
-    fs::path replay, saves, config, inspection, compare, feedback;
+    fs::path replay, saves, config, inspection, compare, feedback, map;
     bool verify = false;
     int first = 0, count = 180;
     bool slice = false;
@@ -57,6 +58,7 @@ Arguments parse(int argc, char** argv) {
         if (flag == "--runs-dir") args.saves = argv[i];
         else if (flag == "--replay") args.replay = argv[i];
         else if (flag == "--inspect") args.inspection = argv[i];
+        else if (flag == "--edit") args.map = argv[i];
         else if (flag == "--feedback" || flag == "--verify-feedback") {
             if (!args.feedback.empty()) throw std::invalid_argument(usage);
             args.feedback = argv[i];
@@ -74,7 +76,7 @@ Arguments parse(int argc, char** argv) {
     if ((!args.config.empty() && !args.port) ||
         ((args.slice || !args.compare.empty()) && args.inspection.empty()) ||
         int(args.port!=0)+int(args.connect!=0)+int(!args.replay.empty())+int(args.smoke && args.inspection.empty())+
-        int(!args.inspection.empty())+int(!args.feedback.empty()) > 1)
+        int(!args.inspection.empty())+int(!args.feedback.empty())+int(!args.map.empty()) > 1)
         throw std::invalid_argument(usage);
     return args;
 }
@@ -251,6 +253,34 @@ void smoke(Application& app, bool save) {
     check(app.world().configuration.projection.fisheye_fov_degrees == 119,"camera lens");
     check(app.world().configuration.document.at("scenarioId") == "studio" &&
           app.world().configuration.fidelity.drive_model == "rc","car and video options");
+    if (save) {
+        std::cerr << "Smoke editing a map\n";
+        key(SDL_SCANCODE_ESCAPE);
+        for (int i=0;i<4;++i) key(SDL_SCANCODE_DOWN);
+        key(SDL_SCANCODE_RETURN);
+        show(); // the bundled maps, drawn from the packaged files
+        key(SDL_SCANCODE_RETURN); // an empty room
+        key(SDL_SCANCODE_B);
+        key(SDL_SCANCODE_DOWN);
+        for (int i=0;i<8;++i) key(SDL_SCANCODE_RIGHT);
+        show();
+        const auto* scene = app.editor() ? app.editor()->scene() : nullptr;
+        check(scene && scene->fit().fits && scene->objects().size() == 5 && scene->modified(),"placing a box");
+        const auto placed = scene->entry(4);
+        check(placed.at("id") == "box" && placed.at("x") == .4,"moving a box");
+        key(SDL_SCANCODE_S,KMOD_CTRL);
+        key(SDL_SCANCODE_R); key(SDL_SCANCODE_P); key(SDL_SCANCODE_W);
+        for (int i=0;i<20;++i) key(SDL_SCANCODE_PERIOD);
+        show();
+        check(app.drive() && app.world().frame == 20 && app.world().configuration.document.at("scenarioId") == "room" &&
+              app.world().last_step.signed_distance > 0,"driving the edited map");
+        key(SDL_SCANCODE_ESCAPE);
+        show();
+        check(!app.drive() && !app.editor()->scene()->modified(),"saving the edited map");
+        key(SDL_SCANCODE_ESCAPE);
+        show();
+        check(!app.editor(),"leaving the editor");
+    }
     SDL_Event quit{};
     quit.type = SDL_QUIT;
     check(SDL_PushEvent(&quit) == 1,"quit request");
@@ -396,7 +426,8 @@ void run(const Arguments& args) {
     } else if (args.connect) {
         app.set_remote_rtt(0);
         remote = std::make_unique<RemoteView>(args.connect);
-    } else if (!args.replay.empty()) app.replay_file(args.replay,!args.rendering);
+    } else if (!args.map.empty()) app.edit(args.map);
+    else if (!args.replay.empty()) app.replay_file(args.replay,!args.rendering);
 
     auto last = monotonic_us();
     while (app.running()) {
@@ -442,6 +473,7 @@ int main(int argc, char** argv) {
             if (command == "native-sim-lockstep") return lockstep_command(argc-1, argv+1, resources()/"assets");
             if (command == "native-sim-check") return check_command(argc-1, argv+1, resources()/"assets");
             if (command == "native-sim-compare") return compare_command(argc-1, argv+1, resources()/"assets");
+            if (command == "native-sim-map") return map_command(argc-1, argv+1, resources()/"assets");
         }
         const auto args = parse(argc,argv);
         run(args);
@@ -449,6 +481,9 @@ int main(int argc, char** argv) {
         // The comparison command reserves stdout for a single JSON document.
         if (args.smoke && args.inspection.empty()) std::cout << "Chase Lab smoke passed" << std::endl;
         return 0;
+    } catch (const DocumentError& error) {
+        for (const auto& problem : error.problems) std::cerr << "Chase Lab: " << problem.message << '\n';
+        return 1;
     } catch (const std::exception& error) {
         std::cerr << "Chase Lab: " << error.what() << '\n';
         return 1;

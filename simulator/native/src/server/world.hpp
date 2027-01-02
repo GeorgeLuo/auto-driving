@@ -34,6 +34,11 @@ struct Configuration {
     FidelitySettings fidelity{};
 };
 
+// Everything that is wrong in a scenario document, apart from a start where
+// the car does not fit. Only a World also rejects that.
+FieldProblems document_problems(const Json& document, const AssetCatalog& assets);
+Configuration load_configuration(const Json& document, const AssetCatalog& assets);
+
 // Display and evaluator pose, with a direction vector in the horizontal plane.
 Json vehicle_pose_json(const VehiclePose& pose);
 

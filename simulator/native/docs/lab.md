@@ -7,6 +7,10 @@ and HUD run locally. A normal drive opens no network listener. Click the
 pen in the upper right or press F2 to hold the view, annotate it and
 [export and verify the report](feedback.md).
 
+Choose **Edit a map**, or drop a map file on the menu, to [change a
+room](maps.md#edit-on-the-desktop), its objects, the start and the car on a
+plan. Press R there to drive it.
+
 ## Install and launch
 
 Use the [macOS app or build instructions](../README.md#chase-lab-desktop).
@@ -40,7 +44,7 @@ completion after the rendering threads and SDL shut down.
 
 ## Research without a source checkout
 
-The same executable runs the server and six offline tools. Each takes
+The same executable runs the server and seven offline tools. Each takes
 the same arguments as its standalone counterpart. The app supplies maps
 and assets relative to its own location. User paths, including any
 `--config` override, are relative to the current working directory. The
@@ -54,8 +58,9 @@ app="Chase Lab.app/Contents/MacOS/Chase Lab"
 ```
 
 Try a short experiment in a fresh directory. Passing `--runs-dir` with
-`--smoke-test` saves the 30-step scripted drive and a
-[feedback example](feedback.md#reproduce-an-example). The next three commands
+`--smoke-test` saves the 30-step scripted drive, a
+[feedback example](feedback.md#reproduce-an-example) and a small map from the
+editor in `maps/room.json`. The next three commands
 measure the effect of removing motor lag, export ten front images and
 branch from the same moving decision. The last command opens the two
 futures in the [inspector](inspect.md). Press Space to play them.
@@ -73,8 +78,9 @@ For player data, replace the scripted tape with one saved using K or use
 an [episode](trial.md) directly with `fork`. Pick a cut with a recorded
 exposure. A [ghost comparison](ghost.md) uses an explicit map and an
 independent recording. Run `"$app" native-sim-ghost --help` for its syntax.
-A program can [drive from camera images](lockstep.md) with
-`"$app" native-sim-lockstep map.json`. To see which maps work and what the
+A program can [write a map](maps.md) starting from
+`"$app" native-sim-map new NAME` and [drive from camera images](lockstep.md)
+with `"$app" native-sim-lockstep map.json`. To see which maps work and what the
 front camera sees first, [check them](check.md) with
 `"$app" native-sim-check maps/*.json --output checks`. A [policy
 comparison](compare.md) keeps its drives, and `"$app" native-sim-compare DIR`

@@ -14,8 +14,10 @@ struct LockstepOptions {
     std::size_t max_steps = Tape::max_steps;
 };
 
-// Apply one experimental change to a scenario. This is a JSON merge patch,
-// except that null is an error instead of a request to delete a field.
+// Apply one experimental change to a scenario. This is a JSON merge patch with
+// two differences. Null is an error instead of a request to delete a field. And
+// an object where the scenario has a list changes the entries with these IDs,
+// as in {"map": {"obstacles": {"crate": {"x": 1}, "shelf": {"remove": true}}}}.
 Json varied_scene(Json scene, const Json& patch);
 
 // A paused car at spawn. Nothing drives the tour here, so the start of a tour
